@@ -44,7 +44,7 @@ m, k = ship("Москва"), ship("Казань")
 check(m["status"] == "done" and k["status"] == "done", f"Москва {m['status']}, Казань {k['status']}")
 
 print("== 2. сверка без изменений — партия не трогается")
-r = A.api_batch_sync({"id": bid})
+r = A.api_batch_sync({"id": bid}); print("   ", r["text"])
 check(r["changed"] == 0 and not r.get("started"), f"ответ {r}")
 check(ship("Москва")["boxes"] == m["boxes"], "коробки Москвы прежние")
 
@@ -55,7 +55,7 @@ c24["value"]["items"][0]["quantity"] = 20
 del sup["cargoes"][next(cid for cid, c in sup["cargoes"].items() if c["value"]["items"][0]["offer_id"].endswith(S2[-4:]))]
 new_cid = 59000001
 sup["cargoes"][new_cid] = {"key": "x", "value": {"type": "BOX", "items": [{"offer_id": "ART-" + S1[-4:], "quantity": 5}]}}
-r = A.api_batch_sync({"id": bid})
+r = A.api_batch_sync({"id": bid}); print("   ", r["text"])
 check(r["changed"] == 1 and r.get("started"), f"ответ {r}")
 wait(bid)
 m2 = ship("Москва")
@@ -72,7 +72,7 @@ b = A.ST.load_batch(PID, bid)
 check(any("изменён в Озоне" in l["msg"] for l in b["log"]), "запись в журнале")
 
 print("== 4. повторная сверка — изменений больше нет")
-r = A.api_batch_sync({"id": bid})
+r = A.api_batch_sync({"id": bid}); print("   ", r["text"])
 check(r["changed"] == 0, f"ответ {r}")
 
 print("\nИТОГ:", "ошибок нет" if not bad else f"ошибок: {bad}")
