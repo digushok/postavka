@@ -803,6 +803,8 @@ class Run:
 
         if st == "cargo":
             s.setdefault("cargo_ids", {})
+            if it["chunks"] is None and not s["cargo_ids"] and not s.get("items_synced"):
+                self.sync_supply_items(s)              # что на самом деле в заявке у Озона
             if it["chunks"] is None:
                 todo = [b for b in s["boxes"] if str(b["key"]) not in s["cargo_ids"]]
                 it["chunks"] = P.chunks(todo)
@@ -821,7 +823,7 @@ class Run:
             part = it["chunks"].pop(0)
             cargoes = []
             for b in part:
-                offer = prod.get(b["sku"], {}).get("offer_id")
+                offer = (s.get("offers") or {}).get(b["sku"]) or prod.get(b["sku"], {}).get("offer_id")
                 if not offer:
                     raise OzonError(f"У SKU {b['sku']} нет артикула (offer_id) — обновите данные товара в настройках")
                 cargoes.append({"key": b["key"], "value": {"type": "BOX", "items": [
@@ -942,6 +944,71 @@ class Run:
                 self.make_pass(s["order_id"], s, s)
             self.set(s, "done")
             it["stage"] = "done"
+
+    def sync_supply_items(self, s):
+        """Перед грузоместами: состав заявки у Озона. Артикулы (offer_id) берём оттуда — грузоместо должно
+        ссылаться ровно на товар заявки, иначе Озон отвечает SUPPLY_ITEM_NOT_FOUND. Товара, которого Озон
+        в заявку не включил, в грузоместах быть не может — убираем его с понятным предупреждением."""
+        names = {p["sku"]: (p.get("short") or p.get("name") or p["sku"]) for p in self.batch["products"]}
+        ours = {p["sku"]: p.get("offer_id") for p in self.batch["products"]}
+        try:
+            r = self.api.post("/v3/supply-order/get", {"order_ids": [int(s["order_id"])]})
+            o = next((x for x in r.get("orders") or [] if str(x.get("order_id")) == str(s["order_id"])), None)
+            sup = next((x for x in (o or {}).get("supplies") or [] if str(x.get("supply_id")) == str(s["supply_id"])), None)
+            if not sup or not sup.get("bundle_id"):
+                return                                    # состав не показывают — работаем как раньше
+            got = {}
+            for x in _bundle_items(self.api, sup["bundle_id"]):
+                k = str(x.get("sku"))
+                g = got.setdefault(k, {"qty": 0, "offer": x.get("offer_id"), "name": x.get("name")})
+                g["qty"] += int(x.get("quantity") or 0)
+        except OzonError as e:
+            if self.stop.is_set():
+                raise
+            self._api_log(f"состав заявки не получен: {e}")
+            return
+        if not got:
+            return
+        by_offer = {g["offer"]: k for k, g in got.items() if g.get("offer")}
+        offers, missing, diff, used = {}, [], [], set()
+        for sku, q in s["items"].items():
+            k = sku if sku in got else by_offer.get(ours.get(sku))
+            if k is None or k in used:
+                missing.append(sku)
+                continue
+            used.add(k)
+            offers[sku] = got[k]["offer"] or ours.get(sku)
+            if got[k]["qty"] != int(q):
+                diff.append((sku, int(q), got[k]["qty"]))
+            if offers[sku] and ours.get(sku) and offers[sku] != ours.get(sku):
+                self.log(f"{names.get(sku, sku)}: в заявке Озона артикул «{offers[sku]}», в программе был "
+                         f"«{ours.get(sku)}» — беру из заявки", s, "warn")
+        extra = [k for k in got if k not in used]
+        if len(missing) == 1 and len(extra) == 1 and got[extra[0]]["qty"] == int(s["items"][missing[0]]):
+            sku, k = missing[0], extra[0]                 # тот же товар под другим SKU — сопоставляем по количеству
+            offers[sku] = got[k]["offer"]
+            self.log(f"{names.get(sku, sku)} (SKU {sku}) в заявке Озона записан как SKU {k} «{got[k]['offer']}» — "
+                     f"беру его", s, "warn")
+            missing = []
+        s["offers"] = offers
+        s["items_synced"] = True
+        if missing:
+            s.setdefault("items_orig", dict(s["items"]))
+            s.setdefault("boxes_orig", list(s["boxes"]))
+            for sku in missing:
+                q = s["items"].pop(sku, 0)
+                s["boxes"] = [b for b in s["boxes"] if b["sku"] != sku]
+                msg = (f"Озон не включил в заявку {names.get(sku, sku)} (SKU {sku}, {q} шт) — грузомест для него нет. "
+                       f"Отправьте его другой поставкой или добавьте к другой («Заменить кластер» у новой партии / «Коробки»)")
+                s.setdefault("warn", []).append(msg)
+                self.log(msg, s, "warn")
+            if not s["items"]:
+                raise OzonError("Озон не включил в заявку ни одного товара — проверьте заявку в кабинете")
+        if diff:
+            raise OzonError("В заявке Озона другое количество: " + "; ".join(
+                f"{names.get(k, k)} — у нас {a}, у Озона {b}" for k, a, b in diff) +
+                ". Поправьте коробки кнопкой «Коробки» под количество в заявке или измените заявку в кабинете")
+        self.save()
 
     def verify_contents(self, s, it):
         """Проверка №1: спрашиваем у Озона, что записано в каждом грузоместе, и сверяем с расчётом.
