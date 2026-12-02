@@ -295,15 +295,24 @@ def _font():
     return _FONT
 
 
-def info_page(width, height, lines):
+def info_page(width, height, lines, u=None):
     """Информационная этикетка размером с этикетку товара: строки крупно, по центру.
-    lines — [(текст, доля высоты этикетки)]. Возвращает страницу pypdf."""
+    lines — [(текст, доля высоты этикетки)]. u — направление строк, как у текста этикеток в файле
+    (Озон кладёт горизонтальную этикетку и на вертикальную страницу, повёрнутой). Возвращает страницу pypdf."""
     import io
     from reportlab.pdfbase.pdfmetrics import stringWidth
     from reportlab.pdfgen import canvas
     font = _font()
     buf = io.BytesIO()
     c = canvas.Canvas(buf, pagesize=(width, height))
+    if u and abs(u[1]) > abs(u[0]):                   # строки идут вдоль высоты страницы
+        if u[1] < 0:
+            c.transform(0, -1, 1, 0, 0, height)
+        else:
+            c.transform(0, 1, -1, 0, width, 0)
+        width, height = height, width
+    elif u and u[0] < 0:
+        c.transform(-1, 0, 0, -1, width, height)
     pad = min(width, height) * 0.07
     sizes = []
     for text, share in lines:
@@ -326,31 +335,96 @@ def info_page(width, height, lines):
     return PdfReader(buf).pages[0]
 
 
+def _cargo_row(page):
+    """Где на этикетке Озона строка с ID грузового места. Ищем подпись «ID ГРУЗОВОГО МЕСТА» и номер под ней
+    по самому тексту страницы — так работает при любом повороте этикетки (Озон отдаёт и горизонтальные,
+    и повёрнутые на вертикальной странице). Возвращает {u, v, base, end, fs} в координатах страницы:
+    u — направление строки, v — «вверх» строки, base — начало строки номера, end — где номер кончается."""
+    import math
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+    items = []
+
+    def visit(text, cm, tm, fd, fs):
+        t = (text or "").strip()
+        if not t:
+            return
+        a, b, c, d, e, f = [float(x) for x in tm]
+        A, B, C, D, E, F = [float(x) for x in cm]
+        m = (a * A + b * C, a * B + b * D, c * A + d * C, c * B + d * D,
+             e * A + f * C + E, e * B + f * D + F)              # tm × cm — куда текст попадает на странице
+        sx, sy = math.hypot(m[0], m[1]), math.hypot(m[2], m[3])
+        if not sx or not sy:
+            return
+        items.append({"t": t, "u": (m[0] / sx, m[1] / sx), "v": (m[2] / sy, m[3] / sy),
+                      "p": (m[4], m[5]), "fs": float(fs or 0) * sy, "w": float(fs or 0) * sx})
+    try:
+        page.extract_text(visitor_text=visit)
+    except Exception:
+        return None
+    head = next((x for x in items if "ГРУЗОВ" in x["t"].upper()), None)
+    if not head:
+        return None
+    u, v = head["u"], head["v"]
+    dot = lambda p, q: p[0] * q[0] + p[1] * q[1]
+    hv = dot(head["p"], v)
+    row = [x for x in items if abs(dot(x["u"], u) - 1) < 0.01 and x["t"].replace(" ", "").isdigit()
+           and 4 < hv - dot(x["p"], v) < 45]
+    if not row:
+        return None
+    low = max(dot(x["p"], v) for x in row)                 # ближайшая строка под подписью
+    row = [x for x in row if abs(dot(x["p"], v) - low) < 6]
+    main = min(row, key=lambda x: dot(x["p"], u))
+    end = max(dot(x["p"], u) + stringWidth(x["t"], _font(), x["w"]) * 0.95 for x in row)
+    # подпись под штрихкодом (номер грузоместа цифрами) — штрихкод рядом с ней, по ходу строки — дальше номера
+    cap = [dot(x["p"], u) for x in items if x not in row and x["t"].replace(" ", "").isdigit()
+           and len(x["t"].replace(" ", "")) >= 12 and dot(x["p"], u) > end]
+    return {"u": u, "v": v, "base": main["p"], "end": end, "fs": max(x["fs"] for x in row),
+            "barcode": max(cap) if cap else None}
+
+
 def _stamp_qty(page, qty):
-    """Дописывает «32 шт» на свободное место этикетки грузоместа Озона — справа от ID грузового места
-    (у всех этикеток Озона одна раскладка 120×75 мм, координаты — доли размера страницы)."""
+    """Дописывает «32 шт» на свободное место этикетки грузоместа Озона — в строке ID грузового места,
+    сразу за номером, до рамки со штрихкодом. Место находится по тексту этикетки (см. _cargo_row);
+    если текста нет (картинка) — по раскладке горизонтальной этикетки 120×75 мм."""
     import io
     from reportlab.pdfbase.pdfmetrics import stringWidth
     from reportlab.pdfgen import canvas
+    from pypdf import Transformation
     font = _font()
     box = page.mediabox
-    w, h = float(box.width), float(box.height)
+    x0, y0, w, h = float(box.left), float(box.bottom), float(box.width), float(box.height)
     text = f"{qty} шт"
-    size = h * 0.105
-    room = w * 0.32                                   # от «000» в ID грузоместа до рамки со штрихкодом
-    if stringWidth(text, font, size) > room:
-        size *= room / stringWidth(text, font, size)
+    r = _cargo_row(page)
+    if r:
+        u, v = r["u"], r["v"]
+        dot = lambda p, q: p[0] * q[0] + p[1] * q[1]
+        corners = [(x0, y0), (x0 + w, y0), (x0, y0 + h), (x0 + w, y0 + h)]
+        start = min(dot(c, u) for c in corners)
+        length = max(dot(c, u) for c in corners) - start
+        right = start + length * 0.835                     # рамка со штрихкодом справа (по ходу строки)
+        if r.get("barcode") is not None:
+            right = min(right, r["barcode"] - length * 0.17)   # штрихкод — полоса шириной ~1/6 этикетки у подписи
+        left = r["end"] + 10
+        room = right - left
+        base_u = dot(r["base"], u)
+        size = min(r["fs"] * 1.5, max(room, 1) / max(stringWidth(text, font, 1), 1))
+        tx = right - base_u                                 # правый край надписи от начала строки
+        org = r["base"]
+    else:                                                   # этикетка без текста — горизонтальная раскладка
+        u, v = (1.0, 0.0), (0.0, 1.0)
+        size = min(h * 0.105, w * 0.32 / stringWidth(text, font, 1))
+        org, tx = (x0, y0 + h * 0.185), w * 0.825
     buf = io.BytesIO()
-    c = canvas.Canvas(buf, pagesize=(w, h))
+    c = canvas.Canvas(buf, pagesize=(x0 + w, y0 + h))
+    c.transform(u[0], u[1], v[0], v[1], org[0], org[1])     # оси строки: x — вдоль, y — вверх
     c.setFont(font, size)
-    c.drawRightString(w * 0.825, h * 0.185, text)
+    c.drawRightString(tx, 0, text)
     c.showPage()
     c.save()
     buf.seek(0)
     over = PdfReader(buf).pages[0]
-    from pypdf import Transformation
     page = PdfWriter().add_page(page)             # pypdf 7: дорисовывать можно только на странице в файле
-    page.merge_transformed_page(over, Transformation().translate(float(box.left), float(box.bottom)))
+    page.merge_transformed_page(over, Transformation())
     return page
 
 
@@ -376,10 +450,11 @@ def build_cargo(items, out_path, short):
     pages = []
     for p, qty in items:
         for page in PdfReader(p).pages:
-            page = _stamp_qty(page, qty)
             if not pages:
                 box = page.mediabox
-                pages.append(info_page(float(box.width), float(box.height), [(short, 0.16)]))
+                row = _cargo_row(page)
+                pages.append(info_page(float(box.width), float(box.height), [(short, 0.16)], row and row["u"]))
+            page = _stamp_qty(page, qty)
             pages.append(page)
     return _write_reversed(pages, out_path)
 
