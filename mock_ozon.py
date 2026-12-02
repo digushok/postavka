@@ -56,7 +56,7 @@ def _pdf(lines_per_page):
     offsets = []
     for i, o in enumerate(objs, 1):
         offsets.append(len(out))
-        out += f"{i} 0 obj\n{o}\nendobj\n".encode("latin-1")
+        out += f"{i} 0 obj\n{o}\nendobj\n".encode("latin-1", "replace")
     xref = len(out)
     out += f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode()
     for off in offsets:
@@ -210,7 +210,8 @@ class MockOzon:
         sids = []
         for c in d["clusters"]:
             sid = 2000000000 + self._id()
-            self.supplies[sid] = {"items": [i for i in c["items"] if i["sku"] not in c["rejected"]],
+            drop = {int(x) for x in os.environ.get("MOCK_DROP_SKU", "").split(",") if x.strip()}
+            self.supplies[sid] = {"items": [i for i in c["items"] if i["sku"] not in c["rejected"] and i["sku"] not in drop],
                                   "cargoes": {}, "cluster": c["cluster"]}
             sids.append(sid)
         self.orders[oid] = {"order_id": oid, "order_number": f"{oid}-DEMO", "state": "DATA_FILLING",
@@ -238,6 +239,11 @@ class MockOzon:
         sup = self.supplies[int(b["supply_id"])]
         if len(b["cargoes"]) > 30:
             return {"errors": {"error_reasons": ["CARGOES_LIMIT_EXCEEDED"]}}
+        offers = {self.offer_of(i["sku"]) for i in sup["items"]}
+        bad = [{"cargo_key": c["key"], "item": it["offer_id"], "type": "SUPPLY_ITEM_NOT_FOUND"}
+               for c in b["cargoes"] for it in c["value"]["items"] if it["offer_id"] not in offers]
+        if bad:
+            return {"errors": {"error_reasons": ["VALIDATION_FAILED"], "items_validation": bad}}
         if b.get("delete_current_version"):
             sup["cargoes"] = {}
         res = []
@@ -280,6 +286,9 @@ class MockOzon:
         op["polls"] += 1
         return {"status": "IN_PROGRESS"} if op["polls"] < 2 else {"status": "SUCCESS", "errors": []}
 
+    def offer_of(self, sku):
+        return (getattr(self, "offers", {}) or {}).get(str(sku)) or "ART-" + str(sku)[-4:]
+
     def m_v3_supply_order_list(self, b):
         st = set((b.get("filter") or {}).get("states") or [])
         ids = sorted((o for o in self.orders if not st or self.orders[o]["state"] in st), reverse=True)
@@ -309,14 +318,14 @@ class MockOzon:
         for bid in b.get("bundle_ids") or []:
             if str(bid).startswith("sb-"):          # состав всей поставки
                 for i in self.supplies[int(str(bid)[3:])]["items"]:
-                    items.append({"sku": i["sku"], "offer_id": "ART-" + str(i["sku"])[-4:], "quantity": i["quantity"],
+                    items.append({"sku": i["sku"], "offer_id": self.offer_of(i["sku"]), "quantity": i["quantity"],
                                   "name": "демо"})
                 continue
             cid = int(str(bid).split("-")[1])
             for sid, sup in self.supplies.items():
                 if cid in sup["cargoes"]:
                     it = sup["cargoes"][cid]["value"]["items"][0]
-                    sku = next((i["sku"] for i in sup["items"] if "ART-" + str(i["sku"])[-4:] == it["offer_id"]), 0)
+                    sku = next((i["sku"] for i in sup["items"] if self.offer_of(i["sku"]) == it["offer_id"]), 0)
                     qty = it["quantity"]
                     if os.environ.get("MOCK_BAD_CARGO") and cid % 7 == 0:
                         qty += 1                     # «Озон записал не то количество» — для проверки защиты
