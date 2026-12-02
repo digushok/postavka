@@ -881,8 +881,10 @@ def api_batch_sync(b):
     pid = ST.get_profile()["id"]
     if W.is_running(b["id"]):
         raise OzonError("Дождитесь окончания создания поставок")
-    bad = W.sync_batch(pid, b["id"])
-    return {"mismatch": bad}
+    r = W.sync_batch(pid, b["id"])
+    if r["changed"]:
+        r["started"] = W.start(pid, b["id"])     # этикетки изменённых грузомест — заново
+    return r
 
 
 def api_batch_rebuild(b):

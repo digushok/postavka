@@ -839,7 +839,9 @@ function renderBatch(b) {
   $("#bFolder").onclick = () => api("/api/open", { id: b.id }).catch((e) => toast(e.message, true));
   $("#bSync") && ($("#bSync").onclick = async () => {
     $("#bSync").disabled = true; $("#bSync").textContent = "Сверяю…";
-    try { const r = await api("/api/batch/sync", { id: b.id }); toast(r.mismatch ? `Не в тот кластер: ${r.mismatch} пост. — отмечены красным` : "Все поставки едут в свои кластеры", !!r.mismatch); }
+    try { const r = await api("/api/batch/sync", { id: b.id }); const m = [r.mismatch ? `Не в тот кластер: ${r.mismatch} пост. — отмечены красным` : "Все поставки едут в свои кластеры"];
+      if (r.changed) m.push(`Грузоместа изменены в Озоне: ${r.changed} пост. — партия обновлена, этикетки запрашиваются заново`);
+      toast(m.join(". "), !!(r.mismatch || r.changed)); }
     catch (e) { toast(e.message, true); }
     showBatch(b.id);
   });
