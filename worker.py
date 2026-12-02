@@ -387,11 +387,9 @@ class Run:
         s["order_id"] = order_id
         s["slot"] = None
         s["no_slot"] = True
-        msg = "Заявка создана без таймслота — выберите таймслот в кабинете Озона"
-        s.setdefault("warn", []).append(msg)
         self.batch["chosen_slot_human"] = self.slot_summary()
         self.save()
-        self.log(f"Заявка создана, id {order_id}, без таймслота — выберите таймслот в кабинете Озона", s, "warn")
+        self.log(f"Заявка создана, id {order_id}, без таймслота", s)
 
     def submit_supply(self, draft_id, supply_type, ships, slot, holder):
         """Отправляет заявку и ждёт её номер. Перед отправкой в holder (поставка или общая заявка) пишется
@@ -1715,11 +1713,12 @@ def sync_batch(pid, bid):
             r = api.post("/v3/supply-order/get", {"order_ids": orders[i:i + 50]})
             for o in r.get("orders") or []:
                 got[str(o.get("order_id"))] = o
-        bad = 0
+        bad = checked = cancelled = 0
         for s in batch["shipments"]:
             o = got.get(str(s.get("order_id")))
-            if not o:
+            if not o or s.get("cancelled"):
                 continue
+            checked += 1
             s["order_number"] = o.get("order_number") or s.get("order_number")
             s["order_state"] = o.get("state")
             sups = o.get("supplies") or []
@@ -1733,9 +1732,10 @@ def sync_batch(pid, bid):
                     and not same_cluster(s["name"], s["actual_cluster"])
                 bad += bool(s["mismatch"])
             if o.get("state") == "CANCELLED":
+                cancelled += 1
                 s["cancelled"] = True
                 s["status"] = "cancelled"
-        changed = 0
+        changed = cargo_ok = failed = 0
         for s in batch["shipments"]:
             if s.get("cancelled") or not s.get("supply_id") or not s.get("cargo_ids"):
                 continue
@@ -1743,20 +1743,36 @@ def sync_batch(pid, bid):
                 msg = sync_cargoes(api, s, batch["products"])
             except OzonError as e:
                 msg = None
+                failed += 1
                 _batch_log(batch, f"Состав грузомест не сверен: {e}", s, "warn")
+                continue
+            cargo_ok += 1
             if msg:
                 changed += 1
                 _batch_log(batch, msg, s, "warn")
         batch["synced_at"] = time.strftime("%d.%m %H:%M")
-        _batch_log(batch, f"Сверка с Озоном: {bad} поставок едут не в тот кластер" if bad
-                   else "Сверка с Озоном: все поставки едут в свои кластеры", None, "warn" if bad else "info")
-        if changed:
-            _batch_log(batch, f"Сверка с Озоном: состав грузомест изменён в {changed} пост. — партия обновлена, "
-                              f"этикетки этих поставок запрашиваются заново", None, "warn")
+        res = {"checked": checked, "mismatch": bad, "cancelled": cancelled, "cargo_checked": cargo_ok,
+               "changed": changed, "cargo_failed": failed}
+        res["text"] = sync_summary(res)
+        _batch_log(batch, res["text"], None, "warn" if bad or cancelled or changed or failed else "info")
         ST.save_batch(pid, batch)
-        return {"mismatch": bad, "changed": changed}
+        return res
     finally:
         lf.close()
+
+
+def sync_summary(r):
+    """Что сделала сверка — одной фразой, по фактам."""
+    parts = [f"Сверено с Озоном поставок: {r['checked']}"]
+    parts.append(f"в чужой кластер едут {r['mismatch']} (отмечены красным)" if r["mismatch"] else "кластеры совпадают")
+    if r["cancelled"]:
+        parts.append(f"отменены в Озоне: {r['cancelled']}")
+    if r["cargo_checked"]:
+        parts.append(f"грузоместа изменены в {r['changed']} — партия обновлена, этикетки запрашиваются заново"
+                     if r["changed"] else f"грузоместа совпадают ({r['cargo_checked']} пост.)")
+    if r["cargo_failed"]:
+        parts.append(f"грузоместа не удалось сверить в {r['cargo_failed']} — подробности в журнале")
+    return "; ".join(parts)
 
 
 def _batch_log(batch, msg, s=None, lvl="info"):
