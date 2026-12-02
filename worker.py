@@ -1735,15 +1735,113 @@ def sync_batch(pid, bid):
             if o.get("state") == "CANCELLED":
                 s["cancelled"] = True
                 s["status"] = "cancelled"
+        changed = 0
+        for s in batch["shipments"]:
+            if s.get("cancelled") or not s.get("supply_id") or not s.get("cargo_ids"):
+                continue
+            try:
+                msg = sync_cargoes(api, s, batch["products"])
+            except OzonError as e:
+                msg = None
+                _batch_log(batch, f"Состав грузомест не сверен: {e}", s, "warn")
+            if msg:
+                changed += 1
+                _batch_log(batch, msg, s, "warn")
         batch["synced_at"] = time.strftime("%d.%m %H:%M")
-        batch.setdefault("log", []).append({"t": time.strftime("%H:%M:%S"), "city": "",
-                                            "msg": f"Сверка с Озоном: {bad} поставок едут не в тот кластер" if bad
-                                            else "Сверка с Озоном: все поставки едут в свои кластеры",
-                                            "lvl": "warn" if bad else "info"})
+        _batch_log(batch, f"Сверка с Озоном: {bad} поставок едут не в тот кластер" if bad
+                   else "Сверка с Озоном: все поставки едут в свои кластеры", None, "warn" if bad else "info")
+        if changed:
+            _batch_log(batch, f"Сверка с Озоном: состав грузомест изменён в {changed} пост. — партия обновлена, "
+                              f"этикетки этих поставок запрашиваются заново", None, "warn")
         ST.save_batch(pid, batch)
-        return bad
+        return {"mismatch": bad, "changed": changed}
     finally:
         lf.close()
+
+
+def _batch_log(batch, msg, s=None, lvl="info"):
+    batch.setdefault("log", []).append({"t": time.strftime("%H:%M:%S"), "city": s["name"] if s else "",
+                                        "msg": msg, "lvl": lvl})
+
+
+def ozon_cargoes(api, sid):
+    """Грузоместа поставки у Озона: [(cargo_id, sku, qty, offer_id)]. Только монокоробы."""
+    r = api.post("/v2/cargoes/get", {"supplies": [{"supply_id": int(sid)}]})
+    cargoes = [c for x in r.get("supplies") or [] if int(x.get("supply_id") or sid) == int(sid)
+               for c in x.get("cargoes") or [] if c.get("cargo_id")]
+    out = []
+    for c in cargoes:
+        if not c.get("bundle_id"):
+            raise OzonError(f"Озон не показывает состав грузоместа {c['cargo_id']}")
+        its = _bundle_items(api, c["bundle_id"])
+        if not its:
+            raise OzonError(f"Озон ещё не показывает состав грузоместа {c['cargo_id']} — сверьте позже")
+        if len({str(x.get("sku")) for x in its}) != 1:
+            raise OzonError(f"в грузоместе {c['cargo_id']} несколько товаров — программа работает только с монокоробами")
+        out.append((int(c["cargo_id"]), str(its[0]["sku"]), sum(int(x.get("quantity") or 0) for x in its),
+                    its[0].get("offer_id")))
+    return out
+
+
+def sync_cargoes(api, s, products):
+    """Сверяет грузоместа поставки с Озоном. Если в кабинете их изменили (добавили, удалили, поменяли
+    количество) — принимает состав Озона в партию: коробки, количество, номера грузомест; этикетки
+    изменённых грузомест сбрасываются, чтобы программа запросила их заново. Возвращает текст изменений или None."""
+    names = {p["sku"]: (p.get("short") or p.get("name") or p["sku"]) for p in products}
+    ours = {}                                         # cargo_id → коробка партии
+    for b in s["boxes"]:
+        cid = (s.get("cargo_ids") or {}).get(str(b["key"]))
+        if cid:
+            ours[int(cid)] = b
+    got = ozon_cargoes(api, s["supply_id"])
+    theirs = {cid: (sku, qty) for cid, sku, qty, _ in got}
+    if not got:
+        raise OzonError("Озон не показывает грузоместа поставки (удалены в кабинете?) — проверьте поставку")
+    same = set(ours) == set(theirs) and all((str(b["sku"]), int(b["qty"])) == theirs[c] for c, b in ours.items()) \
+        and len(ours) == len(s["boxes"])
+    if same:
+        return None
+    n = len(s.get("ozon_syncs") or []) + 1
+    boxes, cargo_ids, items, kept = [], {}, {}, set()
+    for i, (cid, sku, qty, offer) in enumerate(got, 1):
+        b = ours.get(cid)
+        if b and (str(b["sku"]), int(b["qty"])) == (sku, qty):
+            key = str(b["key"])                       # грузоместо не изменилось — этикетка годится
+            kept.add(key)
+        else:
+            key = f"o{n}{i:03d}-{sku}-{qty}"
+        boxes.append({"key": key, "sku": sku, "qty": qty})
+        cargo_ids[key] = cid
+        items[sku] = items.get(sku, 0) + qty
+        if offer:
+            s.setdefault("offers", {}).setdefault(sku, offer)
+
+    def summary(bx):
+        d = {}
+        for b in bx:
+            d.setdefault(str(b["sku"]), []).append(int(b["qty"]))
+        return d
+    old, new = summary(s["boxes"]), summary(boxes)
+    parts = []
+    for sku in list(old) + [k for k in new if k not in old]:
+        a, b = old.get(sku, []), new.get(sku, [])
+        if sorted(a) != sorted(b):
+            parts.append(f"{names.get(sku, 'SKU ' + sku)}: было {len(a)} гм / {sum(a)} шт, "
+                         f"стало {len(b)} гм / {sum(b)} шт")
+    if not parts:
+        parts.append("номера грузомест изменились")
+    s.setdefault("ozon_syncs", []).append({"at": time.strftime("%d.%m %H:%M"), "before": s["boxes"]})
+    s["boxes"], s["cargo_ids"], s["items"] = boxes, cargo_ids, items
+    s["verified"] = len(boxes)                        # состав взят у самого Озона
+    s["items_synced"] = True
+    for f in ("items_orig", "boxes_orig", "labels"):
+        s.pop(f, None)
+    s["cargo_pdf"] = {k: v for k, v in (s.get("cargo_pdf") or {}).items() if k in kept}
+    note = "Грузоместа изменены в кабинете Озона — перепечатайте этикетки этой поставки"
+    if note not in (s.get("warn") or []):
+        s.setdefault("warn", []).append(note)
+    s["status"], s["error"] = "labels", None         # «Продолжить» запросит этикетки заново
+    return "Состав грузомест изменён в Озоне, партия обновлена: " + "; ".join(parts)
 
 
 RETRY_CANCEL = {"OTHER_ASYNCHRONOUS_OPERATION_IN_PROGRESS"}
