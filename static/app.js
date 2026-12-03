@@ -1281,3 +1281,4 @@ async function init() {
   showTab(tab === "batches" && !openBatch ? "batches" : tab);
 }
 init().then(() => checkUpdate(false, true)).catch((e) => toast(e.message, true));
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
