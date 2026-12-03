@@ -997,8 +997,9 @@ class H(BaseHTTPRequestHandler):
         full = os.path.realpath(os.path.join(STATIC, path.lstrip("/")))
         if not full.startswith(os.path.realpath(STATIC)) or not os.path.isfile(full):
             return self._send(404, {"error": "not found"})
-        ctype = mimetypes.guess_type(full)[0] or "application/octet-stream"
-        if ctype.startswith("text/") or ctype.endswith("javascript"):
+        ctype = ("application/manifest+json" if full.endswith(".webmanifest")
+                 else mimetypes.guess_type(full)[0] or "application/octet-stream")
+        if ctype.startswith("text/") or ctype.endswith("javascript") or ctype.endswith("json"):
             ctype += "; charset=utf-8"
         with open(full, "rb") as f:
             self._send(200, f.read(), ctype)
