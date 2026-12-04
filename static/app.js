@@ -93,6 +93,7 @@ async function loadClusters() {
       }
     }
     if (changed) await saveProfile({ templates: P.templates });
+    await samaraAfterSaratov();
     if (D) bindRows();
   } catch (e) {
     APP.clusters = [];
@@ -372,7 +373,7 @@ function rowsFromTemplate(t) {
    По умолчанию — как ниже. Если строки перетаскивали, порядок (ID кластеров) хранится в магазине
    (profile.cluster_order) и применяется везде: шаблоны, импорт, новые кластеры, порядок заявок. */
 const DEFAULT_ORDER = ["москва", "екатеринбург", ["петербург", "спб"], "ростов", "казань", "воронеж", "уфа", "краснодар",
-  "саратов", "невинномысск", "ярославль", "тюмень", "оренбург", "пермь", "тверь", "калининград"];
+  "саратов", "самара", "невинномысск", "ярославль", "тюмень", "оренбург", "пермь", "тверь", "калининград"];
 function defaultRank(name) {
   const n = String(name || "").toLowerCase().replace(/ё/g, "е");
   const i = DEFAULT_ORDER.findIndex((k) => [].concat(k).some((w) => n.includes(w)));
@@ -396,6 +397,15 @@ function clusterOrder() {
     out.splice(at, 0, id);
   }
   return out;
+}
+async function samaraAfterSaratov() {
+  // один раз: в уже сохранённом порядке кластеров Самара встаёт сразу под Саратов (новый порядок по умолчанию)
+  const P = APP.profile, ord = (P.cluster_order || []).map(String);
+  if (P.order_samara || !ord.length) return;
+  const id = (w) => String(((APP.clusters || []).find((c) => c.name.toLowerCase().includes(w)) || {}).id || "");
+  const sam = id("самар"), sar = id("саратов");
+  if (sam && sar && ord.includes(sar)) { const o = ord.filter((x) => x !== sam); o.splice(o.indexOf(sar) + 1, 0, sam); try { await saveProfile({ cluster_order: o, order_samara: true }); } catch (e) { /* не страшно */ } }
+  else { try { await saveProfile({ order_samara: true }); } catch (e) { /* не страшно */ } }
 }
 function sortRows() {
   const pos = new Map(clusterOrder().map((id, i) => [id, i]));
