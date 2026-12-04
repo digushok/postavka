@@ -422,7 +422,7 @@ function renderDistControls() {
   const pos = new Map(clusterOrder().map((id, i) => [id, i]));
   const free = (APP.clusters || []).filter((c) => !used.has(String(c.id))).sort((a, b) => (pos.get(String(a.id)) ?? 1e6) - (pos.get(String(b.id)) ?? 1e6));
   $("#addCluster").innerHTML = free.length ? `<option value="">Добавить кластер…</option>` + free.map((c) => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join("") : `<option value="">Все кластеры уже в таблице</option>`;
-  $("#distSub").textContent = "Меняйте доли или количество прямо в таблице — остальное пересчитается. Порядок кластеров — перетаскиванием за ⠿";
+  $("#distSub").textContent = "Меняйте доли или количество прямо в таблице — остальное пересчитается. Порядок кластеров — " + (matchMedia("(hover: none)").matches ? "стрелками ▲▼" : "перетаскиванием за ⠿");
   $("#orderReset").classList.toggle("hidden", !(P.cluster_order || []).length);
 }
 
