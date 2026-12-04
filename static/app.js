@@ -1153,12 +1153,22 @@ function renderSettings() {
   $("#sProducts").innerHTML = prods.length ? `<thead><tr><th>SKU</th><th>Артикул</th><th>Название</th><th>Коротко</th><th class="r">В коробке</th><th class="c">Кратно</th><th></th></tr></thead><tbody>` +
     prods.map(([sku, p]) => `<tr data-sku="${esc(sku)}"><td data-l="SKU">${esc(sku)}</td><td class="small" data-l="Артикул">${esc(p.offer_id || "—")}</td><td class="pname full">${esc(p.name || "")}</td><td data-l="Коротко"><input class="sp-short" value="${esc(p.short || "")}"></td><td data-l="В коробке"><input class="sp-box" type="number" min="0" value="${p.box_size || ""}" style="width:80px"></td><td class="c" data-l="Кратно"><input type="checkbox" class="sp-mult" ${p.multiple ? "checked" : ""}></td><td><button class="x">×</button></td></tr>`).join("") + "</tbody>"
     : `<tr class="empty"><td>Товары появятся здесь после первого ввода SKU.</td></tr>`;
+  renderLogs();
   $("#sShops").innerHTML = APP.profiles.map((p) => `<div class="shop-row"><b>${esc(p.name)}</b>${p.demo ? ' <span class="chip plain">демо</span>' : ""}${p.id === P.id ? ' <span class="chip ok">текущий</span>' : ""}<div class="acts">${p.id !== P.id ? `<a class="link" data-sel="${p.id}">Выбрать</a><a class="link" style="color:var(--err)" data-del="${p.id}">Удалить</a>` : ""}</div></div>`).join("");
   $$("#sShops [data-sel]").forEach((a) => (a.onclick = async () => { await api("/api/profile/select", { id: a.dataset.sel }); APP.clusters = null; await init(); showTab("settings"); }));
   $$("#sShops [data-del]").forEach((a) => (a.onclick = async () => {
     if (!(await confirmBox("<h3>Удалить магазин из программы?</h3><p>Настройки этого магазина будут удалены. Партии останутся в папке data.</p>", "Удалить"))) return;
     await api("/api/profile/delete", { id: a.dataset.del }); await init(); showTab("settings");
   }));
+}
+async function renderLogs() {
+  const box = $("#sLogs");
+  box.innerHTML = `<div class="muted">Загружаю…</div>`;
+  try {
+    const list = ((await api("/api/batches")).batches || []).filter((b) => b.api_log).slice(0, 30);
+    box.innerHTML = list.length ? list.map((b) => `<div class="shop-row"><div><b>${esc(b.title || `Партия от ${b.created}`)}</b><div class="muted small">${b.title ? esc(b.created) : ""}${b.demo ? (b.title ? " · " : "") + "демо" : ""}</div></div><div class="acts"><a class="link" href="/files/${encodeURIComponent(b.id)}/api.log" download>Скачать api.log</a></div></div>`).join("")
+      : `<div class="muted">Журналов пока нет — они появляются после создания партии.</div>`;
+  } catch (e) { box.innerHTML = `<div class="err-text">${esc(e.message)}</div>`; }
 }
 $("#sSave").onclick = async () => {
   try {

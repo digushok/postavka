@@ -481,6 +481,7 @@ def api_batches(_):
                     "done": len([s for s in ships if s["status"] == "done"]),
                     "slot": b.get("chosen_slot_human"), "running": W.is_running(b["id"]),
                     "demo": b.get("demo"),
+                    "api_log": os.path.isfile(os.path.join(ST.batch_dir(pid, b["id"]), "api.log")),
                     "labels": len(b.get("groups") or []) if b.get("files") else 0,
                     "labels_done": len([g for g in b.get("groups") or []
                                         if g["id"] in ST.load_labels_done(pid, b["id"])]) if b.get("files") else 0})
@@ -987,11 +988,18 @@ class H(BaseHTTPRequestHandler):
             full = os.path.realpath(os.path.join(base, rel))
             if not full.startswith(base + os.sep) or not os.path.isfile(full):
                 return self._send(404, {"error": "нет файла"})
-            ctype = mimetypes.guess_type(full)[0] or "application/octet-stream"
+            extra = None
+            if full.endswith(".log"):           # журнал запросов к Озону — скачивается файлом
+                ctype = "text/plain"
+                b = ST.load_batch(ST.get_profile()["id"], bid) or {}
+                name = re.sub(r'[\\/:*?"<>|]+', " ", f"api {b.get('title') or 'партия ' + str(b.get('created') or bid)}.log")
+                extra = {"Content-Disposition": f"attachment; filename=\"api.log\"; filename*=UTF-8''{urllib.parse.quote(name)}"}
+            else:
+                ctype = mimetypes.guess_type(full)[0] or "application/octet-stream"
             if ctype.startswith("text/"):
                 ctype += "; charset=utf-8"
             with open(full, "rb") as f:
-                return self._send(200, f.read(), ctype)
+                return self._send(200, f.read(), ctype, extra)
         if path in ("/", ""):
             path = "/index.html"
         full = os.path.realpath(os.path.join(STATIC, path.lstrip("/")))
