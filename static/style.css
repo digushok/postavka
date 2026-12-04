@@ -389,3 +389,127 @@ body.server #bFolder, body.server #bLabelsFolder { display: none !important; }
 .bx .bx-del { border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 16px; }
 .acts { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; }
 .acts > .btn { flex: 1 0 auto; text-align: center; }
+
+/* =================== ТЕЛЕФОН =================== */
+@media (max-width: 700px) {
+  html, body { font-size: 15px; }
+  input, select, textarea { font-size: 16px; }             /* iPhone не увеличивает страницу при вводе */
+  .btn { padding: 10px 14px; }
+  .btn.sm { padding: 8px 12px; font-size: 14px; }
+
+  /* шапка: значок + магазин, ниже — вкладки во всю ширину */
+  .top { padding-top: env(safe-area-inset-top); }
+  .top-in { flex-wrap: wrap; gap: 8px 10px; padding: 8px 12px; }
+  .brand > div { display: none; }
+  .brand .logo { width: 32px; height: 32px; }
+  .shop { flex: 1; margin-left: 0; }
+  .shop select { flex: 1; min-width: 0; }
+  .tabs { order: 3; width: 100%; }
+  .tabs button { flex: 1; padding: 8px 6px; }
+
+  main { padding: 6px 10px calc(170px + env(safe-area-inset-bottom)); }
+  .card { padding: 14px; border-radius: 14px; margin-bottom: 12px; }
+  .card-h { flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }
+  .card-h > div:not(.actions) { flex: 1; min-width: 0; }
+  .card-h .actions { margin-left: 0; width: 100%; justify-content: flex-start; }
+  .card-h .actions > * { flex: 1 1 auto; justify-content: center; }
+  .opts { flex-direction: column; align-items: stretch; gap: 8px; }
+  .opts .inl { display: flex; flex-direction: column; gap: 4px; }
+  .grow { min-width: 0; }
+  .row > input { flex: 1; min-width: 0; }
+  .pname { white-space: normal; max-width: none; }
+  .scroll { overflow: visible; margin: 0; padding: 0; }
+
+  /* таблицы → карточки: строка = карточка, у ячейки подпись сверху */
+  .grid, .grid tbody, .grid tfoot { display: block; }
+  .grid thead { display: none; }
+  .grid tr { display: flex; flex-wrap: wrap; gap: 10px 12px; position: relative; padding: 12px; margin-bottom: 10px;
+             border: 1px solid var(--line); border-radius: var(--r-md); background: var(--card); }
+  .grid td { display: block; border: 0 !important; padding: 0 !important; text-align: left !important; min-width: 0; }
+  .grid td:empty { display: none; }
+  .grid td[data-l] { flex: 1 1 calc(50% - 12px); }
+  .grid td[data-l]::before { content: attr(data-l); display: block; margin-bottom: 3px; font-size: 11px; font-weight: 600;
+                             color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+  .grid td.full { flex-basis: 100%; }
+  .grid td.c input[type=checkbox] { width: 22px; height: 22px; }
+  .grid tbody tr:hover td { background: none; }
+  .grid .x { position: absolute; top: 4px; right: 4px; font-size: 22px; padding: 6px 10px; }
+  .grid tr.empty { border-style: dashed; }
+  .grid tr.empty td { flex-basis: 100%; text-align: center !important; padding: 10px !important; }
+  .grid td input, .grid td select { width: 100% !important; }
+  .grid td.ttl { padding-right: 36px !important; font-size: 16px; }
+
+  /* распределение: карточка кластера */
+  .matrix th:first-child, .matrix td:first-child { position: static; background: none; }
+  .matrix td.cl { flex-basis: 100%; white-space: normal; max-width: none; font-size: 16px; padding-right: 40px !important; }
+  .matrix td.cl .grip { display: none; }
+  .matrix td.cl .ud { opacity: 1; flex-direction: row; gap: 4px; }
+  .matrix td.cl .ud button { font-size: 12px; line-height: 1; padding: 6px 9px; background: var(--field); border-radius: 6px; }
+  .matrix td[data-l] { flex: 1 1 calc(33% - 12px); min-width: 84px; }
+  .matrix td input, .matrix td input.share { width: 100%; background: var(--field); }
+  .matrix .tot, .matrix .boxes { font-size: 16px; }
+  .matrix tfoot tr { background: var(--field); border-color: transparent; }
+  .matrix tfoot td.lbl { flex-basis: 100%; font-size: 13px; text-transform: uppercase; letter-spacing: .04em; }
+  .matrix tfoot input { width: 100%; background: #fff; }
+  .matrix td.boxes .bx-open { padding: 0; font-size: 16px; }
+
+  /* отгрузка */
+  .modes { grid-template-columns: 1fr; }
+  .seg { display: flex; flex-wrap: wrap; border-radius: 14px; width: 100%; }
+  .seg label { flex: 1 1 auto; }
+  .seg span { text-align: center; border-radius: 11px; padding: 8px 10px; }
+  .tile { padding: 14px; }
+  .tsrange input { flex: 1; }
+
+  /* нижняя панель «Создать поставки» */
+  .foot-bar { display: none; }
+  .actionbar { bottom: 0; padding-bottom: env(safe-area-inset-bottom); }
+  .actionbar-in { flex-direction: column; align-items: stretch; gap: 8px; padding: 10px 12px; }
+  .actionbar .btn { margin-left: 0; justify-content: center; width: 100%; }
+  .summary { gap: 6px 16px; justify-content: space-between; }
+  .summary .k b { font-size: 15px; }
+  .summary .k span { font-size: 11px; }
+  .toast { bottom: calc(140px + env(safe-area-inset-bottom)); max-width: 94vw; text-align: center; }
+  body:not(.on-new) .toast { bottom: calc(24px + env(safe-area-inset-bottom)); }
+
+  /* партии */
+  .page-h h1 { font-size: 20px; }
+  .bitem { grid-template-columns: 1fr 1fr; gap: 10px 12px; padding: 14px; }
+  .bitem > div:first-child { grid-column: 1 / -1; }
+  .bitem .arrow { display: none; }
+  .bhead h2 { font-size: 17px; }
+  .bhead .actions { margin-left: 0; width: 100%; }
+  .bhead .actions .btn { flex: 1 1 auto; justify-content: center; }
+  .meta { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 14px; }
+  .acts { justify-content: stretch; }
+  .acts > .btn, .acts .row-acts { flex: 1 1 auto; justify-content: center; }
+  .row-acts .btn:not(.icon-sm) { flex: 1; justify-content: center; }
+  .files-grid, .groups { grid-template-columns: 1fr; }
+  .slots { grid-template-columns: 1fr 1fr; }
+  .slot { padding: 10px; }
+  .done-tg { padding: 8px 4px 2px; font-size: 14px; }
+  .done-tg input { width: 20px; height: 20px; }
+  .bc-row { grid-template-columns: 1fr; gap: 8px; padding: 10px 4px; }
+  .bc-a { flex-wrap: wrap; white-space: normal; }
+  .log { max-height: 50vh; font-size: 12px; }
+
+  /* настройки */
+  .shop-row { flex-wrap: wrap; }
+  .shop-row .acts { margin-left: 0; }
+  .card > .row > .btn { flex: 1 1 auto; justify-content: center; }
+
+  /* окна */
+  .modal { align-items: flex-end; }
+  .modal-box { width: 100%; max-height: 92vh; overflow: auto; border-radius: 18px 18px 0 0; padding: 18px 16px calc(16px + env(safe-area-inset-bottom)); }
+  .modal-box .row.r .btn { flex: 1; justify-content: center; }
+  .bx { max-height: none; }
+  .bx-r input { width: 80px; }
+  .choice .btn { width: 100%; }
+}
+@media (max-width: 700px) { body:not(.on-new) main { padding-bottom: calc(30px + env(safe-area-inset-bottom)); } }
+@media (max-width: 700px) {
+  .top { position: static; }
+  .tabs button { white-space: nowrap; font-size: 14px; padding: 8px 4px; }
+  .grid td input[type=checkbox] { width: 22px !important; height: 22px; }
+  .matrix td input.share { font-size: 16px; }
+}
