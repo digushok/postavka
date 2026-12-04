@@ -513,3 +513,30 @@ body.server #bFolder, body.server #bLabelsFolder { display: none !important; }
   .grid td input[type=checkbox] { width: 22px !important; height: 22px; }
   .matrix td input.share { font-size: 16px; }
 }
+
+/* сенсорные экраны (раскрытый iPhone Duo, планшет): нет наведения — стрелки порядка видны всегда; низкий экран — шапка не липнет */
+@media (hover: none) { .matrix td.cl .ud { opacity: 1; } .matrix td.cl .grip { display: none; } }
+@media (hover: none) and (max-height: 700px) { .top { position: static; } .foot-bar { display: none; } .actionbar { bottom: 0; padding-bottom: env(safe-area-inset-bottom); } .actionbar-in { padding: 8px 16px; } }
+@media (hover: none) and (min-width: 701px) {
+  .matrix td.cl .ud { flex-direction: row; gap: 3px; }
+  .matrix td.cl .ud button { font-size: 11px; line-height: 1; padding: 7px 8px; background: var(--field); border-radius: 6px; }
+  .matrix td input { padding: 8px 9px; }
+  .btn.sm { padding: 7px 12px; }
+  .grid td { padding-top: 7px; padding-bottom: 7px; }
+  input[type=checkbox], input[type=radio] { width: 20px; height: 20px; }
+}
+@media (min-width: 701px) and (max-width: 960px) {
+  #prodTable th, #sProducts th { white-space: normal; }
+  #prodTable th[style] { width: auto !important; }
+  .pname { max-width: 180px; }
+}
+@media (min-width: 701px) and (max-width: 960px) {
+  #prodTable td:first-child { min-width: 118px; }
+  .card-h { flex-wrap: wrap; }
+  .card-h .actions { width: 100%; margin-left: 0; justify-content: flex-start; }
+}
+@media (min-width: 701px) and (max-width: 960px) {
+  .card-h > div:not(.actions) { flex: 1; min-width: 0; }
+  #prodTable td:nth-child(3) { min-width: 84px; }
+  .pname { max-width: 140px; }
+}
