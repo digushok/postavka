@@ -253,6 +253,26 @@ def barcode_plan(batch, sku):
     return [(s.get("name") or "", q) for s, q in _ships_of_sku(batch, sku)]
 
 
+def _box_order(batch, s, sku):
+    """Коробки товара в поставке в том порядке, в каком их этикетки идут в файле «Грузоместа»."""
+    gids = [g["id"] for g in batch.get("groups") or [] if str(g["sku"]) == sku]
+    mine = [b for b in s.get("boxes") or [] if str(b["sku"]) == sku]
+    gid = lambda b: f"{b['sku']}x{b['qty']}"  # noqa: E731
+    return sorted(mine, key=lambda b: gids.index(gid(b)) if gid(b) in gids else len(gids))
+
+
+def barcode_box_plan(batch, sku):
+    """Пачки штрихкодов по коробкам: [(город, шт, № коробки, коробок в городе)] — в том же порядке,
+    что и этикетки грузомест, чтобы пачка штрихкодов совпадала со своим грузоместом."""
+    sku = str(sku)
+    out = []
+    for s, q in _ships_of_sku(batch, sku):
+        boxes = _box_order(batch, s, sku)
+        qs = [int(b["qty"]) for b in boxes] if sum(int(b["qty"]) for b in boxes) == q else [q]
+        out += [(s.get("name") or "", x, i, len(qs)) for i, x in enumerate(qs, 1)]
+    return out
+
+
 def cargo_plan(batch, bdir, sku):
     """Этикетки грузомест одного товара — файлы Озона по городам в том же порядке, что и штрихкоды.
     Возвращает ([(путь к PDF, штук товара в каждом грузоместе этого файла)], сколько поставок ещё без этикеток)."""
@@ -460,14 +480,18 @@ def build_cargo(items, out_path, short):
 
 
 def build_barcodes(label_pdf, plan, out_path, short=""):
-    """Этикетка товара (первая страница файла) × количество для каждого города, перед каждым городом —
-    информационная этикетка того же размера: товар коротко, сколько штук, город.
+    """Этикетка товара (первая страница файла) × количество для каждой коробки (plan — barcode_box_plan;
+    можно и [(город, шт)]), перед каждой пачкой — информационная этикетка того же размера: товар коротко,
+    сколько штук, город и номер коробки, если их в городе несколько.
     Порядок страниц обратный: в файле сначала последний город, его информационная этикетка —
     после его штрихкодов. Возвращает число страниц."""
     page = PdfReader(label_pdf).pages[0]
     w_, h_ = float(page.mediabox.width), float(page.mediabox.height)
     pages = []
-    for city, q in plan:
+    for row in plan:
+        city, q = row[0], row[1]
+        if len(row) > 3 and row[3] > 1:
+            city = f"{city} · кор. {row[2]}/{row[3]}"
         pages.append(info_page(w_, h_, [(short, 0.26), (f"{q} шт", 0.26), (city, 0.17)] if short
                                else [(f"{q} шт", 0.30), (city, 0.20)]))
         pages += [page] * q

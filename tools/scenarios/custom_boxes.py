@@ -56,6 +56,10 @@ from pypdf import PdfReader  # noqa: E402
 stamps = sorted(t.strip().split()[-2] for t in (pg.extract_text() for pg in PdfReader(path).pages) if t.strip().endswith("шт"))
 check(sorted(map(int, stamps)) == sorted([10, 14] + [24] * 10 + [16, 24]), f"«Грузоместа по товарам» S1: {len(stamps)} этикеток с «N шт»")
 
+cseq = [q for pth, q in L.cargo_plan(b, A.ST.batch_dir(PID, bid), S1)[0] for _ in PdfReader(pth).pages]
+bseq = [r[1] for r in L.barcode_box_plan(b, S1)]
+check(cseq == bseq, f"пачки штрихкодов по коробкам в порядке грузомест: {bseq}")
+
 print("== 2. заявка создана → «Коробки»: та же сумма, другая раскладка (Москва S1 → 11×24)")
 n_orders = len(MOCK.orders)
 A.api_batch_relayout({"id": bid, "key": W.skey(m), "layout": {S1: [[11, 24]], S2: [[3, 10]]}})

@@ -17,6 +17,16 @@ def batch():
 
 
 class Barcodes(unittest.TestCase):
+    def test_box_plan_follows_cargo(self):
+        b = batch()
+        m = next(s for s in b["shipments"] if s["name"] == "Москва")
+        m["boxes"] = [{"key": "a", "sku": "111", "qty": 60}, {"key": "b", "sku": "111", "qty": 40}]
+        b["groups"] = [{"id": "111x40", "sku": "111"}, {"id": "111x60", "sku": "111"}]
+        plan = L.barcode_box_plan(b, "111")
+        self.assertEqual([r for r in plan if r[0] == "Москва"], [("Москва", 40, 1, 2), ("Москва", 60, 2, 2)])
+        self.assertIn(("Уфа", 40, 1, 1), plan)                     # без коробок — одной пачкой
+        self.assertEqual(sum(r[1] for r in plan), 380)
+
     def test_plan_ascending_without_cancelled(self):
         plan = L.barcode_plan(batch(), 111)
         self.assertEqual([q for _, q in plan], [20] * 10 + [40, 40, 100])
