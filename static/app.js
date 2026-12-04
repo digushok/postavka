@@ -50,6 +50,7 @@ const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = se
 function showTab(name) {
   $$(".tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === name));
   $$(".tab").forEach((t) => t.classList.toggle("hidden", t.id !== "tab-" + name));
+  document.body.classList.toggle("on-new", name === "new");
   lsSet("tab", name);
   if (name === "batches") { if (openBatch) showBatch(openBatch); else loadBatches(); }
   if (name === "settings") renderSettings();
@@ -138,12 +139,12 @@ function renderProducts() {
     const s = saved[p.sku] || {};
     const name = p.name || s.name || "";
     return `<tr data-i="${i}">
-      <td><input class="p-sku" value="${esc(p.sku)}" placeholder="SKU" inputmode="numeric"></td>
-      <td><div class="pname" title="${esc(name)}">${name ? esc(name) : (p.sku ? '<span class="muted">—</span>' : "")}${p.lookupErr ? ` <span class="err-text">${esc(p.lookupErr)}</span>` : ""}</div></td>
-      <td><input class="p-short" value="${esc(p.short || "")}" placeholder="${esc(shortGuess(name))}"></td>
-      <td><input class="p-box" type="number" min="0" value="${p.box_size || ""}" placeholder="—"></td>
-      <td class="c"><input class="p-mult" type="checkbox" ${p.multiple ? "checked" : ""} ${p.box_size ? "" : "disabled"}></td>
-      <td><input class="p-qty" type="number" min="0" value="${p.qty || ""}"></td>
+      <td data-l="SKU Ozon"><input class="p-sku" value="${esc(p.sku)}" placeholder="SKU" inputmode="numeric"></td>
+      <td class="full"><div class="pname" title="${esc(name)}">${name ? esc(name) : (p.sku ? '<span class="muted">—</span>' : "")}${p.lookupErr ? ` <span class="err-text">${esc(p.lookupErr)}</span>` : ""}</div></td>
+      <td data-l="Коротко"><input class="p-short" value="${esc(p.short || "")}" placeholder="${esc(shortGuess(name))}"></td>
+      <td data-l="В коробке, шт"><input class="p-box" type="number" min="0" value="${p.box_size || ""}" placeholder="—"></td>
+      <td class="c" data-l="Кратно"><input class="p-mult" type="checkbox" ${p.multiple ? "checked" : ""} ${p.box_size ? "" : "disabled"}></td>
+      <td data-l="Закуплено, шт"><input class="p-qty" type="number" min="0" value="${p.qty || ""}"></td>
       <td><button class="x" title="Убрать">×</button></td></tr>`;
   }).join("") || `<tr class="empty"><td colspan="7">Пока пусто. Нажмите «+ Товар» или вставьте список из Excel.</td></tr>`;
 }
@@ -444,7 +445,7 @@ function renderDist() {
     const shareShown = r.fixed ? actual : +r.share || 0;
     const i = D.rows.indexOf(r);
     h += `<tr data-k="${esc(k)}"><td class="cl" title="${esc(rowName(r))}"><span class="mv"><span class="grip" draggable="true" title="Перетащите, чтобы поменять порядок">⠿</span><span class="ud"><button data-up="${esc(k)}" ${i ? "" : "disabled"} title="Выше">▲</button><button data-dn="${esc(k)}" ${i < D.rows.length - 1 ? "" : "disabled"} title="Ниже">▼</button></span></span>${esc(rowName(r))}${r.cluster_id ? "" : ' <span class="err-text">не найден в Озоне</span>'}${r.fixed ? `<span class="manual" data-reset="${esc(k)}" title="Количество задано вручную. Нажмите, чтобы снова считать от доли">вручную ↺</span>` : ""}</td>
-      <td><input class="share" type="number" min="0" step="0.5" value="${+shareShown.toFixed(1)}" data-share="${esc(k)}"></td>`;
+      <td data-l="Доля, %"><input class="share" type="number" min="0" step="0.5" value="${+shareShown.toFixed(1)}" data-share="${esc(k)}"></td>`;
     for (const p of prods) {
       const v = row[p.sku] ?? 0;
       col[p.sku] = (col[p.sku] || 0) + v;
@@ -452,16 +453,16 @@ function renderDist() {
       const off = rt > 0 && buy[p.sku] && Math.abs(skuShare - actual) > 0.5;
       if (off) offCells++;
       const lay = cellLayout(r, p.sku, v);
-      h += `<td><input type="text" inputmode="numeric" value="${v}" data-c="${esc(k)}" data-s="${esc(p.sku)}" ${lay ? `data-lay="${esc(layoutText(lay))}"` : ""} class="${off ? "off" : ""} ${lay ? "lay" : ""}" title="${lay ? `Свои коробки: ${esc(layoutText(lay))} (${layoutCount(lay)} кор.). Можно ввести раскладку, например 10×24+14+10` : off ? `Доля по этому SKU ${pct(skuShare)}%, а по кластеру ${pct(actual)}%` : "Число или раскладка по коробкам: 10×24+14+10"}"></td>`;
+      h += `<td data-l="${esc(prodLabel(p))}"><input type="text" inputmode="numeric" value="${v}" data-c="${esc(k)}" data-s="${esc(p.sku)}" ${lay ? `data-lay="${esc(layoutText(lay))}"` : ""} class="${off ? "off" : ""} ${lay ? "lay" : ""}" title="${lay ? `Свои коробки: ${esc(layoutText(lay))} (${layoutCount(lay)} кор.). Можно ввести раскладку, например 10×24+14+10` : off ? `Доля по этому SKU ${pct(skuShare)}%, а по кластеру ${pct(actual)}%` : "Число или раскладка по коробкам: 10×24+14+10"}"></td>`;
     }
-    h += `<td class="tot">${fmt(rt)}</td><td class="boxes"><button class="bx-open" data-bx="${esc(k)}" title="Коробки этого кластера: задать свои размеры">${fmt((PLAN?.boxes || {})[k] || 0)}</button></td><td><button class="x" data-del="${esc(k)}" title="Убрать кластер">×</button></td></tr>`;
+    h += `<td class="tot" data-l="Всего">${fmt(rt)}</td><td class="boxes" data-l="Коробок"><button class="bx-open" data-bx="${esc(k)}" title="Коробки этого кластера: задать свои размеры">${fmt((PLAN?.boxes || {})[k] || 0)}</button></td><td><button class="x" data-del="${esc(k)}" title="Убрать кластер">×</button></td></tr>`;
   }
   const allTot = prods.reduce((a, p) => a + (col[p.sku] || 0), 0);
   const shareSum = D.rows.reduce((a, r) => a + (+r.share || 0), 0);
   h += `</tbody><tfoot>
-    <tr><td class="lbl">Распределено</td><td class="${Math.abs(shareSum - 100) < 0.05 ? "ok-mark" : "bad-mark"}" title="Сумма долей">${pct(shareSum)}%</td>${prods.map((p) => `<td>${fmt(col[p.sku] || 0)}</td>`).join("")}<td>${fmt(allTot)}</td><td>${fmt(Object.values(PLAN?.boxes || {}).reduce((a, b) => a + b, 0))}</td><td></td></tr>
-    <tr><td class="lbl">Закуплено</td><td></td>${prods.map((p) => `<td><input type="number" min="0" value="${p.qty || 0}" data-buy="${esc(p.sku)}"></td>`).join("")}<td class="sub">${fmt(tot)}</td><td></td><td></td></tr>
-    <tr><td class="lbl">Проверка</td><td></td>${prods.map((p) => { const d = (col[p.sku] || 0) - (p.qty || 0); return `<td class="${d ? "bad-mark" : "ok-mark"}">${d ? (d > 0 ? "+" : "") + fmt(d) : "✓"}</td>`; }).join("")}<td class="${allTot - tot ? "bad-mark" : "ok-mark"}">${allTot - tot ? (allTot - tot > 0 ? "+" : "") + fmt(allTot - tot) : "✓"}</td><td></td><td></td></tr>
+    <tr><td class="lbl">Распределено</td><td class="${Math.abs(shareSum - 100) < 0.05 ? "ok-mark" : "bad-mark"}" title="Сумма долей" data-l="Доли">${pct(shareSum)}%</td>${prods.map((p) => `<td data-l="${esc(prodLabel(p))}">${fmt(col[p.sku] || 0)}</td>`).join("")}<td data-l="Всего">${fmt(allTot)}</td><td data-l="Коробок">${fmt(Object.values(PLAN?.boxes || {}).reduce((a, b) => a + b, 0))}</td><td></td></tr>
+    <tr><td class="lbl">Закуплено</td><td></td>${prods.map((p) => `<td data-l="${esc(prodLabel(p))}"><input type="number" min="0" value="${p.qty || 0}" data-buy="${esc(p.sku)}"></td>`).join("")}<td class="sub" data-l="Всего">${fmt(tot)}</td><td></td><td></td></tr>
+    <tr><td class="lbl">Проверка</td><td></td>${prods.map((p) => { const d = (col[p.sku] || 0) - (p.qty || 0); return `<td class="${d ? "bad-mark" : "ok-mark"}" data-l="${esc(prodLabel(p))}">${d ? (d > 0 ? "+" : "") + fmt(d) : "✓"}</td>`; }).join("")}<td class="${allTot - tot ? "bad-mark" : "ok-mark"}" data-l="Всего">${allTot - tot ? (allTot - tot > 0 ? "+" : "") + fmt(allTot - tot) : "✓"}</td><td></td><td></td></tr>
   </tfoot>`;
   $("#dist").innerHTML = h;
   const diffs = prods.some((p) => (col[p.sku] || 0) !== (p.qty || 0));
@@ -803,9 +804,9 @@ function renderBatch(b) {
   if (b.phase === "await_slot" && !b.running) h += slotPicker(b);
 
   h += `<div class="card"><div class="card-h"><div><h2>Поставки</h2></div></div><div class="scroll"><table class="grid"><thead><tr><th>Кластер</th><th>По данным Озона</th><th>Статус</th><th>Заявка</th><th class="r">Коробок</th><th class="r">Шт</th><th>Таймслот</th><th>Примечания</th><th></th></tr></thead><tbody>` +
-    ships.map((s) => { const cl = s.actual_cluster || s.ozon_cluster_name || s.cluster_name || "—"; return `<tr class="${s.mismatch && !s.cancelled ? "mismatch" : ""} ${s.cancelled ? "dim" : ""}"><td><b>${esc(s.name)}</b>${s.imported ? ' <span class="chip plain" title="Поставка создана не этой партией — добавлена по номеру">добавлена</span>' : ""}</td><td class="small">${esc(cl)}${s.mismatch ? ' <span class="err-text">не тот кластер!</span>' : ""}</td><td>${tag(SST, s.status)}</td><td>${esc(s.order_number || s.order_id || "—")}</td><td class="r">${s.boxes.length}</td><td class="r">${fmt(units(s))}</td><td class="small">${s.slot ? esc(humanSlot(s.slot)) : s.no_slot && s.order_id ? '<span class="warn-text">без таймслота</span>' : "—"}</td>
-      <td>${typeof s.verified === "number" ? `<div class="good small">✓ состав подтверждён Озоном</div>` : ""}${s.error ? `<div class="err-text">${esc(s.error)}</div>` : ""}${(s.warn || []).filter((w) => !w.startsWith("Заявка создана без таймслота")).map((w) => `<div class="warn-text">${esc(w.replace(" (отдельной заявкой)", ""))}</div>`).join("")}</td>
-      <td class="r"><div class="acts">${!s.cancelled && s.status !== "merged" && b.phase !== "cancelling" ? `<button class="btn soft sm" data-relay="${esc(skey(s))}" title="Задать свои коробки этой поставки">Коробки</button>` : ""}${!busy && (!b.multi || s.imported) && s.order_id && !s.cancelled ? `<button class="btn danger sm" data-cancel="${esc(skey(s))}">Отменить</button>` : ""}${canReplace(s) && b.phase !== "cancelling" ? `<span class="row-acts"><button class="btn soft sm icon-sm" data-retry="${esc(skey(s))}" title="Повторить попытку в этот же кластер" aria-label="Повторить попытку"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button><button class="btn soft sm" data-repl="${esc(skey(s))}">Заменить кластер</button></span>` : ""}</div></td></tr>`; }).join("") + `</tbody></table></div>${b.synced_at ? `<div class="muted small" style="margin-top:8px">Сверено с Озоном ${esc(b.synced_at)}</div>` : ""}</div>`;
+    ships.map((s) => { const cl = s.actual_cluster || s.ozon_cluster_name || s.cluster_name || "—"; return `<tr class="${s.mismatch && !s.cancelled ? "mismatch" : ""} ${s.cancelled ? "dim" : ""}"><td class="full ttl"><b>${esc(s.name)}</b>${s.imported ? ' <span class="chip plain" title="Поставка создана не этой партией — добавлена по номеру">добавлена</span>' : ""}</td><td class="small" data-l="По данным Озона">${esc(cl)}${s.mismatch ? ' <span class="err-text">не тот кластер!</span>' : ""}</td><td data-l="Статус">${tag(SST, s.status)}</td><td data-l="Заявка">${esc(s.order_number || s.order_id || "—")}</td><td class="r" data-l="Коробок">${s.boxes.length}</td><td class="r" data-l="Шт">${fmt(units(s))}</td><td class="small" data-l="Таймслот">${s.slot ? esc(humanSlot(s.slot)) : s.no_slot && s.order_id ? '<span class="warn-text">без таймслота</span>' : "—"}</td>
+      <td class="full">${typeof s.verified === "number" ? `<div class="good small">✓ состав подтверждён Озоном</div>` : ""}${s.error ? `<div class="err-text">${esc(s.error)}</div>` : ""}${(s.warn || []).filter((w) => !w.startsWith("Заявка создана без таймслота")).map((w) => `<div class="warn-text">${esc(w.replace(" (отдельной заявкой)", ""))}</div>`).join("")}</td>
+      <td class="r full"><div class="acts">${!s.cancelled && s.status !== "merged" && b.phase !== "cancelling" ? `<button class="btn soft sm" data-relay="${esc(skey(s))}" title="Задать свои коробки этой поставки">Коробки</button>` : ""}${!busy && (!b.multi || s.imported) && s.order_id && !s.cancelled ? `<button class="btn danger sm" data-cancel="${esc(skey(s))}">Отменить</button>` : ""}${canReplace(s) && b.phase !== "cancelling" ? `<span class="row-acts"><button class="btn soft sm icon-sm" data-retry="${esc(skey(s))}" title="Повторить попытку в этот же кластер" aria-label="Повторить попытку"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button><button class="btn soft sm" data-repl="${esc(skey(s))}">Заменить кластер</button></span>` : ""}</div></td></tr>`; }).join("") + `</tbody></table></div>${b.synced_at ? `<div class="muted small" style="margin-top:8px">Сверено с Озоном ${esc(b.synced_at)}</div>` : ""}</div>`;
 
   h += barcodesCard(b);
   const groups = b.groups || [];
@@ -1113,7 +1114,7 @@ function renderSettings() {
   $("#tMode").value = ts.mode || "auto"; $("#tDays1").value = ts.days_from ?? 2; $("#tT1").value = ts.time_from || "10:00";
   const prods = Object.entries(P.products || {});
   $("#sProducts").innerHTML = prods.length ? `<thead><tr><th>SKU</th><th>Артикул</th><th>Название</th><th>Коротко</th><th class="r">В коробке</th><th class="c">Кратно</th><th></th></tr></thead><tbody>` +
-    prods.map(([sku, p]) => `<tr data-sku="${esc(sku)}"><td>${esc(sku)}</td><td class="small">${esc(p.offer_id || "—")}</td><td class="pname">${esc(p.name || "")}</td><td><input class="sp-short" value="${esc(p.short || "")}"></td><td><input class="sp-box" type="number" min="0" value="${p.box_size || ""}" style="width:80px"></td><td class="c"><input type="checkbox" class="sp-mult" ${p.multiple ? "checked" : ""}></td><td><button class="x">×</button></td></tr>`).join("") + "</tbody>"
+    prods.map(([sku, p]) => `<tr data-sku="${esc(sku)}"><td data-l="SKU">${esc(sku)}</td><td class="small" data-l="Артикул">${esc(p.offer_id || "—")}</td><td class="pname full">${esc(p.name || "")}</td><td data-l="Коротко"><input class="sp-short" value="${esc(p.short || "")}"></td><td data-l="В коробке"><input class="sp-box" type="number" min="0" value="${p.box_size || ""}" style="width:80px"></td><td class="c" data-l="Кратно"><input type="checkbox" class="sp-mult" ${p.multiple ? "checked" : ""}></td><td><button class="x">×</button></td></tr>`).join("") + "</tbody>"
     : `<tr class="empty"><td>Товары появятся здесь после первого ввода SKU.</td></tr>`;
   $("#sShops").innerHTML = APP.profiles.map((p) => `<div class="shop-row"><b>${esc(p.name)}</b>${p.demo ? ' <span class="chip plain">демо</span>' : ""}${p.id === P.id ? ' <span class="chip ok">текущий</span>' : ""}<div class="acts">${p.id !== P.id ? `<a class="link" data-sel="${p.id}">Выбрать</a><a class="link" style="color:var(--err)" data-del="${p.id}">Удалить</a>` : ""}</div></div>`).join("");
   $$("#sShops [data-sel]").forEach((a) => (a.onclick = async () => { await api("/api/profile/select", { id: a.dataset.sel }); APP.clusters = null; await init(); showTab("settings"); }));
