@@ -14,7 +14,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ALL = ["cargo_by_sku", "barcodes_live", "add_supply", "merge_clusters", "custom_boxes", "supply_items",
-       "restart", "retry_after_404", "sync_cargoes"]
+       "restart", "retry_after_404", "sync_cargoes", "supply_limit"]
 
 
 def main(names):

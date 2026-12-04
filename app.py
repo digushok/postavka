@@ -638,6 +638,27 @@ def api_batch_relayout(b):
     return {"started": True}
 
 
+def api_batch_limit(b):
+    """Озон пускает в кластер не всё: создать поставку на сколько пускает. labels: "new" — штрихкоды по
+    новому составу, "plan" — штрихкоды на всё запланированное (грузоместа — всегда по заявке)."""
+    pid = ST.get_profile()["id"]
+    labels = "plan" if b.get("labels") == "plan" else "new"
+    bt = ST.load_batch(pid, b["id"])
+    if not bt:
+        raise OzonError("Нет такой партии")
+    if bt.get("phase") == "cancelling":
+        raise OzonError("Сейчас отменяются заявки — дождитесь окончания")
+    if W.is_running(b["id"]):
+        W.LIMIT.setdefault(b["id"], []).append((str(b["key"]), labels))
+        return {"queued": True}
+    W.apply_limit(bt, str(b["key"]), labels)
+    if bt.get("phase") in ("done", "cancelled"):
+        bt["phase"] = "partial"
+    ST.save_batch(pid, bt)
+    W.start(pid, b["id"])
+    return {"started": True}
+
+
 def api_batch_retry(b):
     """Ещё раз попробовать создать заявку в тот же кластер."""
     return _redo_shipment(b["id"], b["key"], None, None, True)
@@ -923,7 +944,7 @@ ROUTES = {
     "/api/batch/stop": api_batch_stop, "/api/batch/cancel": api_batch_cancel,
     "/api/batch/rebuild": api_batch_rebuild,
     "/api/batch/ack": api_batch_ack, "/api/matrix/import": api_matrix_import, "/api/batch/rename": api_batch_rename, "/api/product_label/upload": api_product_label_upload, "/api/batch/label_done": api_batch_label_done, "/api/batch/check_labels": api_batch_check_labels,
-    "/api/batch/relabel": api_batch_relabel, "/api/batch/replace": api_batch_replace, "/api/batch/retry": api_batch_retry, "/api/batch/delete": api_batch_delete,
+    "/api/batch/relabel": api_batch_relabel, "/api/batch/replace": api_batch_replace, "/api/batch/retry": api_batch_retry, "/api/batch/limit": api_batch_limit, "/api/batch/delete": api_batch_delete,
     "/api/export": api_export, "/api/import": api_import,
     "/api/legacy/find": api_legacy_find, "/api/legacy/import": api_legacy_import, "/api/batch/sync": api_batch_sync, "/api/open": api_open_folder,
 }

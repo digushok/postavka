@@ -843,7 +843,7 @@ function renderBatch(b) {
   h += `<div class="card"><div class="card-h"><div><h2>Поставки</h2></div></div><div class="scroll"><table class="grid"><thead><tr><th>Кластер</th><th>По данным Озона</th><th>Статус</th><th>Заявка</th><th class="r">Коробок</th><th class="r">Шт</th><th>Таймслот</th><th>Примечания</th><th></th></tr></thead><tbody>` +
     ships.map((s) => { const cl = s.actual_cluster || s.ozon_cluster_name || s.cluster_name || "—"; return `<tr class="${s.mismatch && !s.cancelled ? "mismatch" : ""} ${s.cancelled ? "dim" : ""}"><td class="full ttl"><b>${esc(s.name)}</b>${s.imported ? ' <span class="chip plain" title="Поставка создана не этой партией — добавлена по номеру">добавлена</span>' : ""}</td><td class="small" data-l="По данным Озона">${esc(cl)}${s.mismatch ? ' <span class="err-text">не тот кластер!</span>' : ""}</td><td data-l="Статус">${tag(SST, s.status)}</td><td data-l="Заявка">${esc(s.order_number || s.order_id || "—")}</td><td class="r" data-l="Коробок">${s.boxes.length}</td><td class="r" data-l="Шт">${fmt(units(s))}</td><td class="small" data-l="Таймслот">${s.slot ? esc(humanSlot(s.slot)) : s.no_slot && s.order_id ? '<span class="warn-text">без таймслота</span>' : "—"}</td>
       <td class="full">${typeof s.verified === "number" ? `<div class="good small">✓ состав подтверждён Озоном</div>` : ""}${s.error ? `<div class="err-text">${esc(s.error)}</div>` : ""}${(s.warn || []).filter((w) => !w.startsWith("Заявка создана без таймслота")).map((w) => `<div class="warn-text">${esc(w.replace(" (отдельной заявкой)", ""))}</div>`).join("")}</td>
-      <td class="r full"><div class="acts">${!s.cancelled && s.status !== "merged" && b.phase !== "cancelling" ? `<button class="btn soft sm" data-relay="${esc(skey(s))}" title="Задать свои коробки этой поставки">Коробки</button>` : ""}${!busy && (!b.multi || s.imported) && s.order_id && !s.cancelled ? `<button class="btn danger sm" data-cancel="${esc(skey(s))}">Отменить</button>` : ""}${canReplace(s) && b.phase !== "cancelling" ? `<span class="row-acts"><button class="btn soft sm icon-sm" data-retry="${esc(skey(s))}" title="Повторить попытку в этот же кластер" aria-label="Повторить попытку"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button><button class="btn soft sm" data-repl="${esc(skey(s))}">Заменить кластер</button></span>` : ""}</div></td></tr>`; }).join("") + `</tbody></table></div>${b.synced_at ? `<div class="muted small" style="margin-top:8px">Сверено с Озоном ${esc(b.synced_at)}</div>` : ""}</div>`;
+      <td class="r full"><div class="acts">${!s.cancelled && s.status !== "merged" && b.phase !== "cancelling" ? `<button class="btn soft sm" data-relay="${esc(skey(s))}" title="Задать свои коробки этой поставки">Коробки</button>` : ""}${!busy && (!b.multi || s.imported) && s.order_id && !s.cancelled ? `<button class="btn danger sm" data-cancel="${esc(skey(s))}">Отменить</button>` : ""}${canReplace(s) && b.phase !== "cancelling" ? `<span class="row-acts"><button class="btn soft sm icon-sm" data-retry="${esc(skey(s))}" title="Повторить попытку в этот же кластер" aria-label="Повторить попытку"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button>${s.limit ? `<button class="btn primary sm" data-limit="${esc(skey(s))}" title="Создать поставку на столько, сколько пускает Озон">На сколько пускают</button>` : ""}<button class="btn soft sm" data-repl="${esc(skey(s))}">Заменить кластер</button></span>` : ""}</div></td></tr>`; }).join("") + `</tbody></table></div>${b.synced_at ? `<div class="muted small" style="margin-top:8px">Сверено с Озоном ${esc(b.synced_at)}</div>` : ""}</div>`;
 
   h += barcodesCard(b);
   const groups = b.groups || [];
@@ -934,8 +934,9 @@ function renderBatch(b) {
   const ask = ships.find((s) => canReplace(s) && !PROMPTED.has(`${b.id}|${skey(s)}|${s.error}`));
   if (ask && b.phase !== "cancelling" && $("#modal").classList.contains("hidden")) {
     PROMPTED.add(`${b.id}|${skey(ask)}|${ask.error}`);
-    setTimeout(() => askReplace(b, ask), 300);
+    setTimeout(() => (ask.limit ? askLimit(b, ask) : askReplace(b, ask)), 300);
   }
+  $$("[data-limit]").forEach((el) => (el.onclick = () => askLimit(b, ships.find((x) => skey(x) === el.dataset.limit))));
   $$("[data-cancel]").forEach((el) => (el.onclick = async () => {
     const s = ships.find((x) => skey(x) === el.dataset.cancel);
     if (!(await confirmBox(`<h3>Отменить заявку «${esc(s.name)}» в Озоне?</h3><p>Заявка ${esc(s.order_number || s.order_id)} будет отменена. Это действие нельзя отменить.</p>`, "Отменить заявку"))) return;
@@ -1040,6 +1041,30 @@ async function askReplace(b, s) {
   try {
     const r = await api("/api/batch/replace", { id: b.id, key: skey(s), cluster_id: c.id, cluster_name: c.name });
     toast(r.queued ? `«${s.name}» → «${c.name}»: замена войдёт в текущий запуск` : `«${s.name}» → «${c.name}»: создаю поставку`);
+  } catch (e) { toast(e.message, true); }
+  showBatch(b.id);
+}
+// Озон пускает в кластер не всё: создать на сколько пускает (штрихкоды по новому составу или по плану) или другой кластер
+async function askLimit(b, s) {
+  if (!s || !s.limit) return;
+  const name = (sku) => { const p = (b.products || []).find((x) => String(x.sku) === String(sku)); return p ? p.short || p.name || sku : sku; };
+  const rows = Object.entries(s.items).filter(([, q]) => +q > 0).map(([sku, q]) => { const a = Math.min(+q, +(s.limit[sku] || 0)); return `<tr><td>${esc(name(sku))}</td><td class="r">${fmt(+q)}</td><td class="r ${a < +q ? "warn-text" : ""}"><b>${fmt(a)}</b></td></tr>`; }).join("");
+  const plan = Object.values(s.items).reduce((a, q) => a + +q, 0);
+  const got = Object.entries(s.items).reduce((a, [sku, q]) => a + Math.min(+q, +(s.limit[sku] || 0)), 0);
+  const pick = await choiceBox(`<h3>Озон пускает в «${esc(s.name)}» не всё</h3>
+    ${s.limit_reason ? `<p class="muted small">${esc(s.limit_reason)}</p>` : ""}
+    <table class="grid"><thead><tr><th>Товар</th><th class="r">План</th><th class="r">Пускает</th></tr></thead><tbody>${rows}</tbody></table>
+    <p>Создать поставку на <b>${fmt(got)} шт</b> из ${fmt(plan)}? Заявка и грузоместа — по тому, что пускает Озон.</p>
+    <div class="choice">
+      <button class="btn soft" data-choice="new"><b>Да, этикетки по новому составу</b><span>штрихкоды товаров — на ${fmt(got)} шт, как в заявке</span></button>
+      <button class="btn soft" data-choice="plan"><b>Да, штрихкоды как планировали</b><span>штрихкоды товаров — на все ${fmt(plan)} шт; грузоместа всё равно по заявке (${fmt(got)} шт)</span></button>
+      <button class="btn ghost" data-choice="other"><b>Нет, в другой кластер</b><span>выбрать, куда отправить все ${fmt(plan)} шт</span></button>
+    </div>`);
+  if (!pick) return;
+  if (pick === "other") return askReplace(b, s);
+  try {
+    const r = await api("/api/batch/limit", { id: b.id, key: skey(s), labels: pick });
+    toast(`«${s.name}»: создаю поставку на ${fmt(got)} шт` + (r.queued ? " — войдёт в текущий запуск" : ""));
   } catch (e) { toast(e.message, true); }
   showBatch(b.id);
 }
