@@ -71,9 +71,12 @@ async function loadState() {
   $("#keyNote").classList.toggle("hidden", APP.profile.demo || (APP.profile.client_id && APP.profile.api_key_set));
 }
 $("#shopSel").onchange = async (e) => {
+  closeBatch();                                   // партия прежнего магазина больше не обновляется
+  lsSet("tab", "new");
   await api("/api/profile/select", { id: e.target.value });
-  APP.clusters = null; openBatch = null;
+  APP.clusters = null;
   await init();
+  showTab("new"); scrollTo(0, 0);                 // всегда — на «Новую поставку»
 };
 
 async function loadClusters() {
@@ -788,7 +791,11 @@ async function showBatch(id) {
   $("#batchList").classList.add("hidden"); $("#batchView").classList.remove("hidden");
   clearTimeout(pollTimer);
   let b;
-  try { b = (await api("/api/batch", { id })).batch; } catch (e) { toast(e.message, true); return; }
+  try { b = (await api("/api/batch", { id })).batch; } catch (e) {
+    if (openBatch !== id) return;                 // уже ушли с этой партии (например, сменили магазин)
+    if (/не найдена|нет такой партии/i.test(e.message)) { closeBatch(); loadBatches(); return; }
+    toast(e.message, true); return;
+  }
   if (openBatch !== id) return;
   renderBatch(b);
   if (b.cancel_result && !b.cancel_result.shown && b.phase !== "cancelling") await showCancelResult(b);
