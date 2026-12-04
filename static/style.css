@@ -387,3 +387,5 @@ body.server #bFolder, body.server #bLabelsFolder { display: none !important; }
 .bx-r span { color: var(--ink2); font-size: 13px; }
 .bx .bx-add { border: 0; background: none; color: var(--accent); cursor: pointer; padding: 2px 0; font: inherit; font-size: 13px; }
 .bx .bx-del { border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 16px; }
+.acts { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; }
+.acts > .btn { flex: 1 0 auto; text-align: center; }

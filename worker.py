@@ -97,9 +97,7 @@ def apply_replacement(batch, key, cluster_id, cluster_name, retry=False):
     for f in ("draft_id", "draft_at", "slots", "slots_at", "storage_wh", "ozon_cluster_name", "tried_slots",
               "excluded", "actual_cluster", "mismatch"):
         s.pop(f, None)
-    same = any(str(x["cluster_id"]) == cluster_id for x in batch["shipments"] if x is not s)
-    note = ("Повторная попытка" if retry else f"Кластер заменён: «{old_name}» → «{cluster_name}»") \
-        + (" (отдельной заявкой)" if same else "")
+    note = "Повторная попытка" if retry else f"Кластер заменён: «{old_name}» → «{cluster_name}»"
     s.setdefault("warn", []).append(note)
     batch.setdefault("log", []).append({"t": time.strftime("%H:%M:%S"), "city": cluster_name, "msg": note, "lvl": "info"})
     return s
