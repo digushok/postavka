@@ -38,11 +38,11 @@
 
     <div class="card">
       <div class="card-h"><span class="step">1</span><div><h2>Товары закупки</h2><p class="sub">SKU Ozon и сколько штук закуплено</p></div>
-        <div class="actions"><button class="btn soft" id="mxBtn" title="Загрузить готовую таблицу: кластеры × SKU × количество">Импорт таблицы</button><button class="btn soft" id="pasteBtn">Вставить из Excel</button><button class="btn soft" id="addProd">+ Товар</button></div>
+        <div class="actions"><button class="btn soft" id="mxBtn" title="Загрузить готовую таблицу: кластеры × SKU × количество. Можно просто перетащить файл на окно программы">Импорт таблицы</button><button class="btn soft" id="pasteBtn">Вставить из Excel</button><button class="btn soft" id="addProd">+ Товар</button></div>
       </div>
       <div id="mxBox" class="paste hidden">
         <div class="mx-row">
-          <div class="muted small">Готовая таблица Excel: строки — кластеры, столбцы — SKU, в ячейках — сколько штук в кластер. Заполнит товары и распределение целиком.</div>
+          <div class="muted small">Готовая таблица Excel: строки — кластеры, столбцы — SKU, в ячейках — сколько штук в кластер. Заполнит товары и распределение целиком. Файл можно просто перетащить на окно программы.</div>
           <div class="row"><button class="btn primary sm" id="mxPick">Выбрать файл…</button><button class="btn soft sm" id="mxTpl">Скачать шаблон</button><button class="btn ghost sm" id="mxClose">Закрыть</button></div>
         </div>
         <input type="file" id="mxFile" accept=".xlsx,.csv,.txt,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv" class="hidden">
@@ -224,6 +224,7 @@
 </main>
 
 <footer class="foot-bar"><span id="verFoot">Поставки Ozon</span><a class="link" id="verUpd" href="#" target="_blank" rel="noopener"></a></footer>
+<div id="dropZone" class="drop-zone"><div><b>Отпустите файл</b><span>Таблица Excel заполнит новую поставку: товары и распределение по кластерам</span></div></div>
 <div id="toast" class="toast hidden"></div>
 <div id="modal" class="modal hidden"><div class="modal-box"><div id="modalBody"></div><div class="row r"><button class="btn ghost" id="modalNo">Отмена</button><button class="btn primary" id="modalYes">Да</button></div></div></div>
 <script src="app.js"></script>

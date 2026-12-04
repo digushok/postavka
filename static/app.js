@@ -217,16 +217,21 @@ $("#mxTpl").onclick = async () => {
   } catch (e) { toast(e.message, true); }
 };
 $("#mxPick").onclick = () => $("#mxFile").click();
-$("#mxFile").onchange = async (e) => {
+$("#mxFile").onchange = (e) => {
   const f = e.target.files[0]; e.target.value = "";
-  if (!f) return;
+  if (f) importMatrix(f, true);
+};
+const MX_EXT = /\.(xlsx|csv|txt)$/i;
+// таблица поставки: файл выбран кнопкой (ask — спросить перед заменой) или перетащен на окно программы
+async function importMatrix(f, ask) {
   try {
     const data = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(",")[1] || ""); r.onerror = rej; r.readAsDataURL(f); });
     const t = await api("/api/matrix/import", { name: f.name, data });
     if (!APP.clusters) await loadClusters();
     const miss = t.rows.filter((r) => !findCluster(r.name)).map((r) => r.name);
     const units = t.products.reduce((a, p) => a + p.qty, 0);
-    const ok = await confirmBox(`<h3>Заполнить из таблицы?</h3><p>Товаров: <b>${t.products.length}</b>, кластеров: <b>${t.rows.length}</b>, всего <b>${fmt(units)}</b> шт. Текущие товары и распределение в форме будут заменены.</p>`
+    const filled = D.products.some((p) => p.sku);
+    const ok = !(ask || filled || t.skipped.length) || await confirmBox(`<h3>Заполнить из таблицы?</h3><p>Товаров: <b>${t.products.length}</b>, кластеров: <b>${t.rows.length}</b>, всего <b>${fmt(units)}</b> шт. Текущие товары и распределение в форме будут заменены.</p>`
       + (miss.length ? `<p class="warn-text">Не найдены в Озоне: ${miss.map(esc).join(", ")}. Эти строки останутся в таблице с пометкой — поправьте название в файле или выберите кластер вручную.</p>` : "")
       + (t.skipped.length ? `<p class="muted small">Пропущено: ${t.skipped.map(esc).join("; ")}</p>` : ""), "Заполнить");
     if (!ok) return;
@@ -243,9 +248,24 @@ $("#mxFile").onchange = async (e) => {
     if (top) top.share = Math.round((top.share + 100 - D.rows.reduce((a, r) => a + r.share, 0)) * 10) / 10;
     D.mode = "share";
     saveDraft(); $("#mxBox").classList.add("hidden"); renderNew(); await lookup(D.products);
-    toast(miss.length ? `Таблица загружена. Не найдено кластеров: ${miss.length}` : "Таблица загружена", !!miss.length);
+    toast(miss.length ? `Таблица «${f.name}» загружена. Не найдены в Озоне: ${miss.join(", ")}` : `Таблица «${f.name}» загружена: ${t.products.length} тов., ${t.rows.length} класт., ${fmt(units)} шт`, !!miss.length);
   } catch (err) { toast(err.message, true); }
-};
+}
+
+// перетаскивание файла Excel на окно программы — сразу заполняет новую поставку
+let dragDepth = 0;
+const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes("Files");
+window.addEventListener("dragenter", (e) => { if (!hasFiles(e)) return; dragDepth++; document.body.classList.add("drop-on"); });
+window.addEventListener("dragleave", (e) => { if (!hasFiles(e)) return; if (--dragDepth <= 0) { dragDepth = 0; document.body.classList.remove("drop-on"); } });
+window.addEventListener("dragover", (e) => { if (hasFiles(e)) e.preventDefault(); });
+window.addEventListener("drop", (e) => {
+  if (!hasFiles(e)) return;
+  e.preventDefault(); dragDepth = 0; document.body.classList.remove("drop-on");
+  const f = [...e.dataTransfer.files].find((x) => MX_EXT.test(x.name));
+  if (!f) return toast("Перетащите файл Excel (.xlsx) или CSV с поставкой", true);
+  if ($("#tab-new").classList.contains("hidden")) { closeBatch(); showTab("new"); }
+  importMatrix(f, false);
+});
 
 $("#pasteBtn").onclick = () => { $("#pasteBox").classList.toggle("hidden"); $("#pasteText").focus(); };
 $("#pasteCancel").onclick = () => $("#pasteBox").classList.add("hidden");
