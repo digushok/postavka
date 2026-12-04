@@ -111,8 +111,9 @@ class OzonClient:
                     raise OzonError(f"Нет связи с Озоном: {e}", path=path)
                 self.sleep(min(5 * attempt, 30) * self.speed)
                 continue
-            self._log(f"POST {path} {json.dumps(body, ensure_ascii=False)[:2000]}\n  ← {status} "
-                      f"{json.dumps(js, ensure_ascii=False)[:3000]}")
+            full = "/draft/" in path or "/supply-order/" in path    # черновики и заявки — ответ целиком
+            self._log(f"POST {path} {json.dumps(body, ensure_ascii=False)[:20000 if full else 2000]}\n  ← {status} "
+                      f"{json.dumps(js, ensure_ascii=False)[:100000 if full else 3000]}")
             if status == 429:
                 per_second = "per second" in str(js.get("message", "")).lower() if isinstance(js, dict) else False
                 if per_second:
