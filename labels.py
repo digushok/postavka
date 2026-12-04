@@ -242,7 +242,8 @@ def _ships_of_sku(batch, sku):
     for n, s in enumerate(batch.get("shipments") or []):
         if s.get("cancelled") or _failed(s):
             continue
-        q = int((s.get("items") or {}).get(sku) or 0)
+        q = int((s.get("items_plan") or s.get("items") or {}).get(sku) or 0)   # items_plan — Озон пустил не всё,
+                                                                            # а штрихкоды — по плану
         if q > 0:
             out.append((q, n, s))
     return [(s, q) for q, _, s in sorted(out, key=lambda x: (x[0], x[1]))]
@@ -253,10 +254,12 @@ def barcode_plan(batch, sku):
     return [(s.get("name") or "", q) for s, q in _ships_of_sku(batch, sku)]
 
 
-def _box_order(batch, s, sku):
-    """Коробки товара в поставке в том порядке, в каком их этикетки идут в файле «Грузоместа»."""
+def _box_order(batch, s, sku, plan=False):
+    """Коробки товара в поставке в том порядке, в каком их этикетки идут в файле «Грузоместа».
+    plan=True — запланированные коробки (Озон пустил не всё, а штрихкоды печатаются по плану)."""
     gids = [g["id"] for g in batch.get("groups") or [] if str(g["sku"]) == sku]
-    mine = [b for b in s.get("boxes") or [] if str(b["sku"]) == sku]
+    src = s.get("boxes_plan") if plan and s.get("items_plan") else s.get("boxes")
+    mine = [b for b in src or [] if str(b["sku"]) == sku]
     gid = lambda b: f"{b['sku']}x{b['qty']}"  # noqa: E731
     return sorted(mine, key=lambda b: gids.index(gid(b)) if gid(b) in gids else len(gids))
 
@@ -267,7 +270,7 @@ def barcode_box_plan(batch, sku):
     sku = str(sku)
     out = []
     for s, q in _ships_of_sku(batch, sku):
-        boxes = _box_order(batch, s, sku)
+        boxes = _box_order(batch, s, sku, plan=True)
         qs = [int(b["qty"]) for b in boxes] if sum(int(b["qty"]) for b in boxes) == q else [q]
         out += [(s.get("name") or "", x, i, len(qs)) for i, x in enumerate(qs, 1)]
     return out

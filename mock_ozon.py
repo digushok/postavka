@@ -29,6 +29,10 @@ DROPOFFS = [
 ]
 
 
+class MockError(Exception):
+    """Ответ демо-Озона с ошибкой: MockError(код, тело)."""
+
+
 def get(pid):
     with _lock:
         if pid not in _instances:
@@ -75,6 +79,8 @@ class MockOzon:
         self.files = {}
         self.calls = []
         self.lock = threading.Lock()
+        self.limits = {}          # кластер -> {sku: сколько Озон пускает} — «пускает не всё»
+        self.matrix_off = set()   # кластеры, куда Озон не пускает товары совсем (NOT_AVAILABLE_MATRIX)
         # Фиксированный набор слотов на ближайшие 14 дней (у всех кластеров одинаковый — как у кросс-докинга)
         self.base_slots = []
         d0 = date.today()
@@ -103,6 +109,8 @@ class MockOzon:
                 return 404, {"code": 5, "message": f"демо: метод {path} не реализован"}
             try:
                 return 200, fn(body or {})
+            except MockError as e:
+                return e.args[0], e.args[1]
             except KeyError as e:
                 return 400, {"code": 3, "message": f"демо: не найдено {e}"}
 
@@ -172,10 +180,32 @@ class MockOzon:
                     "rejected_items": [{"sku": s, "reasons": ["SKU_IS_NOT_ACCEPTED_IN_CLUSTER"]} for s in c["rejected"]]}]})
         return {"status": "SUCCESS", "errors": errors, "clusters": [{
             "cluster_name": dict(CLUSTERS).get(c["cluster"], "?"), "macrolocal_cluster_id": c["cluster"],
-            "supply_type": "CROSSDOCK", "warehouses": [{
-                "availability_status": {"state": "FULL_AVAILABLE", "invalid_reason": "UNSPECIFIED"},
-                "storage_warehouse": {"warehouse_id": c["cluster"] * 10, "name": f"Склад {c['cluster']}"},
-                "total_rank": 1, "total_score": 9.5}]} for c in d["clusters"]]}
+            "supply_type": "CROSSDOCK", "warehouses": [self._warehouse(b["draft_id"], c)]} for c in d["clusters"]]}
+
+    def _allowed(self, c):
+        lim = self.limits.get(c["cluster"]) or {}
+        if c["cluster"] in self.matrix_off:
+            return {i["sku"]: 0 for i in c["items"]}
+        return {i["sku"]: min(int(i["quantity"]), int(lim.get(str(i["sku"]), i["quantity"]))) for i in c["items"]}
+
+    def _warehouse(self, did, c):
+        """Как у настоящего Озона: всё пускает — FULL_AVAILABLE и bundle_id; ничего — NOT_AVAILABLE и
+        restricted_bundle_id; часть — PARTIAL_AVAILABLE, bundle_id (что пускает) и restricted_bundle_id (что нет)."""
+        allowed = self._allowed(c)
+        full = all(allowed[i["sku"]] == int(i["quantity"]) for i in c["items"])
+        none = not any(allowed.values())
+        w = {"storage_warehouse": {"warehouse_id": c["cluster"] * 10, "name": f"Склад {c['cluster']}"},
+             "total_rank": 1, "total_score": 9.5, "supply_tags": []}
+        if full:
+            w.update(bundle_id=f"ab-{did}-{c['cluster']}",
+                     availability_status={"state": "FULL_AVAILABLE", "invalid_reason": "UNSPECIFIED"})
+        elif none:
+            w.update(restricted_bundle_id=f"rb-{did}-{c['cluster']}", storage_warehouse=None, total_rank=None, total_score=0,
+                     availability_status={"state": "NOT_AVAILABLE", "invalid_reason": "NOT_AVAILABLE_MATRIX"})
+        else:
+            w.update(bundle_id=f"ab-{did}-{c['cluster']}", restricted_bundle_id=f"rb-{did}-{c['cluster']}",
+                     availability_status={"state": "PARTIAL_AVAILABLE", "invalid_reason": "NOT_AVAILABLE_QUANTITY"})
+        return w
 
     def m_v2_draft_timeslot_info(self, b):
         d = self.drafts[b["draft_id"]]
@@ -198,6 +228,10 @@ class MockOzon:
 
     def m_v2_draft_supply_create(self, b):
         d = self.drafts[b["draft_id"]]
+        for c in d["clusters"]:
+            if any(self._allowed(c)[i["sku"]] != int(i["quantity"]) for i in c["items"]):
+                raise MockError(404, {"code": 5, "message": f'Status(StatusCode="NotFound", Detail="Draft {b["draft_id"]} '
+                                                           f'can\'t find available warehouse scoring result  in cluster variant x")'})
         if time.time() - d["t"] > 30 * 60:
             return {"error_reasons": ["DRAFT_DOES_NOT_EXIST"]}
         if len(b["selected_cluster_warehouses"]) != len(d["clusters"]):
@@ -316,6 +350,15 @@ class MockOzon:
     def m_v1_supply_order_bundle(self, b):
         items = []
         for bid in b.get("bundle_ids") or []:
+            if str(bid)[:3] in ("ab-", "rb-"):     # состав черновика: что Озон пускает / что нет
+                _, did, cl = str(bid).split("-")
+                c = next(x for x in self.drafts[int(did)]["clusters"] if x["cluster"] == int(cl))
+                allowed = self._allowed(c)
+                for i in c["items"]:
+                    q = allowed[i["sku"]] if str(bid).startswith("ab-") else int(i["quantity"]) - allowed[i["sku"]]
+                    if q > 0:
+                        items.append({"sku": i["sku"], "offer_id": self.offer_of(i["sku"]), "quantity": q, "name": "демо"})
+                continue
             if str(bid).startswith("sb-"):          # состав всей поставки
                 for i in self.supplies[int(str(bid)[3:])]["items"]:
                     items.append({"sku": i["sku"], "offer_id": self.offer_of(i["sku"]), "quantity": i["quantity"],

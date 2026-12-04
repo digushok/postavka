@@ -30,6 +30,7 @@ _save_lock = threading.Lock()
 
 REASONS = {
     "NOT_AVAILABLE_CLUSTERS": "Озон не принимает поставки в этот кластер через выбранную точку отгрузки",
+    "NOT_AVAILABLE_MATRIX": "этих товаров нет в матрице кластера — Озон сейчас не принимает их туда",
     "CAN_NOT_CREATE_DRAFT": "Озон не смог создать черновик",
     "TIMESLOT_NOT_AVAILABLE": "таймслот успели занять (Озон отдал его другому продавцу)",
     "DRAFT_DOES_NOT_EXIST": "черновик устарел",
@@ -60,6 +61,7 @@ REPLACE = {}                 # batch_id -> [(ключ, новый cluster_id, н
 ADD = {}                     # batch_id -> [(поставки, товары)] — добавленные по номеру во время работы
 MERGE = {}                   # batch_id -> [(ключ несозданной, ключ поставки-получателя, "keep"|"sum")]
 RELAYOUT = {}                # batch_id -> [(ключ поставки, {sku: [[коробок, шт], …]})] — свои коробки
+LIMIT = {}                   # batch_id -> [(ключ поставки, "new"|"plan")] — создать на сколько пускает Озон
 
 
 def replaceable(s):
@@ -85,6 +87,8 @@ def apply_replacement(batch, key, cluster_id, cluster_name, retry=False):
         new_key, n = f"{cluster_id}#{n}", n + 1
     if s.get("items_orig"):                      # прежний кластер мог выкинуть часть SKU — возвращаем состав
         s["items"], s["boxes"] = dict(s["items_orig"]), list(s["boxes_orig"])
+    for f in ("limit", "limit_reason", "items_plan", "boxes_plan"):
+        s.pop(f, None)
     kits = batch.get("kits")
     if kits and kits.get("alloc") and key in kits["alloc"]:
         kits["alloc"][new_key] = kits["alloc"].pop(key)
@@ -103,6 +107,62 @@ def apply_replacement(batch, key, cluster_id, cluster_name, retry=False):
     return s
 
 
+def trim_boxes(boxes, sku, qty):
+    """Коробки товара урезаются до qty штук: полные коробки остаются, убавляется с конца."""
+    out, left = [], int(qty)
+    for b in boxes:
+        if str(b["sku"]) != str(sku):
+            out.append(b)
+            continue
+        q = min(int(b["qty"]), left)
+        left -= q
+        if q > 0:
+            out.append(dict(b, qty=q, key=b["key"] if q == int(b["qty"]) else f"{b['key']}-l{q}"))
+    return out
+
+
+def apply_limit(batch, key, labels):
+    """Поставка, в которую Озон пускает не всё: состав урезается до того, что пускает (s["limit"]).
+    labels "plan" — штрихкоды товаров по-прежнему на запланированное количество (items_plan/boxes_plan),
+    "new" — всё по новому составу. Грузоместа в любом случае — по составу заявки."""
+    s = next((x for x in batch["shipments"] if skey(x) == key and not x.get("cancelled")), None)
+    if s is None:
+        raise OzonError("Поставка не найдена")
+    if s.get("order_id"):
+        raise OzonError("По этой поставке заявка уже создана")
+    lim = s.get("limit")
+    if not lim:
+        raise OzonError("Озон не сообщал, сколько пускает в этот кластер — нажмите ↻, чтобы спросить заново")
+    names = {p["sku"]: (p.get("short") or p.get("name") or p["sku"]) for p in batch.get("products") or []}
+    s.setdefault("items_orig", dict(s["items"]))
+    s.setdefault("boxes_orig", list(s["boxes"]))
+    if labels == "plan":
+        s.setdefault("items_plan", dict(s["items"]))
+        s.setdefault("boxes_plan", list(s["boxes"]))
+    else:
+        s.pop("items_plan", None)
+        s.pop("boxes_plan", None)
+    items, boxes, parts = {}, list(s["boxes"]), []
+    for sku, q in s["items"].items():
+        a = min(int(q), int(lim.get(str(sku), 0)))
+        if a < int(q):
+            parts.append(f"{names.get(sku, sku)}: {a} из {q}")
+            boxes = trim_boxes(boxes, sku, a)
+        if a > 0:
+            items[sku] = a
+    if not items:
+        raise OzonError("Озон не пускает в этот кластер ни одной штуки")
+    s["items"], s["boxes"] = items, boxes
+    for f in ("limit", "limit_reason", "draft_id", "draft_at", "slots", "slots_at", "storage_wh", "tried_slots"):
+        s.pop(f, None)
+    s.update({"status": "new", "error": None})
+    note = (f"Озон пустил не всё: {', '.join(parts)} — заявка и грузоместа на {sum(items.values())} шт; "
+            + ("штрихкоды товаров — на всё запланированное" if labels == "plan" else "штрихкоды — по новому составу"))
+    s.setdefault("warn", []).append(note)
+    batch.setdefault("log", []).append({"t": time.strftime("%H:%M:%S"), "city": s["name"], "msg": note, "lvl": "warn"})
+    return s
+
+
 def norm(name):
     return re.sub(r"[^0-9a-zа-я]+", "", str(name or "").lower().replace("ё", "е"))
 
@@ -112,6 +172,10 @@ def same_cluster(expected, got):
     if not a or not b:
         return True          # сравнить не с чем
     return a == b or a in b or b in a
+
+
+class LimitError(OzonError):
+    """Озон пускает в кластер не всё — нужен выбор пользователя (s["limit"])."""
 
 
 class NoSlots(OzonError):
@@ -197,6 +261,43 @@ class Run:
         if not s["items"]:
             raise OzonError("Озон не принял ни одного товара в этот кластер")
 
+    def bundle_items(self, bundle_id):
+        return {str(x["sku"]): int(x.get("quantity") or 0) for x in _bundle_items(self.api, bundle_id) if x.get("sku")}
+
+    def check_capacity(self, s, cl):
+        """Сколько товара Озон пускает в кластер. Склады кластера в черновике: FULL_AVAILABLE — пускает всё
+        (bundle_id — состав), NOT_AVAILABLE — ничего (restricted_bundle_id — что не пускает), иначе — часть.
+        Без этой проверки заявка падает с 404 «can't find available warehouse scoring result»."""
+        whs = (cl or {}).get("warehouses") or []
+        state = lambda w: str((w.get("availability_status") or {}).get("state") or "").upper()  # noqa: E731
+        if not whs or any(state(w) == "FULL_AVAILABLE" for w in whs):
+            return
+        planned = {str(k): int(v) for k, v in s["items"].items() if int(v) > 0}
+        reasons = [str((w.get("availability_status") or {}).get("invalid_reason") or "") for w in whs]
+        reason = ", ".join(dict.fromkeys(REASONS.get(r, r) for r in reasons if r and r != "UNSPECIFIED"))
+        allowed = None
+        part = [w for w in whs if w.get("bundle_id") and "NOT" not in state(w)]
+        try:
+            if part:
+                got = self.bundle_items(part[0]["bundle_id"])
+                allowed = {k: min(q, got.get(k, 0)) for k, q in planned.items()}
+            elif any(w.get("restricted_bundle_id") for w in whs):
+                bad = self.bundle_items(next(w for w in whs if w.get("restricted_bundle_id"))["restricted_bundle_id"])
+                allowed = {k: max(0, q - bad.get(k, 0)) for k, q in planned.items()}
+        except OzonError as e:
+            self.log(f"Не удалось узнать, сколько Озон пускает в кластер: {e}", s, "warn")
+        where = f"«{s.get('ozon_cluster_name') or s['name']}»"
+        if not allowed or not any(allowed.values()):
+            raise OzonError(f"Озон не принимает эти товары в кластер {where}"
+                            + (f": {reason}" if reason else "")
+                            + ". Отправьте их в другой кластер или добавьте к другой поставке")
+        names = {p["sku"]: (p.get("short") or p.get("name") or p["sku"]) for p in self.batch["products"]}
+        parts = [f"{names.get(k, k)} — {allowed[k]} из {q} шт" for k, q in planned.items() if allowed[k] < q]
+        s["limit"] = allowed
+        s["limit_reason"] = ", ".join(REASONS[r] for r in dict.fromkeys(reasons) if r in REASONS)
+        raise LimitError(f"Озон пускает в кластер {where} не всё: " + "; ".join(parts)
+                         + f". Можно создать поставку на {sum(allowed.values())} шт из {sum(planned.values())}")
+
     # ================================================================ ОТДЕЛЬНЫЕ ЗАЯВКИ
     def create_draft(self, s):
         self.check_stop()
@@ -212,6 +313,7 @@ class Run:
             raise OzonError("Черновик не создан: " + (_errors_text(info.get("errors")) or info.get("status", "")))
         cl = (info.get("clusters") or [None])[0]
         self.check_cluster(s, cl)
+        self.check_capacity(s, cl)
         rejected = _rejected(r.get("errors"))
         rejected.update(_rejected(info.get("errors")))
         s["draft_id"] = draft_id
@@ -558,6 +660,13 @@ class Run:
         """Применяет замены кластеров, выбранные пользователем во время работы, и запускает эти поставки."""
         queue = REPLACE.pop(self.bid, [])
         started = False
+        for key, labels in LIMIT.pop(self.bid, []):
+            try:
+                s = apply_limit(self.batch, key, labels)
+            except OzonError as e:
+                self.log(str(e), lvl="error")
+                continue
+            queue.append((skey(s), None, None, "limit"))
         for key, lay in RELAYOUT.pop(self.bid, []):
             try:
                 if self.relayout(key, lay):
@@ -582,7 +691,10 @@ class Run:
                 started = True
         for key, cid, name, retry in queue:
             try:
-                s = apply_replacement(self.batch, key, cid, name, retry)
+                if retry == "limit":            # состав уже урезан apply_limit — только создать заявку
+                    s = next(x for x in self.batch["shipments"] if skey(x) == key and not x.get("cancelled"))
+                else:
+                    s = apply_replacement(self.batch, key, cid, name, retry)
             except OzonError as e:
                 self.log(str(e), lvl="error")
                 continue
@@ -711,8 +823,8 @@ class Run:
         if s.get("order_id") and changed_qty:
             self.update_content(s, items)              # не удалось — ошибка, коробки не меняются
         s["items"], s["boxes"] = items, boxes
-        s.pop("items_orig", None)
-        s.pop("boxes_orig", None)
+        for f in ("items_orig", "boxes_orig", "items_plan", "boxes_plan"):
+            s.pop(f, None)
         if not s.get("order_id"):
             self.log(f"Коробки изменены: {txt}", s)
             self.save()
@@ -751,7 +863,7 @@ class Run:
         s.setdefault("replaced_orders", []).append(oid)
         for f in ("order_id", "order_number", "order_state", "supply_id", "storage_name", "cargo_ids", "labels",
                   "cargo_pdf", "verified", "labels_per_cargo", "slot", "no_slot", "draft_id", "draft_at", "slots",
-                  "slots_at", "tried_slots", "pass_done", "items_orig", "boxes_orig", "submitting"):
+                  "slots_at", "tried_slots", "pass_done", "items_orig", "boxes_orig", "submitting", "limit", "limit_reason"):
             s.pop(f, None)
         s["items"], s["boxes"] = items, boxes
         s.update({"status": "new", "error": None})
