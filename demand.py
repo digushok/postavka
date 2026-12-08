@@ -347,8 +347,8 @@ def round_boxes(ideal, qty, step, order, dump=None):
     return out
 
 
-def plan_sku(prod, clusters, rules, orders, daily_stock, stock_rows, today, warnings):
-    """Расчёт одного товара. prod: {sku, qty, box_size, multiple, name}."""
+def plan_sku(prod, clusters, rules, orders, daily_stock, stock_rows, today, warnings, skip=()):
+    """Расчёт одного товара. prod: {sku, qty, box_size, multiple, name}. skip — id кластеров, куда не везём."""
     sku, qty = str(prod["sku"]), int(prod.get("qty") or 0)
     label = prod.get("name") or sku
     dem, canc, src, ndays, no_stock = demand_by_cluster(orders, daily_stock, rules, sku, today)
@@ -389,7 +389,7 @@ def plan_sku(prod, clusters, rules, orders, daily_stock, stock_rows, today, warn
     thr = float(rules["min_units_per_cluster"] or 0)
     if rules["small_cluster"] == "zero":
         thr = max(thr, step)
-    dmd = dict(sup)
+    dmd = {k: v for k, v in sup.items() if k not in skip}
     L, ideal = fill_level(dmd, at_arrival, qty)
     for _ in range(len(dmd)):
         small = [k for k, v in ideal.items() if 0 < v < thr]
@@ -423,21 +423,22 @@ def plan_sku(prod, clusters, rules, orders, daily_stock, stock_rows, today, warn
         after = at_arrival.get(k, 0.0) + send.get(k, 0)
         rows[k] = {"cluster_id": k, "name": names[k], "demand": round(d, 3), "ozon": round(ozon.get(k, 0.0), 3),
                    "now": st["now"], "way": st["way"], "send": send.get(k, 0),
-                   "days_after": round(after / d, 1) if d > 0 else None}
+                   "days_after": round(after / d, 1) if d > 0 else None, "skip": k in skip}
     cancel = {to: round(100 * c / t, 1) for to, (c, t) in canc.items() if t >= 5}
     return {"sku": sku, "send": send, "rows": rows, "level_days": round(L, 1), "days_used": ndays,
             "uplift": uplift, "cancel_pct": cancel, "demand_total": round(total_dem, 2),
             "ozon_total": round(ozon_total, 2)}
 
 
-def plan(profile, products, clusters, rules=None, today=None, path=None):
+def plan(profile, products, clusters, rules=None, today=None, path=None, skip=None):
     """Расчёт для формы «Новая поставка». products: [{sku, qty, box_size, multiple, name}],
-    clusters: [{id, name}] — кластеры Озона для поставок."""
+    clusters: [{id, name}] — кластеры Озона для поставок; skip — id кластеров, убранных из расчёта."""
     rules = check_rules(rules if rules is not None else (profile or {}).get("calc_rules") or {})
     today = today or date.today()
     path = path or db_path(profile)
     shop, _ = pick_shop(path, profile)
     clusters = [{"id": str(c["id"]), "name": c["name"]} for c in clusters if c.get("id")]
+    skip = {str(x) for x in (skip or [])}
     if not clusters:
         raise DemandError("Нет списка кластеров Озона — проверьте подключение к Озону")
     since = (today - timedelta(days=int(rules["demand_window_days"]))).isoformat()
@@ -450,7 +451,7 @@ def plan(profile, products, clusters, rules=None, today=None, path=None):
                 continue
             orders, daily, last, stock = load_sku(c, shop, p["sku"], since, until)
             w = []
-            res = plan_sku(p, clusters, rules, orders, daily, stock, today, w)
+            res = plan_sku(p, clusters, rules, orders, daily, stock, today, w, skip)
             res["stock_date"] = last
             res["warnings"] = w
             warnings += w
@@ -461,5 +462,5 @@ def plan(profile, products, clusters, rules=None, today=None, path=None):
         c.close()
     if not out:
         raise DemandError("Укажите товары и сколько штук отправить (шаг 1)")
-    return {"shop": shop, "window": [since, until], "rules": rules, "products": out,
+    return {"shop": shop, "window": [since, until], "rules": rules, "products": out, "skip": sorted(skip),
             "warnings": list(dict.fromkeys(warnings))}

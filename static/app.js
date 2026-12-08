@@ -1212,40 +1212,65 @@ $("#dmSaveRules").onclick = () => {
 $("#dmReset").onclick = () => { if (DM) $("#dmRules").value = JSON.stringify(DM.defaults, null, 2); };
 
 /* ---- расчёт по спросу: кнопка «По спросу» в новой поставке ---- */
+let DMR = null;  // последний расчёт «По спросу» (окно открыто)
+async function fetchDemand(prods, skip) {
+  return api("/api/demand/plan", {
+    skip,
+    clusters: (APP.clusters || []).map((c) => ({ id: c.id, name: c.name })),
+    products: prods.map((p) => { const s = APP.profile.products[p.sku] || {}; return { sku: p.sku, qty: p.qty, name: prodLabel(p), box_size: p.box_size || s.box_size || null, multiple: !!(p.multiple ?? s.multiple) }; }),
+  });
+}
 $("#calcDemand").onclick = async () => {
   const prods = prodsOf().filter((p) => p.qty > 0);
   if (!prods.length) return toast("Сначала укажите товары и сколько штук отправить (шаг 1)", true);
   if (!(APP.clusters || []).length) await loadClusters();
   const btn = $("#calcDemand"); btn.disabled = true; btn.textContent = "Считаю…";
-  let r;
-  try {
-    r = await api("/api/demand/plan", {
-      clusters: (APP.clusters || []).map((c) => ({ id: c.id, name: c.name })),
-      products: prods.map((p) => { const s = APP.profile.products[p.sku] || {}; return { sku: p.sku, qty: p.qty, name: prodLabel(p), box_size: p.box_size || s.box_size || null, multiple: !!(p.multiple ?? s.multiple) }; }),
-    });
-  } catch (e) { toast(e.message, true); return; }
+  try { DMR = await fetchDemand(prods, D.dm_skip || []); DMR.prods = prods; }
+  catch (e) { toast(e.message, true); return; }
   finally { btn.disabled = false; btn.textContent = "По спросу"; }
-  if (await demandResult(r)) applyDemand(r);
+  const ok = await confirmBox(demandHtml(DMR), "Применить");
+  const r = DMR; DMR = null;
+  if (ok) applyDemand(r);
 };
-function demandResult(r) {
+// убрать кластер из расчёта / вернуть — пересчёт, окно остаётся открытым
+document.addEventListener("click", async (e) => {
+  const t = e.target.closest("[data-dmskip],[data-dmback]");
+  if (!t || !DMR) return;
+  const id = t.dataset.dmskip || t.dataset.dmback;
+  const skip = new Set(DMR.skip || []);
+  if (t.dataset.dmskip) skip.add(id); else skip.delete(id);
+  $$("#modalBody [data-dmskip],#modalBody [data-dmback]").forEach((x) => { x.disabled = true; });
+  try {
+    const r = await fetchDemand(DMR.prods, [...skip]); r.prods = DMR.prods;
+    if (!DMR) return;
+    DMR = r; D.dm_skip = r.skip; saveDraft();
+    $("#modalBody").innerHTML = demandHtml(r);
+  } catch (err) { toast(err.message, true); $$("#modalBody [data-dmskip],#modalBody [data-dmback]").forEach((x) => { x.disabled = false; }); }
+});
+function demandHtml(r) {
   const P = r.products;
   const ids = [...new Set(P.flatMap((p) => Object.keys(p.rows)))];
   const name = (id) => (P.find((p) => p.rows[id]) || {}).rows[id].name;
   const sum = (id, f) => P.reduce((a, p) => a + ((p.rows[id] || {})[f] || 0), 0);
+  const skipped = new Set(r.skip || []);
   ids.sort((a, b) => sum(b, "demand") - sum(a, "demand"));
   const f1 = (v) => (Math.round(v * 10) / 10).toLocaleString("ru-RU");
   const daysAfter = (id) => { const d = sum(id, "demand"); if (!d) return "—"; const v = P.reduce((a, p) => a + ((p.rows[id] || {}).days_after || 0) * ((p.rows[id] || {}).demand || 0), 0) / d; return f1(v); };
-  const rows = ids.filter((id) => sum(id, "demand") > 0 || sum(id, "now") + sum(id, "way") + sum(id, "send") > 0).map((id) => `<tr>
+  const rows = ids.filter((id) => !skipped.has(id) && (sum(id, "demand") > 0 || sum(id, "now") + sum(id, "way") + sum(id, "send") > 0)).map((id) => `<tr>
     <td class="full ttl"><b>${esc(name(id))}</b></td><td class="r" data-l="Спрос, шт/день">${f1(sum(id, "demand"))}</td><td class="r muted" data-l="Озон, шт/день">${f1(sum(id, "ozon"))}</td>
     <td class="r" data-l="Запас">${fmt(sum(id, "now"))}</td><td class="r" data-l="В пути">${fmt(sum(id, "way"))}</td>
-    ${P.map((p) => `<td class="r" data-l="${esc(prodLabel(p))}"><b>${fmt((p.rows[id] || {}).send || 0)}</b></td>`).join("")}<td class="r" data-l="Дней хватит">${daysAfter(id)}</td></tr>`).join("");
+    ${P.map((p) => `<td class="r" data-l="${esc(prodLabel(p))}"><b>${fmt((p.rows[id] || {}).send || 0)}</b></td>`).join("")}<td class="r" data-l="Дней хватит">${daysAfter(id)}</td>
+    <td class="r" data-l=""><button class="link" data-dmskip="${esc(id)}" title="Не везти в этот кластер — пересчитать без него">✕ убрать</button></td></tr>`).join("");
+  const nm = (id) => { const c = (APP.clusters || []).find((x) => String(x.id) === id); return ids.includes(id) ? name(id) : c ? c.name : id; };
+  const back = [...skipped].map((id) => `<span style="white-space:nowrap">${esc(nm(id))}${ids.includes(id) && sum(id, "demand") ? ` <span class="muted">(${f1(sum(id, "demand"))} шт/день)</span>` : ""} <button class="link" data-dmback="${esc(id)}">вернуть</button></span>`).join(", ");
   const R = r.rules;
-  return confirmBox(`<h3 class="dm-wide">Распределение по спросу</h3>
+  return `<h3 class="dm-wide">Распределение по спросу</h3>
     <p class="muted small">Заказы FBO ${esc(dmy(r.window[0]))} – ${esc(dmy(r.window[1]))} (свежие весомее, полураспад ${R.half_life_days} дн.), остатки на ${esc(dmy(P[0].stock_date || ""))}; поставка доедет за ${R.lead_time_days} дн. Магазин «Статистики Ozon»: ${esc(r.shop)}.</p>
-    <div class="scroll"><table class="grid"><thead><tr><th>Кластер</th><th class="r">Спрос, шт/день</th><th class="r" title="Среднесуточные продажи по данным Озона за 28 дней">Озон, шт/день</th><th class="r">Запас</th><th class="r">В пути</th>${P.map((p) => `<th class="r">${esc(prodLabel(p))}</th>`).join("")}<th class="r">Дней хватит</th></tr></thead><tbody>${rows}</tbody></table></div>
+    <div class="scroll"><table class="grid"><thead><tr><th>Кластер</th><th class="r">Спрос, шт/день</th><th class="r" title="Среднесуточные продажи по данным Озона за 28 дней">Озон, шт/день</th><th class="r">Запас</th><th class="r">В пути</th>${P.map((p) => `<th class="r">${esc(prodLabel(p))}</th>`).join("")}<th class="r">Дней хватит</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
+    ${back ? `<p class="small"><b>Не везём:</b> ${back}</p>` : ""}
     <p class="small">${P.map((p) => `<b>${esc(prodLabel(p))}</b>: ${fmt(Object.values(p.send).reduce((a, v) => a + v, 0))} шт, уровень ≈ ${f1(p.level_days)} дн. запаса${Object.keys(p.cancel_pct).length ? `; отмены: ${Object.entries(p.cancel_pct).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([k, v]) => `${esc(k)} ${f1(v)}%`).join(", ")}` : ""}`).join("<br>")}</p>
     ${r.warnings.length ? `<div class="banner warn" style="margin:10px 0 0"><b>Проверьте:</b><ul style="margin:6px 0 0">${r.warnings.map((w) => `<li>${esc(w)}</li>`).join("")}</ul></div>` : ""}
-    <p class="muted small">«Применить» — заполнит таблицу распределения этими количествами; их можно поправить вручную.</p>`, "Применить");
+    <p class="muted small">«✕ убрать» — не везти в кластер, его штуки распределятся по остальным. «Применить» — заполнит таблицу распределения этими количествами; их можно поправить вручную.</p>`;
 }
 function applyDemand(r) {
   const calc = new Set(r.products.map((p) => String(p.sku)));
