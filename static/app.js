@@ -129,7 +129,56 @@ function newDraft() {
     passOn: !!(P.pass && P.pass.enabled), dropoff: P.dropoff || null, multi: false, cv: 2,
   };
 }
-function saveDraft() { lsSet(draftKey(), D); }
+function saveDraft() { lsSet(draftKey(), D); syncDraft(); }
+// черновик, открытый с сервера (D.draft_id), сохраняется и туда — его видно с любого устройства
+const syncDraft = debounce(async () => {
+  if (!D || !D.draft_id) return;
+  try { await api("/api/draft/save", { id: D.draft_id, title: D.draft_title, data: D }); } catch (e) { /* не критично */ }
+}, 1500);
+async function saveDraftAs(title) {
+  const r = await api("/api/draft/save", { title, data: D });
+  D.draft_id = r.id; D.draft_title = r.title; lsSet(draftKey(), D); renderDraftNote();
+  return r;
+}
+function renderDraftNote() {
+  const el = $("#draftNote"); if (!el) return;
+  el.innerHTML = D && D.draft_id ? ` · черновик «<b>${esc(D.draft_title || "")}</b>» — сохраняется на сервере` : "";
+}
+$("#draftsBtn").onclick = async () => {
+  let list = [];
+  try { list = (await api("/api/drafts")).drafts; } catch (e) { return toast(e.message, true); }
+  const cur = D.draft_id;
+  const hasForm = prodsOf().length > 0;
+  confirmBox(`<h3>Черновики</h3>
+    <p class="muted small">Черновик хранится на сервере — его видно с любого устройства. Открытый черновик сохраняется сам при каждом изменении. После «Создать поставки» черновик удаляется.</p>
+    ${list.length ? `<div class="scroll" style="max-height:50vh"><table class="grid"><tbody>${list.map((d) => `<tr><td class="full ttl"><b>${esc(d.title)}</b>${d.id === cur ? ' <span class="chip ok">открыт</span>' : ""}<div class="muted small">${esc(d.products.slice(0, 8).join(", "))}${d.products.length > 8 ? "…" : ""} · ${fmt(d.units)} шт · ${d.clusters} кластер.${d.no_sku ? ` · <span class="warn-text">без SKU: ${d.no_sku}</span>` : ""} · изменён ${esc(d.updated.slice(0, 16))}</div></td><td class="r full"><div class="acts">${d.id === cur ? "" : `<button class="btn soft sm" data-dropen="${esc(d.id)}">Открыть</button>`}<button class="btn ghost sm" data-drdel="${esc(d.id)}">Удалить</button></div></td></tr>`).join("")}</tbody></table></div>` : `<p class="muted">Сохранённых черновиков пока нет.</p>`}
+    <div class="row" style="margin-top:12px">${cur ? "" : `<input id="drTitle" class="grow" placeholder="Название черновика" value="${esc(D.nb_hint ? "Новая партия: " + D.nb_hint : "")}"><button class="btn primary" id="drSave" ${hasForm ? "" : "disabled"}>Сохранить текущую форму</button>`}<button class="btn ghost" id="drFresh">Начать новую форму</button></div>`, "Закрыть", true);
+};
+document.addEventListener("click", async (e) => {
+  const t = e.target.closest("[data-dropen],[data-drdel],#drSave,#drFresh");
+  if (!t) return;
+  const close = () => $("#modalYes").click();
+  try {
+    if (t.id === "drSave") {
+      const title = ($("#drTitle").value || "").trim() || `Черновик ${new Date().toLocaleDateString("ru-RU")}`;
+      await saveDraftAs(title); close(); toast(`Сохранено: «${title}»`);
+    } else if (t.id === "drFresh") {
+      if (!D.draft_id && prodsOf().length && !(await askAgain("Текущая форма не сохранена в черновики — очистить её?"))) return;
+      D = newDraft(); saveDraft(); renderDraftNote(); close(); renderNew(); toast("Новая форма");
+    } else if (t.dataset.dropen) {
+      if (!D.draft_id && prodsOf().length && !(await askAgain("Текущая форма не сохранена в черновики — заменить её черновиком?"))) return;
+      const d = (await api("/api/draft/load", { id: t.dataset.dropen })).draft;
+      D = migrateDraft(Object.assign(newDraft(), d.data || {}, { draft_id: d.id, draft_title: d.title }));
+      lsSet(draftKey(), D); close(); bindRows(); renderNew(); renderDraftNote(); toast(`Открыт черновик «${d.title}»`);
+    } else if (t.dataset.drdel) {
+      await api("/api/draft/delete", { id: t.dataset.drdel });
+      if (D.draft_id === t.dataset.drdel) { delete D.draft_id; delete D.draft_title; lsSet(draftKey(), D); renderDraftNote(); }
+      t.closest("tr").remove(); toast("Черновик удалён");
+    }
+  } catch (err) { toast(err.message, true); }
+});
+// второй вопрос поверх открытого окна — простое подтверждение браузера
+const askAgain = async (q) => window.confirm(q);
 
 function renderNew() {
   renderProducts(); renderDistControls(); renderShipping();
@@ -139,6 +188,8 @@ function renderNew() {
 /* ---- товары ---- */
 function renderProducts() {
   const saved = APP.profile.products || {};
+  $("#findSku").classList.toggle("hidden", !D.products.some((p) => isTmp(p.sku)));
+  renderDraftNote();
   $("#prodTable tbody").innerHTML = D.products.map((p, i) => {
     const s = saved[p.sku] || {};
     const name = p.name || s.name || "";
@@ -174,13 +225,7 @@ $("#prodTable").addEventListener("change", async (e) => {
   const p = D.products[+tr.dataset.i];
   const t = e.target;
   if (t.classList.contains("p-sku")) {
-    const old = p.sku;
-    p.sku = t.value.trim(); p.name = ""; p.lookupErr = "";
-    if (isTmp(old) && p.sku) for (const r of D.rows) {        // количества новой карточки переходят к настоящему SKU
-      if (r.fixed && old in r.fixed) { r.fixed[p.sku] = r.fixed[old]; delete r.fixed[old]; }
-      if (r.layout && old in r.layout) { r.layout[p.sku] = r.layout[old]; delete r.layout[old]; }
-    }
-    if (isTmp(old) && !p.sku) p.sku = old;
+    setSku(p, t.value.trim());
     const s = APP.profile.products[p.sku];
     if (s) { p.short = p.short || s.short || ""; p.box_size = s.box_size || p.box_size; p.multiple = s.multiple ?? p.multiple; p.name = s.name || ""; }
     renderProducts(); await lookup([p]);
@@ -195,6 +240,36 @@ $("#prodTable").addEventListener("change", async (e) => {
   }
   saveDraft(); replan();
 });
+// поменять SKU товара; у новой карточки (~64 ГБ) количества в распределении переходят к настоящему SKU
+function setSku(p, sku) {
+  const old = p.sku;
+  if (isTmp(old) && !sku) return;
+  p.sku = sku; p.name = ""; p.lookupErr = "";
+  if (isTmp(old) && sku) for (const r of D.rows) {
+    if (r.fixed && old in r.fixed) { r.fixed[sku] = r.fixed[old]; delete r.fixed[old]; }
+    if (r.layout && old in r.layout) { r.layout[sku] = r.layout[old]; delete r.layout[old]; }
+  }
+}
+$("#findSku").onclick = async () => {
+  const tmp = D.products.filter((p) => isTmp(p.sku));
+  if (!tmp.length) return;
+  const btn = $("#findSku"); btn.disabled = true; btn.textContent = "Ищу…";
+  let r;
+  try {
+    r = await api("/api/products/find_new", { variants: tmp.map((p) => p.short || p.sku.slice(1)), hint: D.nb_hint || "", exclude: prodsOf().filter((p) => !isTmp(p.sku)).map((p) => p.sku) });
+  } catch (e) { toast(e.message, true); return; } finally { btn.disabled = false; btn.textContent = "Найти SKU"; }
+  const vOf = (p) => p.short || p.sku.slice(1);
+  const ok = await confirmBox(`<h3>SKU новых карточек</h3>
+    <p class="muted small">Программа взяла последние созданные карточки магазина и подобрала по объёму в названии${r.day ? ` — карточки, созданные ${esc(dmy(r.day))}` : ""}. Проверьте и при необходимости выберите другую.</p>
+    <table class="grid"><tbody>${tmp.map((p, i) => { const opts = r.options[vOf(p)] || []; return `<tr><td class="ttl"><b>${esc(vOf(p))}</b></td><td class="full"><select class="fs-pick" data-i="${i}" style="width:100%"><option value="">— не подставлять —</option>${opts.map((x) => `<option value="${esc(x.sku)}" ${r.pick[vOf(p)] === x.sku ? "selected" : ""}>${esc(x.name)} · SKU ${esc(x.sku)} · создана ${esc(dmy(x.created))}</option>`).join("")}</select>${opts.length ? "" : '<div class="muted small">карточек с таким объёмом среди новых нет</div>'}</td></tr>`; }).join("")}</tbody></table>`, "Подставить");
+  if (!ok) return;
+  const picks = [...document.querySelectorAll("#modalBody .fs-pick")].map((x) => x.value);
+  let n = 0;
+  tmp.forEach((p, i) => { if (picks[i]) { setSku(p, picks[i]); n++; } });
+  if (!n) return;
+  saveDraft(); renderProducts(); await lookup(tmp.filter((p) => !isTmp(p.sku))); renderProducts(); replan();
+  toast(`Подставлено SKU: ${n}`);
+};
 const rememberProduct = debounce(async (p) => {
   if (!p.sku || isTmp(p.sku)) return;
   const prods = APP.profile.products || {};
@@ -798,6 +873,10 @@ $("#createBtn").onclick = async () => {
       source: JSON.parse(JSON.stringify(D)),
     };
     const r = await api("/api/batch/create", body);
+    if (D.draft_id) {                                  // партия создана — черновик больше не нужен
+      api("/api/draft/delete", { id: D.draft_id }).catch(() => {});
+      delete D.draft_id; delete D.draft_title; lsSet(draftKey(), D); renderDraftNote();
+    }
     openBatch = r.id; showTab("batches");
   } catch (e) { toast(e.message, true); }
   finally { $("#createBtn").disabled = false; }
@@ -1136,6 +1215,7 @@ function recreate(b) {
   const src = b.source;
   if (src && (src.rows || src.cities)) {
     D = migrateDraft(Object.assign(newDraft(), JSON.parse(JSON.stringify(src)), { cv: 2 }));
+    delete D.draft_id; delete D.draft_title;
   } else {                                   // партии из старых версий — собираем из поставок
     D = newDraft();
     D.products = b.products.map((p) => ({ sku: p.sku, qty: 0, name: p.name, short: p.short, box_size: p.box_size, multiple: !!(APP.profile.products[p.sku] || {}).multiple }));
@@ -1303,6 +1383,7 @@ $("#calcNew").onclick = async () => {
   const refs = [...document.querySelectorAll("#modalBody .nb-ref:checked")].map((x) => x.value);
   if (!refs.length) return toast("Отметьте хотя бы одну прошлую партию", true);
   D.nb_refs = refs;
+  D.nb_hint = (G.groups.find((g) => g.key === refs[0]) || {}).name || "";
   if (!prods.length) {                                // товаров нет — объёмы берём из образцов
     const vk = (v) => { const [n, u] = v.split(" "); return parseFloat(n) * (u === "ТБ" ? 1024 : 1); };
     const vars = [...new Set(G.groups.filter((g) => refs.includes(g.key)).flatMap((g) => g.variants))].sort((a, b) => vk(a) - vk(b));
@@ -1323,6 +1404,9 @@ $("#calcNew").onclick = async () => {
     if (p && !(p.qty > 0)) { p.qty = x.qty; if (!buyBoxes(p)) delete p.boxes; }
   }
   renderProducts(); applyDemand(r, "newbatch");
+  if (!D.draft_id) {                                  // посчитанную партию сразу в черновики на сервере
+    try { await saveDraftAs(`Новая партия: ${D.nb_hint || "товар"} · ${new Date().toLocaleDateString("ru-RU")}`); toast("Новая партия посчитана и сохранена в «Черновики»"); } catch (e) { /* не критично */ }
+  }
 };
 // убрать кластер из расчёта / вернуть — пересчёт, окно остаётся открытым
 document.addEventListener("click", async (e) => {

@@ -36,3 +36,27 @@ class BatchTitle(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_server_drafts():
+    d = ST.save_draft("p1", {"title": "Новая партия", "data": {"products": [{"sku": "~64 ГБ", "qty": 5}]}})
+    assert ST.load_draft("p1", d["id"])["data"]["products"][0]["qty"] == 5
+    d2 = ST.save_draft("p1", {"id": d["id"], "data": {"products": []}})
+    assert d2["id"] == d["id"] and d2["title"] == "Новая партия"
+    assert [x["id"] for x in ST.list_drafts("p1")] == [d["id"]]
+    assert ST.load_draft("p1", "../x") is None
+    ST.delete_draft("p1", d["id"])
+    assert ST.list_drafts("p1") == []
+
+
+def test_find_new_cards(monkeypatch):
+    import app as A
+    monkeypatch.setattr(A, "recent_cards", lambda limit=400: [
+        {"sku": "1", "name": "Карта Kingston 64 ГБ", "created": "2026-12-01"},
+        {"sku": "2", "name": "Карта Kingston 128 ГБ", "created": "2026-12-01"},
+        {"sku": "3", "name": "Флешка Transcend 64 ГБ", "created": "2026-12-05"},
+        {"sku": "4", "name": "Карта Kingston 64 ГБ", "created": "2026-11-01"},
+        {"sku": "5", "name": "Кабель USB", "created": "2026-12-06"}])
+    r = A.api_find_new({"variants": ["64 ГБ", "128 ГБ"], "hint": "Карта Kingston"})
+    assert r["pick"] == {"64 ГБ": "1", "128 ГБ": "2"} and r["day"] == "2026-12-01"
+    assert [x["sku"] for x in r["options"]["64 ГБ"]] == ["3", "1", "4"]

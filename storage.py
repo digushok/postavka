@@ -383,3 +383,56 @@ def list_batches(pid):
             if b:
                 out.append(b)
     return out
+
+
+# ---------------- черновики «Новой поставки» на сервере ----------------
+def _drafts_dir(pid):
+    return _path("shops", pid, "drafts")
+
+
+def _draft_id_ok(did):
+    return bool(did) and all(ch.isalnum() or ch in "-_" for ch in str(did))
+
+
+def list_drafts(pid):
+    root = _drafts_dir(pid)
+    out = []
+    if os.path.isdir(root):
+        for fn in os.listdir(root):
+            if fn.endswith(".json"):
+                d = _read(os.path.join(root, fn), None)
+                if isinstance(d, dict) and d.get("id"):
+                    out.append(d)
+    out.sort(key=lambda d: d.get("updated") or "", reverse=True)
+    return out
+
+
+def load_draft(pid, did):
+    if not _draft_id_ok(did):
+        return None
+    with _lock:
+        return _read(os.path.join(_drafts_dir(pid), f"{did}.json"), None)
+
+
+def save_draft(pid, draft):
+    """draft: {id?, title, data}. Возвращает сохранённый черновик (с id и updated)."""
+    with _lock:
+        did = draft.get("id")
+        if not _draft_id_ok(did):
+            did = time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4]
+        old = _read(os.path.join(_drafts_dir(pid), f"{did}.json"), {}) or {}
+        d = {"id": did, "title": (draft.get("title") or old.get("title") or "Черновик").strip()[:120],
+             "created": old.get("created") or time.strftime("%Y-%m-%d %H:%M"),
+             "updated": time.strftime("%Y-%m-%d %H:%M:%S"), "data": draft.get("data") or {}}
+        _write(os.path.join(_drafts_dir(pid), f"{did}.json"), d)
+        return d
+
+
+def delete_draft(pid, did):
+    if not _draft_id_ok(did):
+        return
+    with _lock:
+        try:
+            os.remove(os.path.join(_drafts_dir(pid), f"{did}.json"))
+        except FileNotFoundError:
+            pass

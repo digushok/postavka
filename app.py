@@ -714,6 +714,100 @@ def api_demand_newplan(b):
         raise OzonError(str(e))
 
 
+def _draft_info(d):
+    data = d.get("data") or {}
+    prods = [p for p in data.get("products") or [] if p.get("sku")]
+    return {"id": d["id"], "title": d.get("title"), "created": d.get("created"), "updated": d.get("updated"),
+            "products": [p.get("short") or p.get("name") or p.get("sku") for p in prods],
+            "units": sum(int(p.get("qty") or 0) for p in prods),
+            "no_sku": sum(1 for p in prods if str(p.get("sku")).startswith("~")),
+            "clusters": len(data.get("rows") or [])}
+
+
+def api_drafts(b):
+    """Черновики «Новой поставки», сохранённые на сервере (видны с любого устройства)."""
+    return {"drafts": [_draft_info(d) for d in ST.list_drafts(ST.get_profile()["id"])]}
+
+
+def api_draft_save(b):
+    d = ST.save_draft(ST.get_profile()["id"], {"id": b.get("id"), "title": b.get("title"), "data": b.get("data")})
+    return _draft_info(d)
+
+
+def api_draft_load(b):
+    d = ST.load_draft(ST.get_profile()["id"], b.get("id"))
+    if not d:
+        raise OzonError("Черновик не найден — возможно, его удалили")
+    return {"draft": d}
+
+
+def api_draft_delete(b):
+    ST.delete_draft(ST.get_profile()["id"], b.get("id"))
+    return {"ok": True}
+
+
+def recent_cards(limit=400):
+    """Последние созданные карточки магазина: [{sku, name, offer_id, created}] (новые — с большим product_id)."""
+    c = client()
+    ids, last = [], ""
+    for _ in range(30):
+        r = (c.post("/v3/product/list", {"filter": {"visibility": "ALL"}, "last_id": last, "limit": 1000})
+             .get("result") or {})
+        part = [int(x["product_id"]) for x in r.get("items") or [] if x.get("product_id")]
+        ids += part
+        last = r.get("last_id") or ""
+        if len(part) < 1000 or not last:
+            break
+    ids = sorted(set(ids), reverse=True)[:limit]
+    out = []
+    for i in range(0, len(ids), 100):
+        r = c.post("/v3/product/info/list", {"product_id": ids[i:i + 100]})
+        for it in r.get("items") or []:
+            sku = it.get("sku") or next((x.get("sku") for x in it.get("sources") or [] if x.get("sku")), None)
+            if sku:
+                out.append({"sku": str(sku), "name": it.get("name") or "", "offer_id": it.get("offer_id"),
+                            "created": str(it.get("created_at") or "")[:10]})
+    return out
+
+
+def _tokens(name):
+    import newbatch as NB
+    s = NB.VOL.sub(" ", str(name or "").lower().replace("ё", "е"))
+    return {w for w in re.findall(r"[0-9a-zа-я]+", s) if len(w) > 1}
+
+
+def api_find_new(b):
+    """Найти SKU новых карточек по объёмам: b.variants — ["64 ГБ", …], b.hint — название модели из образцов,
+    b.exclude — SKU, которые уже в форме. Карточки одного дня создания = одна партия; лучшая — где больше
+    нужных объёмов и название ближе к образцу."""
+    import newbatch as NB
+    want = [v for v in b.get("variants") or [] if v]
+    exclude = {str(x) for x in b.get("exclude") or []}
+    hint = _tokens(b.get("hint"))
+    cards = [x for x in recent_cards() if x["sku"] not in exclude and NB.variant(x["name"])]
+    for x in cards:
+        x["variant"] = NB.variant(x["name"])
+        t = _tokens(x["name"])
+        x["sim"] = round(len(t & hint) / len(hint), 2) if hint else 0
+    by_day = {}
+    for x in cards:
+        by_day.setdefault(x["created"], []).append(x)
+    def score(day):
+        xs = by_day[day]
+        have = {x["variant"] for x in xs} & set(want)
+        return (len(have), max((x["sim"] for x in xs), default=0), day)
+    best = max(by_day, key=score) if by_day else None
+    pick = {}
+    if best and score(best)[0]:
+        for v in want:
+            xs = sorted((x for x in by_day[best] if x["variant"] == v), key=lambda x: -x["sim"])
+            if xs:
+                pick[v] = xs[0]["sku"]
+    options = {v: sorted((x for x in cards if x["variant"] == v), key=lambda x: (x["created"], x["sim"]),
+                         reverse=True)[:15] for v in want}
+    return {"pick": pick, "options": options, "day": best}
+
+
 def api_batch_limit(b):
     """Озон пускает в кластер не всё: создать поставку на сколько пускает. labels: "new" — штрихкоды по
     новому составу, "plan" — штрихкоды на всё запланированное (грузоместа — всегда по заявке)."""
@@ -1020,7 +1114,7 @@ ROUTES = {
     "/api/batch/stop": api_batch_stop, "/api/batch/cancel": api_batch_cancel,
     "/api/batch/rebuild": api_batch_rebuild,
     "/api/batch/ack": api_batch_ack, "/api/matrix/import": api_matrix_import, "/api/batch/rename": api_batch_rename, "/api/product_label/upload": api_product_label_upload, "/api/batch/label_done": api_batch_label_done, "/api/batch/check_labels": api_batch_check_labels,
-    "/api/batch/relabel": api_batch_relabel, "/api/batch/replace": api_batch_replace, "/api/batch/retry": api_batch_retry, "/api/batch/limit": api_batch_limit, "/api/demand/status": api_demand_status, "/api/demand/settings": api_demand_settings, "/api/demand/plan": api_demand_plan, "/api/demand/groups": api_demand_groups, "/api/demand/newplan": api_demand_newplan, "/api/batch/delete": api_batch_delete,
+    "/api/batch/relabel": api_batch_relabel, "/api/batch/replace": api_batch_replace, "/api/batch/retry": api_batch_retry, "/api/batch/limit": api_batch_limit, "/api/demand/status": api_demand_status, "/api/demand/settings": api_demand_settings, "/api/demand/plan": api_demand_plan, "/api/demand/groups": api_demand_groups, "/api/demand/newplan": api_demand_newplan, "/api/drafts": api_drafts, "/api/draft/save": api_draft_save, "/api/draft/load": api_draft_load, "/api/draft/delete": api_draft_delete, "/api/products/find_new": api_find_new, "/api/batch/delete": api_batch_delete,
     "/api/export": api_export, "/api/import": api_import,
     "/api/legacy/find": api_legacy_find, "/api/legacy/import": api_legacy_import, "/api/batch/sync": api_batch_sync, "/api/open": api_open_folder,
 }
