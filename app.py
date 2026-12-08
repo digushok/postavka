@@ -695,6 +695,25 @@ def api_demand_plan(b):
         raise OzonError(str(e))
 
 
+def api_demand_groups(b):
+    """Группы SKU (прошлые партии) из «Статистики Ozon» — образцы для режима «Новая партия»."""
+    import newbatch as NB
+    try:
+        return NB.groups(ST.get_profile())
+    except NB.DM.DemandError as e:
+        raise OzonError(str(e))
+
+
+def api_demand_newplan(b):
+    """Режим «Новая партия»: сколько каких объёмов и куда — по прошлым партиям."""
+    import newbatch as NB
+    try:
+        return NB.plan(ST.get_profile(), b.get("products") or [], b.get("clusters") or [], b.get("refs") or [],
+                       skip=b.get("skip"))
+    except NB.DM.DemandError as e:
+        raise OzonError(str(e))
+
+
 def api_batch_limit(b):
     """Озон пускает в кластер не всё: создать поставку на сколько пускает. labels: "new" — штрихкоды по
     новому составу, "plan" — штрихкоды на всё запланированное (грузоместа — всегда по заявке)."""
@@ -1001,7 +1020,7 @@ ROUTES = {
     "/api/batch/stop": api_batch_stop, "/api/batch/cancel": api_batch_cancel,
     "/api/batch/rebuild": api_batch_rebuild,
     "/api/batch/ack": api_batch_ack, "/api/matrix/import": api_matrix_import, "/api/batch/rename": api_batch_rename, "/api/product_label/upload": api_product_label_upload, "/api/batch/label_done": api_batch_label_done, "/api/batch/check_labels": api_batch_check_labels,
-    "/api/batch/relabel": api_batch_relabel, "/api/batch/replace": api_batch_replace, "/api/batch/retry": api_batch_retry, "/api/batch/limit": api_batch_limit, "/api/demand/status": api_demand_status, "/api/demand/settings": api_demand_settings, "/api/demand/plan": api_demand_plan, "/api/batch/delete": api_batch_delete,
+    "/api/batch/relabel": api_batch_relabel, "/api/batch/replace": api_batch_replace, "/api/batch/retry": api_batch_retry, "/api/batch/limit": api_batch_limit, "/api/demand/status": api_demand_status, "/api/demand/settings": api_demand_settings, "/api/demand/plan": api_demand_plan, "/api/demand/groups": api_demand_groups, "/api/demand/newplan": api_demand_newplan, "/api/batch/delete": api_batch_delete,
     "/api/export": api_export, "/api/import": api_import,
     "/api/legacy/find": api_legacy_find, "/api/legacy/import": api_legacy_import, "/api/batch/sync": api_batch_sync, "/api/open": api_open_folder,
 }
