@@ -638,6 +638,63 @@ def api_batch_relayout(b):
     return {"started": True}
 
 
+# ------------------------------------------------------------------ расчёт по спросу (база ozon_data)
+def api_demand_status(_):
+    """Для «Настроек»: где база «Статистики Ozon», какие в ней магазины, какой выбран, правила и их журнал."""
+    import demand as DM
+    p = ST.get_profile()
+    path = DM.db_path(p)
+    out = {"path": path, "ok": False, "shops": [], "shop": None, "error": None,
+           "rules": DM.merged_rules(p.get("calc_rules")), "defaults": DM.DEFAULT_RULES, "help": DM.RULES_HELP,
+           "log": (p.get("calc_rules_log") or [])[-30:][::-1]}
+    try:
+        out["shop"], out["shops"] = DM.pick_shop(path, p)
+        out["ok"] = True
+    except DM.DemandError as e:
+        out["error"] = str(e)
+        try:
+            out["shops"] = DM.shops_of(path)
+        except DM.DemandError:
+            pass
+    return out
+
+
+def api_demand_settings(b):
+    """Сохранить: путь к базе, магазин ozon_data и/или правила расчёта (с записью в журнал «что и почему»)."""
+    import demand as DM
+    p = ST.get_profile()
+    if "path" in b:
+        p["ozon_data_db"] = str(b.get("path") or "").strip()
+    if "shop" in b:
+        p["ozon_data_shop"] = str(b.get("shop") or "")
+    if "rules" in b:
+        try:
+            new = DM.check_rules(b["rules"])
+        except DM.DemandError as e:
+            raise OzonError(str(e))
+        old = DM.merged_rules(p.get("calc_rules"))
+        diff = [k for k in new if new[k] != old.get(k)]
+        if diff:
+            why = str(b.get("why") or "").strip()[:300]
+            p.setdefault("calc_rules_log", []).append({
+                "at": time.strftime("%d.%m.%Y %H:%M"), "keys": diff, "why": why,
+                "before": {k: old.get(k) for k in diff}, "after": {k: new[k] for k in diff}})
+            p["calc_rules_log"] = p["calc_rules_log"][-200:]
+        p["calc_rules"] = {k: v for k, v in new.items() if v != DM.DEFAULT_RULES[k]}
+    ST.save_profile(p)
+    return api_demand_status({})
+
+
+def api_demand_plan(b):
+    """Рассчитать распределение формы «Новая поставка» по спросу."""
+    import demand as DM
+    try:
+        return DM.plan(ST.get_profile(), b.get("products") or [], b.get("clusters") or [],
+                       rules=b.get("rules"))
+    except DM.DemandError as e:
+        raise OzonError(str(e))
+
+
 def api_batch_limit(b):
     """Озон пускает в кластер не всё: создать поставку на сколько пускает. labels: "new" — штрихкоды по
     новому составу, "plan" — штрихкоды на всё запланированное (грузоместа — всегда по заявке)."""
@@ -944,7 +1001,7 @@ ROUTES = {
     "/api/batch/stop": api_batch_stop, "/api/batch/cancel": api_batch_cancel,
     "/api/batch/rebuild": api_batch_rebuild,
     "/api/batch/ack": api_batch_ack, "/api/matrix/import": api_matrix_import, "/api/batch/rename": api_batch_rename, "/api/product_label/upload": api_product_label_upload, "/api/batch/label_done": api_batch_label_done, "/api/batch/check_labels": api_batch_check_labels,
-    "/api/batch/relabel": api_batch_relabel, "/api/batch/replace": api_batch_replace, "/api/batch/retry": api_batch_retry, "/api/batch/limit": api_batch_limit, "/api/batch/delete": api_batch_delete,
+    "/api/batch/relabel": api_batch_relabel, "/api/batch/replace": api_batch_replace, "/api/batch/retry": api_batch_retry, "/api/batch/limit": api_batch_limit, "/api/demand/status": api_demand_status, "/api/demand/settings": api_demand_settings, "/api/demand/plan": api_demand_plan, "/api/batch/delete": api_batch_delete,
     "/api/export": api_export, "/api/import": api_import,
     "/api/legacy/find": api_legacy_find, "/api/legacy/import": api_legacy_import, "/api/batch/sync": api_batch_sync, "/api/open": api_open_folder,
 }

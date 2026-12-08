@@ -14,6 +14,8 @@ services:
       # Магазины, ключи API, товары, партии и этикетки.
       # Сюда копируется содержимое %APPDATA%\Поставки Ozon\data с Windows-компьютера.
       - /srv/dev-disk-by-uuid-9e04cc1f-10cc-4f8f-a469-0c7579a5c598/config/postavka/data:/data
+      # База программы «Статистика Ozon» (ozon_data) — для кнопки «По спросу». Программа только читает её.
+      - /srv/dev-disk-by-uuid-9e04cc1f-10cc-4f8f-a469-0c7579a5c598/config/ozon_data/data:/ozon_data
     ports:
       # Только для самого сервера: снаружи — через Tailscale (serve --https=8443 → 127.0.0.1:8767).
       # 8766 занят Ozon rFBS. Входа по паролю у программы нет, а в настройках лежат API-ключи,

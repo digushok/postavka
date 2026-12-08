@@ -295,6 +295,7 @@ details.card[open] > summary { margin-bottom: 12px; }
 .toast.err { background: var(--err); border-radius: var(--r-md); }
 .modal { position: fixed; inset: 0; background: rgba(20, 22, 31, .4); backdrop-filter: blur(2px); display: flex; align-items: center; justify-content: center; z-index: 40; }
 .modal-box { background: var(--card); border-radius: var(--r-lg); padding: 22px 24px; width: min(540px, 92vw); box-shadow: 0 20px 60px rgba(0, 0, 0, .25); }
+.modal-box:has(.dm-wide) { width: min(1000px, 96vw); max-height: 92vh; overflow: auto; }
 .modal-box h3 { margin: 0 0 10px; font-size: 18px; letter-spacing: -.01em; }
 .modal-box p { margin: 8px 0; color: var(--ink2); }
 .modal-box input { width: 100%; }

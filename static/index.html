@@ -60,6 +60,7 @@
     <div class="card">
       <div class="card-h"><span class="step">2</span><div><h2>Распределение по кластерам</h2><p class="sub" id="distSub">Доли и количество — всё можно менять прямо в таблице</p></div>
         <div class="actions">
+          <button class="btn soft" id="calcDemand" title="Распределить по спросу и остаткам из «Статистики Ozon»">По спросу</button>
           <select id="tplSel" class="pill-select" title="Шаблон кластеров и долей"></select>
           <button class="btn ghost" id="tplSave" title="Сохранить кластеры и доли в выбранный шаблон">Сохранить</button>
           <button class="btn ghost" id="tplSaveAs">Сохранить как…</button>
@@ -212,6 +213,23 @@
         </div>
         <div id="dFound" class="list"></div>
         <p class="muted small">Копия настроек содержит API-ключи — храните файл в надёжном месте. По нему же можно перенести программу на другой компьютер.</p>
+      </div>
+
+      <div class="card">
+        <div class="card-h"><div><h2>Расчёт по спросу</h2><p class="sub">Кнопка «По спросу» в новой поставке берёт заказы и остатки из программы «Статистика Ozon». Здесь — откуда брать данные и правила расчёта</p></div></div>
+        <div id="dmStatus"></div>
+        <div class="form2">
+          <label class="fld">База «Статистики Ozon» (ozon.db)<input id="dmPath" placeholder="/ozon_data/ozon.db"></label>
+          <label class="fld">Магазин в «Статистике Ozon»<select id="dmShop"></select></label>
+        </div>
+        <div class="row"><button class="btn soft" id="dmSaveSrc">Сохранить</button></div>
+        <details class="changes"><summary>Правила расчёта</summary>
+          <p class="muted small">Меняйте числа и названия кластеров. Названия правил не трогайте. Подсказки — ниже.</p>
+          <textarea id="dmRules" rows="18" spellcheck="false" style="width:100%;font:12.5px/1.45 ui-monospace,monospace"></textarea>
+          <div class="row"><input id="dmWhy" class="grow" placeholder="Почему меняете (попадёт в журнал правил)"><button class="btn primary" id="dmSaveRules">Сохранить правила</button><button class="btn ghost" id="dmReset">Как по умолчанию</button></div>
+          <div id="dmHelp" class="muted small"></div>
+          <div id="dmLog"></div>
+        </details>
       </div>
 
       <div class="card">
