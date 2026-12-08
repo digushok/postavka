@@ -139,11 +139,18 @@ class MockOzon:
 
     def m_v3_product_info_list(self, b):
         items = []
-        for sku in b.get("sku") or []:
-            s = str(sku)
+        skus = [str(x) for x in b.get("sku") or []] + [str(int(x) - 5) for x in b.get("product_id") or []]
+        for s in skus:
+            new = s in NEW_CARDS
             items.append({"id": int(s) + 5, "sku": int(s), "offer_id": "ART-" + s[-4:],
-                          "name": DEMO_NAMES.get(s, f"Демо-товар {s}"), "barcodes": ["46" + s[-11:]]})
+                          "name": NEW_CARDS.get(s) or DEMO_NAMES.get(s, f"Демо-товар {s}"), "barcodes": ["46" + s[-11:]],
+                          "created_at": (time.strftime("%Y-%m-%d") if new else "2026-01-15") + "T09:00:00Z"})
         return {"items": items}
+
+    def m_v3_product_list(self, b):
+        ids = sorted(int(s) + 5 for s in list(DEMO_NAMES) + list(NEW_CARDS))
+        return {"result": {"items": [{"product_id": i, "offer_id": "ART-" + str(i - 5)[-4:]} for i in ids],
+                           "last_id": "", "total": len(ids)}}
 
     # ---- черновики
     def _new_draft(self, clusters_info):
@@ -431,6 +438,9 @@ class MockOzon:
         return {"status": "SUCCESS", "result": {"is_order_cancelled": True}}
 
 
+# «новые карточки» демо-магазина — для кнопки «Найти SKU» (созданы сегодня)
+NEW_CARDS = {"1100000032": "Карта памяти microSD 32 ГБ", "1100000064": "Карта памяти microSD 64 ГБ",
+             "1100000128": "Карта памяти microSD 128 ГБ", "1100000256": "Карта памяти microSD 256 ГБ"}
 DEMO_NAMES = {
     "1000000032": "Карта памяти microSD 32 ГБ", "1000000064": "Карта памяти microSD 64 ГБ",
     "1000000128": "Карта памяти microSD 128 ГБ", "1000000256": "Карта памяти microSD 256 ГБ",
