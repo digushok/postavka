@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8"><title>Вариант 2 — тёмный, лента</title>
+<style>
+:root{--bg:#0d0e12;--c1:#16171d;--c2:#1e2028;--ink:#f3f4f7;--mut:#8b8e9c;--line:#26282f;--acc:#c8f560;--ok:#3ddc97;--warn:#ffb84d;--err:#ff6b6b;--run:#7c9cff}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 Inter,system-ui,sans-serif}
+header{display:flex;align-items:center;gap:18px;padding:18px 34px;border-bottom:1px solid var(--line)}
+.logo{width:34px;height:34px;border-radius:10px;background:var(--acc);color:#111;display:grid;place-items:center;font-weight:900}
+.tabs{display:flex;gap:4px;background:var(--c1);padding:4px;border-radius:14px}.tabs span{padding:8px 16px;border-radius:10px;color:var(--mut);font-weight:500}.tabs .on{background:var(--c2);color:var(--ink)}
+.sp{flex:1}.shop{background:var(--c1);border-radius:12px;padding:8px 14px;color:var(--mut)}
+main{padding:28px 34px;max-width:1280px;margin:0 auto;display:grid;grid-template-columns:1fr 380px;gap:24px}
+h1{font-size:15px;color:var(--mut);font-weight:500;margin:0}
+.big{font-size:64px;font-weight:800;letter-spacing:-.04em;line-height:1;margin:8px 0}.big span{color:var(--mut);font-size:32px}
+.sub{color:var(--mut)}
+.prog{display:flex;gap:4px;margin:22px 0}.prog i{flex:1;height:34px;border-radius:8px;background:var(--c2)}.prog .d{background:var(--acc)}.prog .w{background:var(--warn)}.prog .e{background:var(--err)}.prog .r{background:var(--run)}
+.btns{display:flex;gap:10px;margin-bottom:28px}.b{border-radius:14px;padding:12px 18px;font-weight:600;background:var(--c2)}.b.a{background:var(--acc);color:#111}
+.feed{background:var(--c1);border-radius:24px;padding:8px 0}
+.fh{display:flex;justify-content:space-between;padding:14px 22px 6px;color:var(--mut);font-size:13px}
+.it{display:flex;gap:14px;align-items:center;padding:13px 22px}.it:hover{background:var(--c2)}
+.av{width:44px;height:44px;border-radius:50%;display:grid;place-items:center;font-weight:800;background:var(--c2);position:relative}
+.av:after{content:"";position:absolute;right:0;bottom:0;width:12px;height:12px;border-radius:50%;border:2px solid var(--c1);background:var(--dot)}
+.it .x{flex:1}.it .x b{display:block}.it .x span{color:var(--mut);font-size:13px}
+.it .q{text-align:right}.it .q b{display:block;font-size:17px}.it .q span{font-size:12.5px}
+.ok{color:var(--ok)}.wa{color:var(--warn)}.er{color:var(--err)}.ru{color:var(--run)}
+.card{background:var(--c1);border-radius:24px;padding:20px;margin-bottom:18px}.card h3{margin:0 0 14px;font-size:16px}
+.warn{background:linear-gradient(135deg,#3a2a10,#1e1a12);border:1px solid #5a4316}
+.warn p{margin:6px 0 14px;color:#e8d3ae}
+.tb{width:100%;border-collapse:collapse;font-size:14px}.tb td{padding:7px 0;border-top:1px solid #ffffff12}.tb td:last-child{text-align:right;font-weight:700}
+.opt{display:block;background:#ffffff0d;border-radius:14px;padding:12px 14px;margin-top:8px}.opt b{display:block}.opt span{font-size:12.5px;color:var(--mut)}.opt.a{background:var(--acc);color:#111}.opt.a span{color:#333}
+.lab{display:flex;align-items:center;gap:12px;padding:10px 0;border-top:1px solid var(--line)}.lab:first-of-type{border-top:0}
+.lab .i{width:40px;height:40px;border-radius:12px;background:var(--c2);display:grid;place-items:center;font-size:12px;font-weight:800;color:var(--acc)}
+.lab .x{flex:1}.lab .x span{display:block;font-size:12.5px;color:var(--mut)}.dl{background:var(--c2);border-radius:10px;padding:6px 10px;font-size:13px}
+</style></head><body>
+<header><div class="logo">П</div><b>Поставки</b><div class="tabs"><span>Новая</span><span class="on">Партии</span><span>Настройки</span></div><div class="sp"></div><div class="shop">Карты памяти ▾</div></header>
+<main>
+<div>
+  <h1>Карты памяти, неделя 49 · 04.12, 17:38</h1>
+  <div class="big">1 120 <span>/ 1 247 шт</span></div>
+  <div class="sub">52 коробки · 13 заявок · без таймслота · СЦ Кавказский</div>
+  <div class="prog"><i class="d"></i><i class="d"></i><i class="d"></i><i class="d"></i><i class="d"></i><i class="d"></i><i class="d"></i><i class="d"></i><i class="d"></i><i class="d"></i><i class="r"></i><i class="r"></i><i class="w"></i><i class="e"></i></div>
+  <div class="btns"><span class="b a">Все этикетки ↓</span><span class="b">Лист сборки</span><span class="b">Сверить с Озоном</span><span class="b">⋯</span></div>
+  <div class="feed">
+    <div class="fh"><span>Кластеры</span><span>шт · коробок</span></div>
+    <div class="it"><div class="av" style="--dot:var(--warn)">КР</div><div class="x"><b>Краснодар</b><span class="wa">Пускает не всё: 1 ТБ — 17 из 20</span></div><div class="q"><b>27 / 30</b><span class="wa">ждёт решения</span></div></div>
+    <div class="it"><div class="av" style="--dot:var(--err)">СМ</div><div class="x"><b>Самара</b><span class="er">Товаров нет в матрице кластера</span></div><div class="q"><b>40</b><span class="er">не принят</span></div></div>
+    <div class="it"><div class="av" style="--dot:var(--run)">ЕК</div><div class="x"><b>Екатеринбург</b><span>№ 2000124 · этикетки запрашиваются</span></div><div class="q"><b>180</b><span class="ru">4 кор.</span></div></div>
+    <div class="it"><div class="av" style="--dot:var(--run)">УФ</div><div class="x"><b>Уфа</b><span>№ 2000129 · грузоместа</span></div><div class="q"><b>96</b><span class="ru">3 кор.</span></div></div>
+    <div class="it"><div class="av" style="--dot:var(--ok)">МС</div><div class="x"><b>Москва</b><span>№ 2000123 · готово</span></div><div class="q"><b>240</b><span class="ok">5 кор.</span></div></div>
+    <div class="it"><div class="av" style="--dot:var(--ok)">СП</div><div class="x"><b>Санкт-Петербург</b><span>№ 2000125 · готово</span></div><div class="q"><b>160</b><span class="ok">4 кор.</span></div></div>
+    <div class="it"><div class="av" style="--dot:var(--ok)">КЗ</div><div class="x"><b>Казань</b><span>№ 2000127 · готово</span></div><div class="q"><b>120</b><span class="ok">3 кор.</span></div></div>
+  </div>
+</div>
+<div>
+  <div class="card warn"><h3>⚠ Краснодар: Озон пускает 27 из 30</h3>
+    <table class="tb"><tr><td>64 ГБ</td><td>10 / 10</td></tr><tr><td>1 ТБ</td><td style="color:var(--warn)">17 / 20</td></tr></table>
+    <span class="opt a"><b>Создать на 27 шт</b><span>штрихкоды по новому составу</span></span>
+    <span class="opt"><b>На 27, штрихкоды как в плане</b><span>штрихкоды на 30, грузоместа по заявке</span></span>
+    <span class="opt"><b>В другой кластер</b><span>все 30 шт</span></span>
+  </div>
+  <div class="card"><h3>Этикетки по товарам</h3>
+    <div class="lab"><div class="i">64</div><div class="x">64 ГБ<span>235 шт · 9 городов</span></div><span class="dl">Штрихкоды</span><span class="dl">Грузоместа</span></div>
+    <div class="lab"><div class="i">512</div><div class="x">512 ГБ<span>158 шт · 8 городов</span></div><span class="dl">Штрихкоды</span><span class="dl">Грузоместа</span></div>
+    <div class="lab"><div class="i">1ТБ</div><div class="x">1 ТБ<span>92 шт · 6 городов</span></div><span class="dl">Штрихкоды</span><span class="dl">Грузоместа</span></div>
+  </div>
+</div>
+</main></body></html>

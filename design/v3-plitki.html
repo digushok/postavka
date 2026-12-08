@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8"><title>Вариант 3 — как мобильный банк</title>
+<style>
+:root{--bg:#eef0f6;--ink:#111322;--mut:#8c90a3;--a:#6c3cff;--ok:#16b364;--warn:#f79009;--err:#f04438}
+*{box-sizing:border-box}body{margin:0;background:linear-gradient(180deg,#e6e3ff,#eef0f6 40%);font:15px/1.45 Inter,system-ui,sans-serif;color:var(--ink);padding:30px;display:flex;gap:40px;justify-content:center}
+.ph{width:390px;height:820px;background:#f6f7fb;border-radius:46px;box-shadow:0 30px 80px #2a1f6a33,0 0 0 10px #111;overflow:hidden;position:relative;display:flex;flex-direction:column}
+.sb{height:44px;display:flex;justify-content:space-between;padding:14px 28px 0;font-weight:600;font-size:14px}
+.sc{flex:1;overflow:hidden;padding:6px 16px}
+.hd{display:flex;align-items:center;gap:10px;margin:6px 4px 14px}.av{width:38px;height:38px;border-radius:50%;background:#ffd84d;display:grid;place-items:center;font-weight:800}
+.hd b{display:block}.hd span{font-size:12.5px;color:var(--mut)}
+.main{border-radius:28px;padding:20px;color:#fff;background:linear-gradient(140deg,#8a5cff,#5b2bff 55%,#2f3cff)}
+.main .l{opacity:.8;font-size:13px}.main .n{font-size:38px;font-weight:800;letter-spacing:-.03em;margin:4px 0}
+.main .p{height:8px;border-radius:99px;background:#ffffff33;margin:12px 0 8px}.main .p i{display:block;height:100%;width:71%;border-radius:99px;background:#fff}
+.qa{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:16px 0}.qa div{text-align:center;font-size:11.5px;color:#4b4f63}
+.qa i{display:grid;place-items:center;width:52px;height:52px;margin:0 auto 6px;border-radius:18px;background:#fff;font-style:normal;font-size:20px;box-shadow:0 1px 2px #0000000d}
+.st{display:flex;gap:8px;overflow:hidden;margin-bottom:12px}.st span{white-space:nowrap;padding:7px 13px;border-radius:99px;background:#fff;font-size:13px}.st .on{background:var(--ink);color:#fff}
+.list{background:#fff;border-radius:24px;padding:4px 14px}
+.it{display:flex;gap:12px;align-items:center;padding:11px 0;border-top:1px solid #f0f1f6}.it:first-child{border-top:0}
+.c{width:42px;height:42px;border-radius:14px;display:grid;place-items:center;color:#fff;font-weight:800}
+.it .x{flex:1}.it .x b{display:block;font-size:14.5px}.it .x span{font-size:12.5px;color:var(--mut)}.it .q{font-weight:700;text-align:right}.it .q span{display:block;font-size:12px;font-weight:600}
+.tb{height:78px;background:#fff;display:flex;justify-content:space-around;align-items:flex-start;padding-top:10px;border-top:1px solid #eceef4}
+.tb div{text-align:center;font-size:11px;color:var(--mut)}.tb i{display:block;font-style:normal;font-size:20px}.tb .on{color:var(--a);font-weight:700}
+.fab{position:absolute;right:22px;bottom:96px;width:58px;height:58px;border-radius:20px;background:var(--ink);color:#fff;display:grid;place-items:center;font-size:28px;box-shadow:0 10px 24px #11132255}
+.dim{position:absolute;inset:0;background:#11132277}
+.sheet{position:absolute;left:0;right:0;bottom:0;background:#fff;border-radius:30px 30px 0 0;padding:10px 20px 30px}
+.grab{width:44px;height:5px;border-radius:9px;background:#dfe1ea;margin:0 auto 16px}
+.sheet h3{margin:0 0 4px;font-size:20px}.sheet p{margin:0 0 14px;color:var(--mut);font-size:14px}
+.tr{display:flex;justify-content:space-between;padding:9px 0;border-top:1px solid #f0f1f6}
+.big{font-size:34px;font-weight:800;text-align:center;margin:14px 0 4px}.big span{color:var(--mut);font-size:20px}
+.btn{display:block;text-align:center;border-radius:18px;padding:15px;font-weight:700;margin-top:10px;background:#f1f2f7}.btn.a{background:var(--a);color:#fff}.btn small{display:block;font-weight:500;font-size:12px;opacity:.75}
+</style></head><body>
+<div class="ph"><div class="sb"><span>17:52</span><span>● ● ●</span></div><div class="sc">
+  <div class="hd"><div class="av">К</div><div><b>Карты памяти</b><span>неделя 49 · 04.12</span></div></div>
+  <div class="main"><div class="l">Отправлено в Озон</div><div class="n">1 120 шт</div><div style="opacity:.85;font-size:13.5px">из 1 247 · 52 коробки · 13 заявок</div><div class="p"><i></i></div><div style="font-size:13px;opacity:.9">10 из 14 кластеров готовы</div></div>
+  <div class="qa"><div><i>🏷</i>Этикетки</div><div><i>📋</i>Лист сборки</div><div><i>⟳</i>Сверить</div><div><i>🚚</i>Пропуск</div></div>
+  <div class="st"><span class="on">Все 14</span><span>⚠ Решить 2</span><span>В работе 2</span><span>Готово 10</span></div>
+  <div class="list">
+    <div class="it"><div class="c" style="background:var(--warn)">К</div><div class="x"><b>Краснодар</b><span>пускает 27 из 30</span></div><div class="q">27 шт<span style="color:var(--warn)">решить</span></div></div>
+    <div class="it"><div class="c" style="background:var(--err)">С</div><div class="x"><b>Самара</b><span>нет в матрице кластера</span></div><div class="q">40 шт<span style="color:var(--err)">заменить</span></div></div>
+    <div class="it"><div class="c" style="background:#2e90fa">Е</div><div class="x"><b>Екатеринбург</b><span>№ 2000124 · этикетки…</span></div><div class="q">180 шт<span style="color:#2e90fa">4 кор.</span></div></div>
+    <div class="it"><div class="c" style="background:var(--ok)">М</div><div class="x"><b>Москва</b><span>№ 2000123</span></div><div class="q">240 шт<span style="color:var(--ok)">готово</span></div></div>
+    <div class="it"><div class="c" style="background:var(--ok)">С</div><div class="x"><b>Санкт-Петербург</b><span>№ 2000125</span></div><div class="q">160 шт<span style="color:var(--ok)">готово</span></div></div>
+  </div>
+</div>
+<div class="fab">＋</div>
+<div class="tb"><div><i>＋</i>Новая</div><div class="on"><i>▦</i>Партии</div><div><i>🏷</i>Этикетки</div><div><i>⚙</i>Настройки</div></div></div>
+
+<div class="ph"><div class="sb"><span>17:52</span><span>● ● ●</span></div><div class="sc" style="filter:blur(1px)">
+  <div class="hd"><div class="av">К</div><div><b>Карты памяти</b><span>неделя 49 · 04.12</span></div></div>
+  <div class="main"><div class="l">Отправлено в Озон</div><div class="n">1 120 шт</div></div></div>
+<div class="dim"></div>
+<div class="sheet"><div class="grab"></div>
+  <h3>Краснодар</h3><p>Озон пускает не всё. Создать поставку на столько, сколько пускает?</p>
+  <div class="tr"><span>64 ГБ</span><b>10 из 10</b></div>
+  <div class="tr"><span>1 ТБ</span><b style="color:var(--warn)">17 из 20</b></div>
+  <div class="big">27 <span>из 30 шт</span></div>
+  <span class="btn a">Создать на 27 шт<small>штрихкоды по новому составу</small></span>
+  <span class="btn">На 27 шт, штрихкоды как в плане<small>штрихкоды на 30, грузоместа по заявке</small></span>
+  <span class="btn" style="background:none;color:var(--a)">Отправить в другой кластер</span>
+</div></div>
+</body></html>
