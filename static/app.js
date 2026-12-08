@@ -254,7 +254,7 @@ async function importMatrix(f, ask) {
     D.rows = t.rows.map((r) => {
       const hit = findCluster(r.name);
       const total = Object.values(r.cells).reduce((a, v) => a + v, 0);
-      return { cluster_id: hit ? hit.id : null, cluster_name: hit ? hit.name : null, match: r.name, fixed: { ...r.cells }, layout: { ...(r.layout || {}) },
+      return { cluster_id: hit ? hit.id : null, cluster_name: hit ? hit.name : null, match: r.name, fixed: { ...r.cells }, src: "file", layout: { ...(r.layout || {}) },
                share: units ? Math.round(total / units * 1000) / 10 : 0 };
     });
     // доли округлены до десятых — остаток округления отдаём самому крупному кластеру, чтобы сумма была 100%
@@ -350,6 +350,19 @@ async function boxEditor(title, items, note) {
 }
 const totalOf = (row) => Object.values(row || {}).reduce((a, v) => a + (+v || 0), 0);
 const purchaseTotal = () => prodsOf().reduce((a, p) => a + (p.qty || 0), 0);
+// доли с точностью 0,1 так, чтобы вместе ровно target (метод наибольших остатков); can[i] — эту долю можно двигать
+function round100(vals, can = vals.map(() => true), target = 100) {
+  const out = vals.map((v, i) => (can[i] ? Math.floor(v * 10 + 1e-9) : Math.round(v * 10)));
+  let left = Math.round(target * 10) - out.reduce((a, v) => a + v, 0);
+  const idx = vals.map((v, i) => i).filter((i) => can[i]);
+  if (!idx.length || Math.abs(left) > idx.length * 3) return vals.map((v) => Math.round(v * 10) / 10);
+  const frac = (i) => vals[i] * 10 - Math.floor(vals[i] * 10 + 1e-9);
+  idx.sort((a, b) => frac(b) - frac(a));
+  for (let k = 0; left > 0; k++, left--) out[idx[k % idx.length]]++;
+  idx.reverse();
+  for (let k = 0; left < 0; k++) { const i = idx[k % idx.length]; if (out[i] > 0) { out[i]--; left++; } else if (k > idx.length * 4) break; }
+  return out.map((v) => v / 10);
+}
 const pct = (v) => (Math.round(v * 10) / 10).toLocaleString("ru-RU");
 const rowName = (r) => r.cluster_name || ((APP.clusters || []).find((c) => String(c.id) === String(r.cluster_id)) || {}).name || r.cluster_id;
 
@@ -469,6 +482,8 @@ function renderDistControls() {
   $("#orderReset").classList.toggle("hidden", !(P.cluster_order || []).length);
 }
 
+// откуда взялись количества строки (r.fixed), если их не вводили руками
+const FIXED_SRC = { demand: ["по спросу", "Количество из расчёта «По спросу»"], file: ["из файла", "Количество из загруженного шаблона"], batch: ["из партии", "Количество как в прошлой партии"] };
 function renderDist() {
   renderDistControls();
   const prods = prodsOf();
@@ -481,13 +496,17 @@ function renderDist() {
   }
   let h = `<thead><tr><th>Кластер Озона</th><th>Доля, %</th>${prods.map((p) => `<th title="${esc(p.name || "")}">${esc(prodLabel(p))}</th>`).join("")}<th>Всего</th><th>Коробок</th><th></th></tr></thead><tbody>`;
   const col = {}; let offCells = 0;
+  // показанные доли: у «ручных» строк — фактические, округлённые так, чтобы в сумме вышло ровно 100%
+  const rawShown = D.rows.map((r) => (r.fixed ? (tot ? totalOf(M[rowKey(r)] || {}) / tot * 100 : 0) : +r.share || 0));
+  const rawSum = rawShown.reduce((a, v) => a + v, 0);
+  const shownArr = Math.abs(rawSum - 100) < 0.5 ? round100(rawShown, D.rows.map((r) => !!r.fixed)) : rawShown;
   for (const r of D.rows) {
     const k = rowKey(r); const row = M[k] || {};
     const rt = totalOf(row);
     const actual = tot ? rt / tot * 100 : 0;
-    const shareShown = r.fixed ? actual : +r.share || 0;
     const i = D.rows.indexOf(r);
-    h += `<tr data-k="${esc(k)}"><td class="cl" title="${esc(rowName(r))}"><span class="mv"><span class="grip" draggable="true" title="Перетащите, чтобы поменять порядок">⠿</span><span class="ud"><button data-up="${esc(k)}" ${i ? "" : "disabled"} title="Выше">▲</button><button data-dn="${esc(k)}" ${i < D.rows.length - 1 ? "" : "disabled"} title="Ниже">▼</button></span></span>${esc(rowName(r))}${r.cluster_id ? "" : ' <span class="err-text">не найден в Озоне</span>'}${r.fixed ? `<span class="manual" data-reset="${esc(k)}" title="Количество задано вручную. Нажмите, чтобы снова считать от доли">вручную ↺</span>` : ""}</td>
+    const shareShown = shownArr[i];
+    h += `<tr data-k="${esc(k)}"><td class="cl" title="${esc(rowName(r))}"><div class="clw"><span class="mv"><span class="grip" draggable="true" title="Перетащите, чтобы поменять порядок">⠿</span><span class="ud"><button data-up="${esc(k)}" ${i ? "" : "disabled"} title="Выше">▲</button><button data-dn="${esc(k)}" ${i < D.rows.length - 1 ? "" : "disabled"} title="Ниже">▼</button></span></span><span class="cln">${esc(rowName(r))}</span>${r.cluster_id ? "" : ' <span class="err-text">не найден в Озоне</span>'}${r.fixed ? `<span class="manual" data-reset="${esc(k)}" title="${esc(FIXED_SRC[r.src] ? FIXED_SRC[r.src][1] : "Количество задано вручную")}. Нажмите, чтобы снова считать от доли">${FIXED_SRC[r.src] ? FIXED_SRC[r.src][0] : "вручную"} ↺</span>` : ""}</div></td>
       <td data-l="Доля, %"><input class="share" type="number" min="0" step="0.5" value="${+shareShown.toFixed(1)}" data-share="${esc(k)}"></td>`;
     for (const p of prods) {
       const v = row[p.sku] ?? 0;
@@ -512,7 +531,9 @@ function renderDist() {
   $("#restBtn").classList.toggle("hidden", !diffs);
   const manualRows = D.rows.filter((r) => r.fixed).length;
   $("#editedNote").classList.toggle("hidden", !manualRows);
-  $("#editedNote").textContent = `вручную: ${manualRows} кластер.`;
+  const bySrc = {};
+  for (const r of D.rows) if (r.fixed) { const l = FIXED_SRC[r.src] ? FIXED_SRC[r.src][0] : "вручную"; bySrc[l] = (bySrc[l] || 0) + 1; }
+  $("#editedNote").textContent = Object.entries(bySrc).map(([l, n]) => `${l}: ${n} кластер.`).join(" · ");
   let warn = "";
   if (offCells) warn += `<div class="banner warn" style="margin-top:10px">Доля кластера уже не одинакова по всем SKU — такие ячейки подсвечены (наведите, чтобы увидеть долю по SKU).</div>`;
   if (Math.abs(shareSum - 100) >= 0.05) warn += `<div class="banner warn" style="margin-top:10px">Сумма долей ${pct(shareSum)}%, а не 100%.</div>`;
@@ -525,13 +546,13 @@ $("#dist").addEventListener("change", async (e) => {
   const t = e.target;
   if (t.dataset.share !== undefined) {                       // доля → строка считается от доли
     const r = D.rows.find((x) => rowKey(x) === t.dataset.share);
-    r.share = parseFloat(String(t.value).replace(",", ".")) || 0; r.fixed = null;
+    r.share = parseFloat(String(t.value).replace(",", ".")) || 0; r.fixed = null; delete r.src;
   } else if (t.dataset.c !== undefined) {                    // количество → строка «вручную», доля из факта
     const r = D.rows.find((x) => rowKey(x) === t.dataset.c);
     let lay = null;
     try { lay = parseLayout(t.value); } catch (err) { toast(err.message, true); t.value = t.dataset.lay || ""; return; }
     if (!r.fixed) r.share_before = r.share;                    // для «↺» — вернуть исходную долю
-    r.fixed = { ...((PLAN?.matrix || {})[t.dataset.c] || {}) }; r.fixed[t.dataset.s] = lay ? layoutTotal(lay) : num(t.value);
+    r.fixed = { ...((PLAN?.matrix || {})[t.dataset.c] || {}) }; r.fixed[t.dataset.s] = lay ? layoutTotal(lay) : num(t.value); delete r.src;
     r.layout = r.layout || {};
     if (lay) r.layout[t.dataset.s] = lay; else delete r.layout[t.dataset.s];
     // доля строки (r.share) не меняется: от неё считаются остальные строки, и правка одной ячейки
@@ -560,7 +581,7 @@ $("#dist").addEventListener("click", async (e) => {
     const res = await boxEditor(`Коробки: ${esc(rowName(r))}`, items, "Сколько коробок и по сколько штук. Количество в кластере станет равным сумме коробок.");
     if (!res) return;
     if (!r.fixed) r.share_before = r.share;
-    r.fixed = { ...row }; r.layout = r.layout || {};
+    r.fixed = { ...row }; r.layout = r.layout || {}; delete r.src;
     for (const [sku, l] of Object.entries(res)) { r.fixed[sku] = layoutTotal(l); if (l.length) r.layout[sku] = l; else delete r.layout[sku]; }
     saveDraft(); replan(); return;
   }
@@ -574,7 +595,7 @@ $("#dist").addEventListener("click", async (e) => {
     const b = $(`#dist button[data-${up ? "up" : "dn"}="${CSS.escape(k)}"]`); if (b && !b.disabled) b.focus();
   } else if (t.dataset.reset !== undefined) {
     const r = D.rows.find((x) => rowKey(x) === t.dataset.reset);
-    r.fixed = null; if (r.share_before !== undefined) { r.share = r.share_before; delete r.share_before; }
+    r.fixed = null; delete r.src; if (r.share_before !== undefined) { r.share = r.share_before; delete r.share_before; }
     saveDraft(); replan();
   }
 });
@@ -632,13 +653,13 @@ $("#restBtn").onclick = () => {
   const k = rowKey(target); const M = PLAN?.matrix || {};
   const col = {}; for (const r of D.rows) for (const [s, v] of Object.entries(M[rowKey(r)] || {})) col[s] = (col[s] || 0) + v;
   if (!target.fixed) target.share_before = target.share;
-  target.fixed = { ...(M[k] || {}) };
+  target.fixed = { ...(M[k] || {}) }; delete target.src;
   for (const p of prodsOf()) target.fixed[p.sku] = Math.max(0, (target.fixed[p.sku] || 0) + (p.qty || 0) - (col[p.sku] || 0));
   saveDraft(); replan(); toast(`Остаток добавлен в «${rowName(target)}»`);
 };
 $("#method").onchange = (e) => { D.method = e.target.value; saveDraft(); replan(); };
 $("#remCity").onchange = (e) => { D.remCity = e.target.value; saveDraft(); replan(); };
-$("#recalc").onclick = async () => { for (const r of D.rows) { if (r.fixed && r.share_before !== undefined) r.share = r.share_before; r.fixed = null; delete r.share_before; } saveDraft(); replan(); };
+$("#recalc").onclick = async () => { for (const r of D.rows) { if (r.fixed && r.share_before !== undefined) r.share = r.share_before; r.fixed = null; delete r.src; delete r.share_before; } saveDraft(); replan(); };
 $("#tplSel").onchange = async (e) => {
   const t = APP.profile.templates.find((x) => x.name === e.target.value);
   if (!t) return;
@@ -1108,7 +1129,7 @@ function recreate(b) {
   } else {                                   // партии из старых версий — собираем из поставок
     D = newDraft();
     D.products = b.products.map((p) => ({ sku: p.sku, qty: 0, name: p.name, short: p.short, box_size: p.box_size, multiple: !!(APP.profile.products[p.sku] || {}).multiple }));
-    D.rows = b.shipments.map((s) => ({ cluster_id: s.cluster_id, cluster_name: s.cluster_name || s.name, share: 0, fixed: {} }));
+    D.rows = b.shipments.map((s) => ({ cluster_id: s.cluster_id, cluster_name: s.cluster_name || s.name, share: 0, fixed: {}, src: "batch" }));
     for (const s of b.shipments) {
       const r = D.rows.find((x) => x.cluster_id === s.cluster_id);
       for (const p of b.products) {
@@ -1298,12 +1319,13 @@ function applyDemand(r) {
   for (const row of D.rows) {
     const cells = {};
     for (const p of prodsOf()) cells[p.sku] = calc.has(String(p.sku)) ? ((send[String(row.cluster_id)] || {})[p.sku] || 0) : 0;
-    row.fixed = cells; delete row.layout;
+    row.fixed = cells; row.src = "demand"; delete row.layout;
     const l = lays[String(row.cluster_id)]; if (l) row.layout = { ...l };
   }
   D.rows = D.rows.filter((x) => totalOf(x.fixed) > 0);
   const tot = D.rows.reduce((a, x) => a + totalOf(x.fixed), 0) || 1;
-  for (const x of D.rows) x.share = Math.round(totalOf(x.fixed) / tot * 1000) / 10;
+  const sh = round100(D.rows.map((x) => totalOf(x.fixed) / tot * 100));
+  D.rows.forEach((x, i) => { x.share = sh[i]; delete x.share_before; });
   bindRows(); saveDraft(); renderNew();
   toast("Распределение заполнено по спросу — проверьте таблицу");
 }
