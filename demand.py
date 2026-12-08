@@ -347,6 +347,27 @@ def round_boxes(ideal, qty, step, order, dump=None):
     return out
 
 
+def assign_boxes(ideal, boxes, order):
+    """Целые коробки закупки (список размеров) по кластерам: каждая — туда, где сейчас больше всего
+    не хватает до идеала. Возвращает ({id: шт}, {id: [[коробок, шт], …]})."""
+    ideal = {k: v for k, v in ideal.items() if v > 0} or ideal
+    got = {k: 0 for k in ideal}
+    lay = {}
+    pos = {k: i for i, k in enumerate(order)}
+    for q in sorted(boxes, reverse=True):
+        k = max(ideal, key=lambda c: (ideal[c] - got[c], -pos.get(c, 0)))
+        got[k] += q
+        lay.setdefault(k, []).append(q)
+    out = {k: v for k, v in got.items() if v}
+    lays = {}
+    for k, qs in lay.items():
+        cnt = {}
+        for q in qs:
+            cnt[q] = cnt.get(q, 0) + 1
+        lays[k] = [[n, q] for q, n in sorted(cnt.items(), reverse=True)]
+    return out, lays
+
+
 def plan_sku(prod, clusters, rules, orders, daily_stock, stock_rows, today, warnings, skip=()):
     """Расчёт одного товара. prod: {sku, qty, box_size, multiple, name}. skip — id кластеров, куда не везём."""
     sku, qty = str(prod["sku"]), int(prod.get("qty") or 0)
@@ -411,7 +432,12 @@ def plan_sku(prod, clusters, rules, orders, daily_stock, stock_rows, today, warn
                 ideal[k] -= over * (ideal[k] - step) / bs
     order = [c["id"] for c in clusters]
     dump = match_cluster(rules["rounding_dump_cluster"], clusters)
-    send = round_boxes(ideal, qty, step, order, dump["id"] if dump else None) if ideal else {}
+    boxes = [int(q) for n, q in (prod.get("boxes") or []) for _ in range(int(n)) if int(q) > 0]
+    layouts = {}
+    if boxes and sum(boxes) == qty and ideal:
+        send, layouts = assign_boxes(ideal, boxes, order)
+    else:
+        send = round_boxes(ideal, qty, step, order, dump["id"] if dump else None) if ideal else {}
     if qty and not send:
         warnings.append(f"{label}: спроса нет ни в одном кластере — распределить {qty} шт не из чего")
     if qty and send and sum(send.values()) != qty:
@@ -425,7 +451,7 @@ def plan_sku(prod, clusters, rules, orders, daily_stock, stock_rows, today, warn
                    "now": st["now"], "way": st["way"], "send": send.get(k, 0),
                    "days_after": round(after / d, 1) if d > 0 else None, "skip": k in skip}
     cancel = {to: round(100 * c / t, 1) for to, (c, t) in canc.items() if t >= 5}
-    return {"sku": sku, "send": send, "rows": rows, "level_days": round(L, 1), "days_used": ndays,
+    return {"sku": sku, "send": send, "layouts": layouts, "rows": rows, "level_days": round(L, 1), "days_used": ndays,
             "uplift": uplift, "cancel_pct": cancel, "demand_total": round(total_dem, 2),
             "ozon_total": round(ozon_total, 2)}
 
