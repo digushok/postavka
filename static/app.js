@@ -143,8 +143,8 @@ function renderProducts() {
     const s = saved[p.sku] || {};
     const name = p.name || s.name || "";
     return `<tr data-i="${i}">
-      <td data-l="SKU Ozon"><input class="p-sku" value="${esc(p.sku)}" placeholder="SKU" inputmode="numeric"></td>
-      <td class="full"><div class="pname" title="${esc(name)}">${name ? esc(name) : (p.sku ? '<span class="muted">—</span>' : "")}${p.lookupErr ? ` <span class="err-text">${esc(p.lookupErr)}</span>` : ""}</div></td>
+      <td data-l="SKU Ozon"><input class="p-sku" value="${isTmp(p.sku) ? "" : esc(p.sku)}" placeholder="SKU" inputmode="numeric"></td>
+      <td class="full"><div class="pname" title="${esc(name)}">${name ? esc(name) : isTmp(p.sku) ? '<span class="muted">новая карточка — впишите SKU, когда создадите</span>' : (p.sku ? '<span class="muted">—</span>' : "")}${p.lookupErr ? ` <span class="err-text">${esc(p.lookupErr)}</span>` : ""}</div></td>
       <td data-l="Коротко"><input class="p-short" value="${esc(p.short || "")}" placeholder="${esc(shortGuess(name))}"></td>
       <td data-l="В коробке, шт"><input class="p-box" type="number" min="0" value="${p.box_size || ""}" placeholder="—"></td>
       <td class="c" data-l="Кратно"><input class="p-mult" type="checkbox" ${p.multiple ? "checked" : ""} ${p.box_size ? "" : "disabled"}></td>
@@ -174,7 +174,13 @@ $("#prodTable").addEventListener("change", async (e) => {
   const p = D.products[+tr.dataset.i];
   const t = e.target;
   if (t.classList.contains("p-sku")) {
+    const old = p.sku;
     p.sku = t.value.trim(); p.name = ""; p.lookupErr = "";
+    if (isTmp(old) && p.sku) for (const r of D.rows) {        // количества новой карточки переходят к настоящему SKU
+      if (r.fixed && old in r.fixed) { r.fixed[p.sku] = r.fixed[old]; delete r.fixed[old]; }
+      if (r.layout && old in r.layout) { r.layout[p.sku] = r.layout[old]; delete r.layout[old]; }
+    }
+    if (isTmp(old) && !p.sku) p.sku = old;
     const s = APP.profile.products[p.sku];
     if (s) { p.short = p.short || s.short || ""; p.box_size = s.box_size || p.box_size; p.multiple = s.multiple ?? p.multiple; p.name = s.name || ""; }
     renderProducts(); await lookup([p]);
@@ -190,7 +196,7 @@ $("#prodTable").addEventListener("change", async (e) => {
   saveDraft(); replan();
 });
 const rememberProduct = debounce(async (p) => {
-  if (!p.sku) return;
+  if (!p.sku || isTmp(p.sku)) return;
   const prods = APP.profile.products || {};
   prods[p.sku] = Object.assign(prods[p.sku] || {}, { short: p.short || "", box_size: p.box_size || null, multiple: !!p.multiple });
   try { await saveProfile({ products: prods }); } catch (e) { /* не критично */ }
@@ -302,6 +308,8 @@ $("#pasteApply").onclick = async () => {
 /* ---- распределение по кластерам: одна таблица ---- */
 // D.rows: [{cluster_id, cluster_name, share, fixed}] — fixed: {sku: qty}, если количество в строке правили вручную
 const prodsOf = () => D.products.filter((p) => p.sku);
+// товар новой партии без карточки: SKU временный «~32 ГБ», пока не впишут настоящий
+const isTmp = (sku) => String(sku || "").startsWith("~");
 /* ---- свои коробки: раскладка «10×24+14+10» = 10 коробок по 24, одна на 14, одна на 10 ---- */
 function parseLayout(text) {
   const s = String(text || "").replace(/[\s\u00a0]/g, "");
@@ -754,7 +762,9 @@ $("#createBtn").onclick = async () => {
   const prods = D.products.filter((p) => p.sku);
   const errs = [];
   if (!prods.length) errs.push("нет товаров");
-  if (prods.some((p) => !/^\d+$/.test(p.sku))) errs.push("SKU должен состоять из цифр");
+  const tmp = prods.filter((p) => isTmp(p.sku));
+  if (tmp.length) errs.push(`впишите SKU новых карточек: ${tmp.map((p) => prodLabel(p)).join(", ")}`);
+  else if (prods.some((p) => !/^\d+$/.test(p.sku))) errs.push("SKU должен состоять из цифр");
   if (prods.some((p) => p.lookupErr)) errs.push("есть товары, не найденные в магазине");
   const M = PLAN?.matrix || {};
   const used = D.rows.filter((r) => totalOf(M[rowKey(r)]) > 0);
@@ -1252,8 +1262,8 @@ async function fetchDemand(prods, skip) {
   });
 }
 $("#calcDemand").onclick = async () => {
-  const prods = prodsOf().filter((p) => p.qty > 0);
-  if (!prods.length) return toast("Сначала укажите товары и сколько штук отправить (шаг 1)", true);
+  const prods = prodsOf().filter((p) => p.qty > 0 && !isTmp(p.sku));
+  if (!prods.length) return toast(prodsOf().some((p) => isTmp(p.sku)) ? "«По спросу» считает по продажам карточки — у новых карточек их нет, нажмите «Новая партия»" : "Сначала укажите товары и сколько штук отправить (шаг 1)", true);
   if (!(APP.clusters || []).length) await loadClusters();
   const btn = $("#calcDemand"); btn.disabled = true; btn.textContent = "Считаю…";
   try { DMR = await fetchDemand(prods, D.dm_skip || []); DMR.prods = prods; DMR.refetch = (skip) => fetchDemand(prods, skip); }
@@ -1272,8 +1282,9 @@ async function fetchNew(prods, refs, skip) {
   });
 }
 $("#calcNew").onclick = async () => {
-  const prods = prodsOf();
-  if (!prods.length) return toast("Сначала укажите товары новой партии (шаг 1)", true);
+  // строки без SKU, но с «Коротко» (32 ГБ, 64 ГБ…) — товары новой партии без карточки
+  for (const p of D.products) if (!p.sku && (p.short || "").trim()) p.sku = "~" + p.short.trim();
+  let prods = prodsOf();
   if (!(APP.clusters || []).length) await loadClusters();
   const btn = $("#calcNew"); btn.disabled = true;
   let G;
@@ -1281,16 +1292,25 @@ $("#calcNew").onclick = async () => {
   if (!G.groups.length) return toast("В «Статистике Ozon» нет групп SKU с продажами", true);
   const was = new Set(D.nb_refs || []);
   const given = prods.filter((p) => p.qty > 0).length;
+  const noneYet = !prods.length;
   const ok = await confirmBox(`<h3 class="dm-wide">Новая партия: на какие прошлые партии равняться</h3>
     <p class="muted small">Отметьте одну или несколько прошлых партий этого товара — по ним программа посчитает, как быстро продаётся партия от старта акции, доли объёмов и спрос по кластерам. Группы — из «Статистики Ozon» (вкладка «Группы SKU»). Цена новой партии считается такой же.</p>
     <div class="scroll" style="max-height:52vh"><table class="grid"><thead><tr><th></th><th>Партия</th><th>Объёмы</th><th>Продажи</th><th class="r">Продано, шт</th></tr></thead><tbody>
     ${G.groups.map((g) => `<tr><td><input type="checkbox" class="nb-ref" value="${esc(g.key)}" ${was.has(g.key) ? "checked" : ""}></td><td class="full ttl"><b>${esc(g.name)}</b> <span class="muted small">${esc(g.key)}</span></td><td class="small" data-l="Объёмы">${esc(g.variants.join(", ") || "—")}</td><td class="small" data-l="Продажи">${esc(dmy(g.first))} – ${esc(dmy(g.last))}</td><td class="r" data-l="Продано, шт">${fmt(g.units)}</td></tr>`).join("")}
     </tbody></table></div>
-    <p class="small">${given === prods.length ? "Количество в «Закуплено» указано — программа его не меняет, только разложит по кластерам и сравнит с образцами." : given ? "Где «Закуплено» пусто — программа посчитает, сколько закупить; указанное не меняется." : "«Закуплено» пусто — программа посчитает, сколько закупить каждого объёма."}</p>`, "Рассчитать");
+    <p class="small">${noneYet ? "Товаров в шаге 1 пока нет — программа добавит объёмы из образцов (32 ГБ, 64 ГБ…), посчитает, сколько каких закупить, и разложит по кластерам. SKU впишете, когда создадите карточки." : given === prods.length ? "Количество в «Закуплено» указано — программа его не меняет, только разложит по кластерам и сравнит с образцами." : given ? "Где «Закуплено» пусто — программа посчитает, сколько закупить; указанное не меняется." : "«Закуплено» пусто — программа посчитает, сколько закупить каждого объёма."}</p>`, "Рассчитать");
   if (!ok) return;
   const refs = [...document.querySelectorAll("#modalBody .nb-ref:checked")].map((x) => x.value);
   if (!refs.length) return toast("Отметьте хотя бы одну прошлую партию", true);
-  D.nb_refs = refs; saveDraft();
+  D.nb_refs = refs;
+  if (!prods.length) {                                // товаров нет — объёмы берём из образцов
+    const vk = (v) => { const [n, u] = v.split(" "); return parseFloat(n) * (u === "ТБ" ? 1024 : 1); };
+    const vars = [...new Set(G.groups.filter((g) => refs.includes(g.key)).flatMap((g) => g.variants))].sort((a, b) => vk(a) - vk(b));
+    if (!vars.length) return toast("В названиях товаров образцов нет объёма (ГБ/ТБ) — впишите товары в шаг 1 сами", true);
+    D.products = vars.map((v) => ({ sku: "~" + v, short: v, qty: 0, name: "" }));
+    prods = prodsOf(); renderProducts();
+  }
+  saveDraft();
   btn.disabled = true; btn.textContent = "Считаю…";
   try { DMR = await fetchNew(prods, refs, D.dm_skip || []); DMR.prods = prods; DMR.refetch = (skip) => fetchNew(prods, refs, skip); }
   catch (e) { toast(e.message, true); return; }

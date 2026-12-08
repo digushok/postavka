@@ -502,7 +502,7 @@ def plan(profile, products, clusters, rules=None, today=None, path=None, skip=No
     c = connect(path)
     try:
         for p in products:
-            if not p.get("sku") or not int(p.get("qty") or 0):
+            if not p.get("sku") or not int(p.get("qty") or 0) or not str(p["sku"]).isdigit():
                 continue
             orders, daily, last, stock = load_sku(c, shop, p["sku"], since, until)
             w = []
