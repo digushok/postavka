@@ -79,3 +79,16 @@ def test_skip_cluster():
         assert "4039" not in p["send"] and sum(p["send"].values()) == 600
         assert p["rows"]["4039"]["skip"] and p["rows"]["4039"]["demand"] > 0
         assert r["skip"] == ["4039"]
+
+
+def test_purchase_boxes():
+    out, lay = DM.assign_boxes({"a": 100.0, "b": 50.0, "c": 3.0}, [24, 24, 24, 42, 16, 16, 16], ["a", "b", "c"])
+    assert sum(out.values()) == 162 and "c" not in out
+    assert all(sum(n * q for n, q in lay[k]) == out[k] for k in out)
+    with tempfile.TemporaryDirectory() as d:
+        path = F.build(d, today=TODAY)
+        prods = [{"sku": "1000000064", "qty": 204, "boxes": [[3, 24], [1, 42], [6, 15]], "name": "64 ГБ"}]
+        p = DM.plan({"client_id": "123"}, prods, CL, rules={}, today=TODAY, path=path)["products"][0]
+        assert sum(p["send"].values()) == 204
+        sizes = sorted(q for k in p["layouts"] for n, q in p["layouts"][k] for _ in range(n))
+        assert sizes == sorted([24] * 3 + [42] + [15] * 6)

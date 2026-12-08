@@ -148,7 +148,7 @@ function renderProducts() {
       <td data-l="Коротко"><input class="p-short" value="${esc(p.short || "")}" placeholder="${esc(shortGuess(name))}"></td>
       <td data-l="В коробке, шт"><input class="p-box" type="number" min="0" value="${p.box_size || ""}" placeholder="—"></td>
       <td class="c" data-l="Кратно"><input class="p-mult" type="checkbox" ${p.multiple ? "checked" : ""} ${p.box_size ? "" : "disabled"}></td>
-      <td data-l="Закуплено, шт"><input class="p-qty" type="number" min="0" value="${p.qty || ""}"></td>
+      <td data-l="Закуплено, шт"><input class="p-qty" type="text" inputmode="numeric" value="${buyBoxes(p) ? layoutText(p.boxes) : p.qty || ""}" title="Число штук или коробки закупки: 3×24+42+9×16 — 3 коробки по 24, одна на 42, 9 по 16. Коробки учитываются в «По спросу»">${buyBoxes(p) ? `<div class="muted small">= ${fmt(p.qty)} шт, ${layoutCount(p.boxes)} кор.</div>` : ""}</td>
       <td><button class="x" title="Убрать">×</button></td></tr>`;
   }).join("") || `<tr class="empty"><td colspan="7">Пока пусто. Нажмите «+ Товар» или вставьте список из Excel.</td></tr>`;
 }
@@ -156,6 +156,11 @@ function shortGuess(name) {
   const m = String(name || "").match(/(\d+\s?(ГБ|ТБ|GB|TB|Гб|Тб))/i);
   return m ? m[1].replace(/\s/, " ") : "";
 }
+// коробки закупки (3×24+42+9×16) — действуют, пока сходятся с «Закуплено»
+const buyBoxes = (p) => (p.boxes && p.boxes.length && layoutTotal(p.boxes) === p.qty ? p.boxes : null);
+// короткое имя для таблиц: «Коротко», иначе ГБ/ТБ из названия, иначе начало названия
+function cutName(n, max = 22) { n = String(n || "").trim(); if (n.length <= max) return n; const c = n.slice(0, max); const i = c.lastIndexOf(" "); return (i > 10 ? c.slice(0, i) : c).replace(/[\s,.;:(-]+$/, "") + "…"; }
+function shortLabel(p) { const s = APP.profile.products[p.sku] || {}; return p.short || s.short || shortGuess(p.name || s.name) || cutName(p.name || s.name) || p.sku; }
 function prodLabel(p) { const s = APP.profile.products[p.sku] || {}; return p.short || shortGuess(p.name || s.name) || p.name || s.name || p.sku; }
 
 $("#addProd").onclick = () => { D.products.push({ sku: "", qty: 0 }); saveDraft(); renderProducts(); $$("#prodTable .p-sku").pop()?.focus(); };
@@ -176,7 +181,12 @@ $("#prodTable").addEventListener("change", async (e) => {
   } else if (t.classList.contains("p-short")) { p.short = t.value.trim(); rememberProduct(p); }
   else if (t.classList.contains("p-box")) { p.box_size = num(t.value) || null; if (!p.box_size) p.multiple = false; else if (p.multiple === undefined) p.multiple = true; rememberProduct(p); renderProducts(); }
   else if (t.classList.contains("p-mult")) { p.multiple = t.checked; rememberProduct(p); }
-  else if (t.classList.contains("p-qty")) { p.qty = num(t.value); }
+  else if (t.classList.contains("p-qty")) {
+    let lay = null;
+    try { lay = parseLayout(t.value); } catch (err) { toast(err.message, true); renderProducts(); return; }
+    if (lay) { p.boxes = lay; p.qty = layoutTotal(lay); } else { p.qty = num(t.value); delete p.boxes; }
+    renderProducts();
+  }
   saveDraft(); replan();
 });
 const rememberProduct = debounce(async (p) => {
@@ -527,7 +537,7 @@ $("#dist").addEventListener("change", async (e) => {
     // доля строки (r.share) не меняется: от неё считаются остальные строки, и правка одной ячейки
     // не должна сдвигать количества в других кластерах. В строке показывается фактическая доля.
   } else if (t.dataset.buy !== undefined) {                  // закупка
-    const p = D.products.find((x) => x.sku === t.dataset.buy); p.qty = num(t.value);
+    const p = D.products.find((x) => x.sku === t.dataset.buy); p.qty = num(t.value); if (!buyBoxes(p)) delete p.boxes;
     renderProducts();
   } else return;
   saveDraft(); replan();
@@ -1217,7 +1227,7 @@ async function fetchDemand(prods, skip) {
   return api("/api/demand/plan", {
     skip,
     clusters: (APP.clusters || []).map((c) => ({ id: c.id, name: c.name })),
-    products: prods.map((p) => { const s = APP.profile.products[p.sku] || {}; return { sku: p.sku, qty: p.qty, name: prodLabel(p), box_size: p.box_size || s.box_size || null, multiple: !!(p.multiple ?? s.multiple) }; }),
+    products: prods.map((p) => { const s = APP.profile.products[p.sku] || {}; return { sku: p.sku, qty: p.qty, name: shortLabel(p), boxes: buyBoxes(p), box_size: p.box_size || s.box_size || null, multiple: !!(p.multiple ?? s.multiple) }; }),
   });
 }
 $("#calcDemand").onclick = async () => {
@@ -1249,6 +1259,9 @@ document.addEventListener("click", async (e) => {
 });
 function demandHtml(r) {
   const P = r.products;
+  const src = (p) => (r.prods || []).find((x) => String(x.sku) === String(p.sku)) || p;
+  const lbl = (p) => shortLabel(src(p));
+  const full = (p) => { const x = src(p); return x.name || (APP.profile.products[p.sku] || {}).name || p.sku; };
   const ids = [...new Set(P.flatMap((p) => Object.keys(p.rows)))];
   const name = (id) => (P.find((p) => p.rows[id]) || {}).rows[id].name;
   const sum = (id, f) => P.reduce((a, p) => a + ((p.rows[id] || {})[f] || 0), 0);
@@ -1259,23 +1272,25 @@ function demandHtml(r) {
   const rows = ids.filter((id) => !skipped.has(id) && (sum(id, "demand") > 0 || sum(id, "now") + sum(id, "way") + sum(id, "send") > 0)).map((id) => `<tr>
     <td class="full ttl"><b>${esc(name(id))}</b></td><td class="r" data-l="Спрос, шт/день">${f1(sum(id, "demand"))}</td><td class="r muted" data-l="Озон, шт/день">${f1(sum(id, "ozon"))}</td>
     <td class="r" data-l="Запас">${fmt(sum(id, "now"))}</td><td class="r" data-l="В пути">${fmt(sum(id, "way"))}</td>
-    ${P.map((p) => `<td class="r" data-l="${esc(prodLabel(p))}"><b>${fmt((p.rows[id] || {}).send || 0)}</b></td>`).join("")}<td class="r" data-l="Дней хватит">${daysAfter(id)}</td>
+    ${P.map((p) => `<td class="r" data-l="${esc(lbl(p))}"${(p.layouts || {})[id] ? ` title="Коробки: ${esc(layoutText(p.layouts[id]))}"` : ""}><b>${fmt((p.rows[id] || {}).send || 0)}</b>${(p.layouts || {})[id] ? `<div class="muted small">${esc(layoutText(p.layouts[id]))}</div>` : ""}</td>`).join("")}<td class="r" data-l="Дней хватит">${daysAfter(id)}</td>
     <td class="r" data-l=""><button class="link" data-dmskip="${esc(id)}" title="Не везти в этот кластер — пересчитать без него">✕ убрать</button></td></tr>`).join("");
   const nm = (id) => { const c = (APP.clusters || []).find((x) => String(x.id) === id); return ids.includes(id) ? name(id) : c ? c.name : id; };
   const back = [...skipped].map((id) => `<span style="white-space:nowrap">${esc(nm(id))}${ids.includes(id) && sum(id, "demand") ? ` <span class="muted">(${f1(sum(id, "demand"))} шт/день)</span>` : ""} <button class="link" data-dmback="${esc(id)}">вернуть</button></span>`).join(", ");
   const R = r.rules;
   return `<h3 class="dm-wide">Распределение по спросу</h3>
     <p class="muted small">Заказы FBO ${esc(dmy(r.window[0]))} – ${esc(dmy(r.window[1]))} (свежие весомее, полураспад ${R.half_life_days} дн.), остатки на ${esc(dmy(P[0].stock_date || ""))}; поставка доедет за ${R.lead_time_days} дн. Магазин «Статистики Ozon»: ${esc(r.shop)}.</p>
-    <div class="scroll"><table class="grid"><thead><tr><th>Кластер</th><th class="r">Спрос, шт/день</th><th class="r" title="Среднесуточные продажи по данным Озона за 28 дней">Озон, шт/день</th><th class="r">Запас</th><th class="r">В пути</th>${P.map((p) => `<th class="r">${esc(prodLabel(p))}</th>`).join("")}<th class="r">Дней хватит</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
+    <div class="scroll"><table class="grid"><thead><tr><th>Кластер</th><th class="r">Спрос, шт/день</th><th class="r" title="Среднесуточные продажи по данным Озона за 28 дней">Озон, шт/день</th><th class="r">Запас</th><th class="r">В пути</th>${P.map((p) => `<th class="r" title="${esc(full(p))}">${esc(lbl(p))}</th>`).join("")}<th class="r">Дней хватит</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
     ${back ? `<p class="small"><b>Не везём:</b> ${back}</p>` : ""}
-    <p class="small">${P.map((p) => `<b>${esc(prodLabel(p))}</b>: ${fmt(Object.values(p.send).reduce((a, v) => a + v, 0))} шт, уровень ≈ ${f1(p.level_days)} дн. запаса${Object.keys(p.cancel_pct).length ? `; отмены: ${Object.entries(p.cancel_pct).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([k, v]) => `${esc(k)} ${f1(v)}%`).join(", ")}` : ""}`).join("<br>")}</p>
+    <p class="small">${P.map((p) => `<b title="${esc(full(p))}">${esc(lbl(p))}</b>: ${fmt(Object.values(p.send).reduce((a, v) => a + v, 0))} шт${Object.keys(p.layouts || {}).length ? " целыми коробками закупки" : ""}, уровень ≈ ${f1(p.level_days)} дн. запаса${Object.keys(p.cancel_pct).length ? `; отмены: ${Object.entries(p.cancel_pct).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([k, v]) => `${esc(k)} ${f1(v)}%`).join(", ")}` : ""}`).join("<br>")}</p>
     ${r.warnings.length ? `<div class="banner warn" style="margin:10px 0 0"><b>Проверьте:</b><ul style="margin:6px 0 0">${r.warnings.map((w) => `<li>${esc(w)}</li>`).join("")}</ul></div>` : ""}
     <p class="muted small">«✕ убрать» — не везти в кластер, его штуки распределятся по остальным. «Применить» — заполнит таблицу распределения этими количествами; их можно поправить вручную.</p>`;
 }
 function applyDemand(r) {
   const calc = new Set(r.products.map((p) => String(p.sku)));
   const send = {};
+  const lays = {};
   for (const p of r.products) for (const [cid, q] of Object.entries(p.send)) (send[cid] = send[cid] || {})[p.sku] = q;
+  for (const p of r.products) for (const [cid, l] of Object.entries(p.layouts || {})) (lays[cid] = lays[cid] || {})[p.sku] = l;
   for (const cid of Object.keys(send)) if (!D.rows.some((x) => String(x.cluster_id) === cid)) {
     const c = (APP.clusters || []).find((x) => String(x.id) === cid);
     D.rows.push({ cluster_id: cid, cluster_name: c ? c.name : cid, share: 0, match: c ? c.name : cid, fixed: null });
@@ -1284,6 +1299,7 @@ function applyDemand(r) {
     const cells = {};
     for (const p of prodsOf()) cells[p.sku] = calc.has(String(p.sku)) ? ((send[String(row.cluster_id)] || {})[p.sku] || 0) : 0;
     row.fixed = cells; delete row.layout;
+    const l = lays[String(row.cluster_id)]; if (l) row.layout = { ...l };
   }
   D.rows = D.rows.filter((x) => totalOf(x.fixed) > 0);
   const tot = D.rows.reduce((a, x) => a + totalOf(x.fixed), 0) || 1;
