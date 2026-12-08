@@ -47,6 +47,13 @@ DEFAULT_RULES = {
     "small_cluster": "round",
     "rounding_dump_cluster": "Москва",
     "exclusions": [],
+    # режим «Новая партия» (newbatch.py)
+    "promo_drop_pct": 20,
+    "launch_dates": {},
+    "target_days": 14,
+    "max_days": 21,
+    "sell_through": 0.85,
+    "ref_half_life_days": 90,
 }
 
 RULES_HELP = {
@@ -63,7 +70,13 @@ RULES_HELP = {
     "min_units_per_cluster": "Меньше скольких штук в кластер не отправлять (0 — без ограничения)",
     "small_cluster": "Кластер, которому положено меньше коробки: round — решит округление, zero — 0, box — одна коробка",
     "rounding_dump_cluster": "Куда отправлять неполную коробку (остаток округления)",
-    "exclusions": "Исключённые периоды: [{\"sku\": \"…\" или \"*\", \"from\": \"2026-11-01\", \"to\": \"2026-11-05\", \"reason\": \"…\"}]",
+    "exclusions": "Исключённые периоды: [{\"sku\": \"…\" или \"*\" (или \"group\": \"группа из «Статистики Ozon»\" — только для новой партии), \"from\": \"2026-11-01\", \"to\": \"2026-11-05\", \"reason\": \"…\"}]",
+    "promo_drop_pct": "Новая партия: старт продаж — первый день, когда цена продавца ниже цены первой продажи на столько %",
+    "launch_dates": "Новая партия: дата старта вручную, по группе: {\"2026-11-20\": \"2026-11-24\"}",
+    "target_days": "Новая партия: за сколько дней от старта должна продаться партия",
+    "max_days": "Новая партия: сколько дней от старта смотреть у партий-образцов",
+    "sell_through": "Новая партия: какая доля партии должна продаться к target_days (0.85 = 85%)",
+    "ref_half_life_days": "Новая партия: через сколько дней вес образца уменьшается вдвое (свежие партии важнее)",
 }
 
 
@@ -103,7 +116,8 @@ def check_rules(rules):
     if bad:
         raise DemandError("Неизвестные правила: " + ", ".join(bad))
     r = merged_rules(rules)
-    for k in ("demand_window_days", "half_life_days", "lead_time_days", "min_units_per_cluster"):
+    for k in ("demand_window_days", "half_life_days", "lead_time_days", "min_units_per_cluster", "promo_drop_pct",
+              "target_days", "max_days", "sell_through", "ref_half_life_days"):
         if not isinstance(r[k], (int, float)) or r[k] < 0:
             raise DemandError(f"{k}: нужно число не меньше 0")
     if r["demand_window_days"] < 7:
@@ -118,6 +132,12 @@ def check_rules(rules):
         for c, v in r[k].items():
             if not isinstance(v, (int, float)) or v < 0:
                 raise DemandError(f"{k} «{c}»: нужно число")
+    if not 0 < r["sell_through"] <= 1:
+        raise DemandError("sell_through: доля от 0 до 1, например 0.85")
+    if not r["target_days"] >= 1 or not r["max_days"] >= 3:
+        raise DemandError("target_days — не меньше 1, max_days — не меньше 3")
+    if not isinstance(r["launch_dates"], dict):
+        raise DemandError("launch_dates: нужен объект {\"группа\": \"ГГГГ-ММ-ДД\"}")
     if r["small_cluster"] not in ("round", "zero", "box"):
         raise DemandError("small_cluster: round, zero или box")
     if not isinstance(r["no_uplift"], list) or not isinstance(r["exclusions"], list):
@@ -202,6 +222,8 @@ def load_sku(c, shop, sku, since, until):
 # ------------------------------------------------------------------ расчёт
 def excluded(rules, sku, day):
     for e in rules["exclusions"]:
+        if e.get("group") is not None:          # по группе — только в режиме «Новая партия»
+            continue
         if str(e.get("sku") or "*") in ("*", str(sku)) and str(e["from"]) <= day <= str(e["to"]):
             return True
     return False
@@ -368,6 +390,45 @@ def assign_boxes(ideal, boxes, order):
     return out, lays
 
 
+def allocate(prod, sup, at_arrival, rules, clusters, skip=()):
+    """«Долив до уровня» и округление: штуки товара по кластерам отгрузки.
+    sup — спрос {cluster_id: шт/день}, at_arrival — запас к приезду. Возвращает (L, send, layouts)."""
+    qty = int(prod.get("qty") or 0)
+    step = int(prod.get("box_size") or 1) if prod.get("multiple") else 1
+    thr = float(rules["min_units_per_cluster"] or 0)
+    if rules["small_cluster"] == "zero":
+        thr = max(thr, step)
+    dmd = {k: v for k, v in sup.items() if k not in skip}
+    L, ideal = fill_level(dmd, at_arrival, qty)
+    for _ in range(len(dmd)):
+        small = [k for k, v in ideal.items() if 0 < v < thr]
+        if not small:
+            break
+        for k in small:
+            dmd.pop(k, None)
+        L, ideal = fill_level(dmd, at_arrival, qty)
+    if rules["small_cluster"] == "box" and step > 1:
+        for k, v in list(ideal.items()):
+            if 0 < v < step:
+                ideal[k] = step
+        s = sum(ideal.values())
+        big = [k for k, v in ideal.items() if v > step]
+        over = s - qty
+        if over > 0 and big:
+            bs = sum(ideal[k] - step for k in big)
+            for k in big:
+                ideal[k] -= over * (ideal[k] - step) / bs
+    order = [c["id"] for c in clusters]
+    dump = match_cluster(rules["rounding_dump_cluster"], clusters)
+    boxes = [int(q) for n, q in (prod.get("boxes") or []) for _ in range(int(n)) if int(q) > 0]
+    layouts = {}
+    if boxes and sum(boxes) == qty and ideal:
+        send, layouts = assign_boxes(ideal, boxes, order)
+    else:
+        send = round_boxes(ideal, qty, step, order, dump["id"] if dump else None) if ideal else {}
+    return L, send, layouts
+
+
 def plan_sku(prod, clusters, rules, orders, daily_stock, stock_rows, today, warnings, skip=()):
     """Расчёт одного товара. prod: {sku, qty, box_size, multiple, name}. skip — id кластеров, куда не везём."""
     sku, qty = str(prod["sku"]), int(prod.get("qty") or 0)
@@ -405,39 +466,7 @@ def plan_sku(prod, clusters, rules, orders, daily_stock, stock_rows, today, warn
     if total_dem and ozon_total and abs(total_dem - ozon_total) / max(total_dem, ozon_total) > 0.3:
         warnings.append(f"{label}: спрос по заказам {total_dem:.1f} шт/день, а по данным Озона "
                         f"(среднесуточные за 28 дней) {ozon_total:.1f} — расходятся больше чем на 30%")
-    # «долив до уровня», мелкие кластеры
-    step = int(prod.get("box_size") or 1) if prod.get("multiple") else 1
-    thr = float(rules["min_units_per_cluster"] or 0)
-    if rules["small_cluster"] == "zero":
-        thr = max(thr, step)
-    dmd = {k: v for k, v in sup.items() if k not in skip}
-    L, ideal = fill_level(dmd, at_arrival, qty)
-    for _ in range(len(dmd)):
-        small = [k for k, v in ideal.items() if 0 < v < thr]
-        if not small:
-            break
-        for k in small:
-            dmd.pop(k, None)
-        L, ideal = fill_level(dmd, at_arrival, qty)
-    if rules["small_cluster"] == "box" and step > 1:
-        for k, v in list(ideal.items()):
-            if 0 < v < step:
-                ideal[k] = step
-        s = sum(ideal.values())
-        big = [k for k, v in ideal.items() if v > step]
-        over = s - qty
-        if over > 0 and big:
-            bs = sum(ideal[k] - step for k in big)
-            for k in big:
-                ideal[k] -= over * (ideal[k] - step) / bs
-    order = [c["id"] for c in clusters]
-    dump = match_cluster(rules["rounding_dump_cluster"], clusters)
-    boxes = [int(q) for n, q in (prod.get("boxes") or []) for _ in range(int(n)) if int(q) > 0]
-    layouts = {}
-    if boxes and sum(boxes) == qty and ideal:
-        send, layouts = assign_boxes(ideal, boxes, order)
-    else:
-        send = round_boxes(ideal, qty, step, order, dump["id"] if dump else None) if ideal else {}
+    L, send, layouts = allocate(prod, sup, at_arrival, rules, clusters, skip)
     if qty and not send:
         warnings.append(f"{label}: спроса нет ни в одном кластере — распределить {qty} шт не из чего")
     if qty and send and sum(send.values()) != qty:

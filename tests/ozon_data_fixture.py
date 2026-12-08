@@ -64,3 +64,63 @@ def _fill(c, rnd, n, shop, sku, today, days, stock, gap):
                 c.execute("INSERT INTO hist_posting VALUES (?,?,?,?,?,?,?)", (shop, f"P{n}", "FBO", d, st, frm, to))
                 c.execute("INSERT INTO hist_posting_item VALUES (?,?,?,?,?,?,?)", (shop, "FBO", f"P{n}", sku, d, st, 1))
     return n
+
+
+def build_groups(folder, today, groups, shop="M1", client_id="123", seed=2, with_stock=True):
+    """База с партиями для режима «Новая партия». groups: [{key, start: date, variants: {"64 ГБ": шт/день},
+    out: {"64 ГБ": день от старта, когда кончился}, price: 1000}] — до старта 3 дня продаж по полной цене."""
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, "ozon.db")
+    if os.path.exists(path):
+        os.remove(path)
+    c = sqlite3.connect(path)
+    c.executescript("""
+        CREATE TABLE hist_posting (shop TEXT, posting_number TEXT, scheme TEXT, date_msk TEXT, status TEXT,
+                                   cluster_from TEXT, cluster_to TEXT);
+        CREATE TABLE hist_posting_item (shop TEXT, scheme TEXT, posting_number TEXT, sku INTEGER, date_msk TEXT,
+                                        status TEXT, quantity REAL, price REAL, name TEXT, created_at TEXT);
+        CREATE TABLE snap_stock_cluster (shop TEXT, date_msk TEXT, sku INTEGER, cluster_id INTEGER,
+            warehouse_id INTEGER, cluster_name TEXT, available INTEGER, valid INTEGER, transit INTEGER,
+            requested INTEGER, replenishment INTEGER, ads_cluster REAL);
+        CREATE TABLE sku_groups (shop TEXT, sku INTEGER, offer_id TEXT, group_key TEXT, source TEXT, collected_at TEXT);
+    """)
+    rnd = random.Random(seed)
+    n, sku = 0, 2000000000
+    weights = {to: per for to, (per, frm) in DEMAND.items()}
+    wsum = sum(weights.values())
+    for g in groups:
+        for v, rate in g["variants"].items():
+            sku += 1
+            c.execute("INSERT INTO sku_groups VALUES (?,?,?,?,?,?)", (shop, sku, f"A{sku}", g["key"], "auto", ""))
+            price = g.get("price", 1000) * (1 + 0.3 * list(g["variants"]).index(v))
+            out = (g.get("out") or {}).get(v)
+            for k in range(-3, g.get("days", 30)):
+                d = g["start"] + timedelta(days=k)
+                if d >= today:
+                    break
+                gone = out is not None and k >= out
+                for cl_id, name in CLUSTERS:
+                    c.execute("INSERT INTO snap_stock_cluster VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                              (shop, d.isoformat(), sku, int(cl_id), 1, name, 0 if gone else 50, 0, 0, 0, 0, 0)) \
+                        if with_stock else None
+                if gone:
+                    continue
+                q = 1 if k < 0 else int(rate * (0.5 + 0.25 * k if k < 2 else 1) + rnd.random())
+                for _ in range(q):
+                    n += 1
+                    r = rnd.random() * wsum
+                    for to, per in weights.items():
+                        r -= per
+                        if r <= 0:
+                            break
+                    frm = DEMAND[to][1]
+                    c.execute("INSERT INTO hist_posting VALUES (?,?,?,?,?,?,?)",
+                              (shop, f"N{n}", "FBO", d.isoformat(), "delivered", frm, to))
+                    c.execute("INSERT INTO hist_posting_item VALUES (?,?,?,?,?,?,?,?,?,?)",
+                              (shop, "FBO", f"N{n}", sku, d.isoformat(), "delivered", 1,
+                               price if k < 0 else price * 0.7, f"Флешка Тест {v}", d.isoformat() + "T10:00:00Z"))
+    c.commit()
+    c.close()
+    with open(os.path.join(folder, "shops.json"), "w", encoding="utf-8") as f:
+        json.dump({"shops": [{"code": shop, "name": "Тестовый", "client_id": client_id}]}, f, ensure_ascii=False)
+    return path
