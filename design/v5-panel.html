@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8"><title>Вариант 5 — список и панель деталей</title>
+<style>
+:root{--bg:#f6f7f9;--ink:#111827;--ink2:#374151;--mut:#6b7280;--line:#e5e7eb;--soft:#f3f4f6;--acc:#1f3a8a;--side:#111827}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 Inter,system-ui,sans-serif}
+.app{display:grid;grid-template-columns:220px 380px 1fr;height:100vh}
+aside{background:var(--side);color:#d1d5db;padding:18px 12px;display:flex;flex-direction:column;gap:2px}
+.logo{color:#fff;font-weight:700;padding:4px 10px 18px;display:flex;gap:9px;align-items:center}.logo i{width:26px;height:26px;border-radius:7px;background:#fff;color:var(--side);display:grid;place-items:center;font-style:normal;font-size:13px}
+.nv{padding:8px 10px;border-radius:7px;color:#9ca3af}.nv.on{background:#1f2937;color:#fff}
+.lbl{font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:#6b7280;padding:16px 10px 6px}
+.bt{padding:7px 10px;border-radius:7px;color:#9ca3af;font-size:13px;display:flex;justify-content:space-between}.bt.on{color:#fff;background:#1f2937}
+.bt small{color:#6b7280}
+.shop{margin-top:auto;border-top:1px solid #1f2937;padding:12px 10px 0;font-size:13px}.shop span{display:block;color:#6b7280;font-size:12px}
+.list{background:#fff;border-right:1px solid var(--line);display:flex;flex-direction:column}
+.lh{padding:18px 18px 12px;border-bottom:1px solid var(--line)}.lh h1{margin:0;font-size:17px;font-weight:650}.lh .m{color:var(--mut);font-size:12.5px}
+.sum{display:flex;gap:16px;margin-top:12px;font-size:12.5px;color:var(--mut)}.sum b{display:block;color:var(--ink);font-size:16px}
+.bar{display:flex;height:4px;border-radius:9px;overflow:hidden;margin-top:12px;background:var(--soft)}.bar i{display:block}
+.it{display:flex;gap:12px;align-items:center;padding:12px 18px;border-bottom:1px solid #f1f2f4}
+.it.on{background:#f5f7fb;box-shadow:inset 3px 0 0 var(--acc)}
+.it .x{flex:1}.it .x b{display:block;font-weight:550}.it .x span{font-size:12.5px;color:var(--mut)}
+.it .q{text-align:right;font-variant-numeric:tabular-nums}.it .q span{display:block;font-size:12px;color:var(--mut)}
+.dot{width:8px;height:8px;border-radius:50%}
+.gh{font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--mut);padding:12px 18px 4px;background:#fafafa;border-bottom:1px solid #f1f2f4}
+.det{padding:24px 32px;overflow:hidden}
+.dh{display:flex;align-items:center;gap:12px}.dh h2{margin:0;font-size:22px;font-weight:650;letter-spacing:-.01em}
+.pill{font-size:12px;border-radius:6px;padding:3px 8px;background:#fef3c7;color:#92400e;font-weight:500}
+.sub{color:var(--mut);margin:4px 0 20px}
+.box{background:#fff;border:1px solid var(--line);border-radius:10px;padding:18px 20px;margin-bottom:16px}
+.box h3{margin:0 0 12px;font-size:14px;font-weight:600}
+table{width:100%;border-collapse:collapse}th{text-align:left;font-weight:500;color:var(--mut);font-size:12.5px;padding:0 0 8px;border-bottom:1px solid var(--line)}
+td{padding:10px 0;border-bottom:1px solid #f1f2f4;font-variant-numeric:tabular-nums}.r{text-align:right}
+.opts{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px}
+.opt{border:1px solid var(--line);border-radius:8px;padding:12px 14px}.opt b{display:block;font-weight:600}.opt span{font-size:12.5px;color:var(--mut)}
+.opt.sel{border-color:var(--acc);box-shadow:0 0 0 3px #1f3a8a14}
+.acts{display:flex;gap:8px;margin-top:16px}.btn{border:1px solid var(--line);background:#fff;border-radius:7px;padding:8px 14px;font-weight:500}.btn.p{background:var(--acc);border-color:var(--acc);color:#fff}
+.kv{display:grid;grid-template-columns:repeat(4,1fr);gap:14px}.kv span{color:var(--mut);font-size:12.5px}.kv b{display:block;font-weight:550}
+</style></head><body>
+<div class="app">
+<aside>
+  <div class="logo"><i>П</i>Поставки Ozon</div>
+  <div class="nv">Новая поставка</div><div class="nv on">Партии</div><div class="nv">Настройки</div>
+  <div class="lbl">Последние партии</div>
+  <div class="bt on">Неделя 49 <small>10/14</small></div><div class="bt">Неделя 48 <small>готово</small></div><div class="bt">Неделя 47 <small>готово</small></div>
+  <div class="shop">Карты памяти<span>сменить магазин</span></div>
+</aside>
+<div class="list">
+  <div class="lh"><h1>Карты памяти, неделя 49</h1><div class="m">04.12, 17:38 · СЦ Кавказский · без таймслота</div>
+    <div class="sum"><div><b>1 120</b>из 1 247 шт</div><div><b>52</b>коробки</div><div><b>10/14</b>готово</div></div>
+    <div class="bar"><i style="width:71%;background:#111827"></i><i style="width:14%;background:#9ca3af"></i></div></div>
+  <div class="gh">Требуют решения</div>
+  <div class="it on"><span class="dot" style="background:#d97706"></span><div class="x"><b>Краснодар</b><span>Пускает 27 из 30</span></div><div class="q">27<span>шт</span></div></div>
+  <div class="it"><span class="dot" style="background:#dc2626"></span><div class="x"><b>Самара</b><span>Нет в матрице кластера</span></div><div class="q">40<span>шт</span></div></div>
+  <div class="gh">В работе</div>
+  <div class="it"><span class="dot" style="background:#2563eb"></span><div class="x"><b>Екатеринбург</b><span>№ 2000124 · этикетки</span></div><div class="q">180<span>4 кор.</span></div></div>
+  <div class="it"><span class="dot" style="background:#2563eb"></span><div class="x"><b>Уфа</b><span>№ 2000129 · грузоместа</span></div><div class="q">96<span>3 кор.</span></div></div>
+  <div class="gh">Готово</div>
+  <div class="it"><span class="dot" style="background:#16a34a"></span><div class="x"><b>Москва</b><span>№ 2000123</span></div><div class="q">240<span>5 кор.</span></div></div>
+  <div class="it"><span class="dot" style="background:#16a34a"></span><div class="x"><b>Санкт-Петербург</b><span>№ 2000125</span></div><div class="q">160<span>4 кор.</span></div></div>
+</div>
+<div class="det">
+  <div class="dh"><h2>Краснодар</h2><span class="pill">Ждёт решения</span></div>
+  <div class="sub">Озон пускает в кластер не всё. Заявка ещё не создана.</div>
+  <div class="box"><h3>Сколько пускает Озон</h3>
+    <table><thead><tr><th>Товар</th><th class="r">План</th><th class="r">Пускает</th><th class="r">Коробки после</th></tr></thead>
+    <tr><td>64 ГБ</td><td class="r">10</td><td class="r">10</td><td class="r">10</td></tr>
+    <tr><td>1 ТБ</td><td class="r">20</td><td class="r"><b>17</b></td><td class="r">10 + 7</td></tr>
+    <tr><td><b>Итого</b></td><td class="r">30</td><td class="r"><b>27</b></td><td class="r">3 кор.</td></tr></table>
+    <div class="opts">
+      <div class="opt sel"><b>Штрихкоды по новому составу</b><span>заявка, грузоместа и штрихкоды — 27 шт</span></div>
+      <div class="opt"><b>Штрихкоды как в плане</b><span>штрихкоды — 30 шт, грузоместа по заявке — 27</span></div>
+    </div>
+    <div class="acts"><span class="btn p">Создать на 27 шт</span><span class="btn">Другой кластер</span></div>
+  </div>
+  <div class="box"><h3>Поставка</h3>
+    <div class="kv"><div><span>Кластер Озона</span><b>Краснодар</b></div><div><span>Точка отгрузки</span><b>СЦ Кавказский</b></div><div><span>Таймслот</span><b>без таймслота</b></div><div><span>Пропуск</span><b>оформляется</b></div></div>
+  </div>
+</div>
+</div></body></html>

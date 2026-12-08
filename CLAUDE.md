@@ -24,6 +24,10 @@
 - `planner.py` — распределение по долям, коробки (`build_boxes`, раскладка `parse_layout` «10×24+14+10»).
 - `labels.py` — файлы этикеток, «По товарам» (штрихкоды, «Грузоместа» с «N шт», `_cargo_row`/`_stamp_qty`), проверка.
 - `storage.py` — данные: магазины, партии, отметки «Готово» (`labels_done.json`), этикетки товаров.
+- `demand.py` — кнопка «По спросу»: распределение по заказам/остаткам из базы `ozon_data` (SQLite, только чтение,
+  `/ozon_data/ozon.db`; репозиторий digushok/ozon_data, таблицы `hist_posting(_item)`, `snap_stock_cluster`).
+  Правила — `DEFAULT_RULES`, у магазина `calc_rules` + журнал `calc_rules_log`. Тестовая база — `tests/ozon_data_fixture.py`.
+  Дальше по плану: набор разных коробок, режим «новая партия», мониторинг (задача — в чате, этапы 2–4).
 - `xlsx.py` — импорт/шаблон Excel без зависимостей. `ozon_api.py` — клиент Озона. `mock_ozon.py` — демо-Озон.
 - `static/` — интерфейс (один `app.js`). `fonts/DejaVuSans-Bold.ttf` — кириллица в PDF.
 

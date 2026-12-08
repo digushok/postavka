@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8"><title>Вариант 1 — светлый, яркий</title>
+<style>
+:root{--bg:#f3f2fb;--card:#fff;--ink:#16142b;--mut:#8a87a3;--line:#ecebf5;--a1:#7b2ff7;--a2:#4d5cff;--ok:#12b76a;--warn:#f59e0b;--err:#f04438}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);font:15px/1.45 Inter,system-ui,sans-serif;color:var(--ink)}
+.app{display:grid;grid-template-columns:248px 1fr;min-height:100vh}
+aside{background:#fff;padding:22px 16px;display:flex;flex-direction:column;gap:6px;border-right:1px solid var(--line)}
+.logo{display:flex;gap:10px;align-items:center;font-weight:800;font-size:17px;margin:0 8px 22px}
+.logo i{width:36px;height:36px;border-radius:12px;background:linear-gradient(135deg,var(--a1),var(--a2));display:grid;place-items:center;color:#fff;font-style:normal}
+.nav{display:flex;gap:12px;align-items:center;padding:11px 14px;border-radius:14px;color:#55526e;font-weight:500}
+.nav.on{background:#f1ecff;color:var(--a1);font-weight:700}
+.nav b{margin-left:auto;background:var(--a1);color:#fff;border-radius:99px;font-size:11px;padding:1px 8px}
+.shop{margin-top:auto;background:#f6f5fc;border-radius:16px;padding:12px 14px;display:flex;gap:10px;align-items:center}
+.ava{width:34px;height:34px;border-radius:50%;background:#ffd84d;display:grid;place-items:center;font-weight:800}
+main{padding:26px 34px;max-width:1240px}
+.top{display:flex;align-items:center;gap:14px;margin-bottom:20px}.top h1{margin:0;font-size:26px;letter-spacing:-.02em}
+.pill{border:0;border-radius:99px;padding:10px 18px;font:600 14px Inter;cursor:pointer}
+.pill.g{background:#fff;box-shadow:0 1px 2px #0000000d}.pill.p{background:var(--ink);color:#fff}
+.hero{border-radius:28px;padding:28px 30px;color:#fff;background:radial-gradient(120% 140% at 0% 0%,#9b5cff 0%,#6a3df5 45%,#3f51ff 100%);position:relative;overflow:hidden;display:grid;grid-template-columns:1.2fr 1fr;gap:24px}
+.hero:after{content:"";position:absolute;right:-60px;top:-80px;width:320px;height:320px;border-radius:50%;background:#ffffff14}
+.hero .lbl{opacity:.75;font-size:13px}.big{font-size:46px;font-weight:800;letter-spacing:-.03em;line-height:1.1;margin:6px 0 4px}
+.bar{height:10px;background:#ffffff33;border-radius:99px;margin:18px 0 10px;overflow:hidden}.bar i{display:block;height:100%;width:71%;background:#fff;border-radius:99px}
+.stats{display:grid;grid-template-columns:1fr 1fr;gap:12px;position:relative;z-index:1}
+.st{background:#ffffff1f;border-radius:18px;padding:14px 16px;backdrop-filter:blur(6px)}.st b{display:block;font-size:22px}
+.chips{display:flex;gap:8px;flex-wrap:wrap;margin-top:6px}.chip{background:#ffffff26;border-radius:99px;padding:5px 12px;font-size:13px}
+.alert{margin:18px 0;background:#fff;border-radius:20px;padding:16px 18px;display:flex;gap:14px;align-items:center;box-shadow:0 1px 2px #0000000a}
+.alert .ic{width:42px;height:42px;border-radius:14px;background:#fff4e0;display:grid;place-items:center;font-size:20px}
+.alert .t{flex:1}.alert .t b{display:block}.alert .t span{color:var(--mut);font-size:13.5px}
+.row{display:grid;grid-template-columns:1fr 340px;gap:20px}
+.sec{display:flex;align-items:center;justify-content:space-between;margin:6px 4px 12px}.sec h2{font-size:18px;margin:0}
+.seg{background:#e9e7f5;border-radius:99px;padding:3px;display:flex}.seg span{padding:6px 14px;border-radius:99px;font-size:13px;color:#55526e}.seg .on{background:#fff;color:var(--ink);font-weight:600}
+.tiles{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+.tile{background:#fff;border-radius:22px;padding:16px;box-shadow:0 1px 2px #0000000a;display:flex;flex-direction:column;gap:10px}
+.tile .h{display:flex;align-items:center;gap:10px}.city{width:40px;height:40px;border-radius:14px;display:grid;place-items:center;font-weight:800;color:#fff}
+.tile .n{font-weight:700}.tile .s{font-size:12.5px;color:var(--mut)}
+.qty{font-size:24px;font-weight:800;letter-spacing:-.02em}.qty small{font-size:13px;color:var(--mut);font-weight:500}
+.tag{font-size:12px;font-weight:600;border-radius:99px;padding:4px 10px;margin-left:auto}
+.t-ok{background:#e6f8ef;color:#0a8a4f}.t-run{background:#eaedff;color:#3b4bff}.t-warn{background:#fff3dc;color:#b86e00}.t-err{background:#ffe9e7;color:#d1281c}
+.mini{height:6px;background:#f0eff7;border-radius:99px;overflow:hidden}.mini i{display:block;height:100%;border-radius:99px}
+.tile .act{display:flex;gap:6px}.tile .act span{flex:1;text-align:center;background:#f4f3fa;border-radius:12px;padding:7px;font-size:13px;font-weight:600}
+.tile .act .go{background:var(--ink);color:#fff}
+.side{display:flex;flex-direction:column;gap:14px}
+.box{background:#fff;border-radius:22px;padding:18px}.box h3{margin:0 0 12px;font-size:16px}
+.op{display:flex;gap:12px;align-items:center;padding:10px 0;border-top:1px solid var(--line)}.op:first-of-type{border-top:0}
+.op .i{width:38px;height:38px;border-radius:12px;background:#f1ecff;display:grid;place-items:center;font-size:18px}
+.op .x{flex:1}.op .x b{display:block;font-size:14px}.op .x span{font-size:12.5px;color:var(--mut)}
+.op .r{font-weight:700}
+.ring{display:flex;gap:16px;align-items:center}
+</style></head><body>
+<div class="app">
+<aside>
+  <div class="logo"><i>П</i>Поставки</div>
+  <div class="nav">＋ Новая поставка</div>
+  <div class="nav on">▦ Партии <b>3</b></div>
+  <div class="nav">⚙ Настройки</div>
+  <div class="nav">⇩ Журнал запросов</div>
+  <div class="shop"><div class="ava">К</div><div><b style="font-size:14px">Карты памяти</b><div style="font-size:12px;color:var(--mut)">магазин · сменить</div></div></div>
+</aside>
+<main>
+  <div class="top"><h1>Карты памяти, неделя 49</h1><span style="color:var(--mut)">от 04.12, 17:38</span><span style="flex:1"></span><button class="pill g">Сверить с Озоном</button><button class="pill p">Все этикетки ↓</button></div>
+  <div class="hero">
+    <div style="position:relative;z-index:1">
+      <div class="lbl">Отправлено в Озон</div>
+      <div class="big">1 120 шт</div>
+      <div style="opacity:.85">из 1 247 запланированных · 52 коробки</div>
+      <div class="bar"><i></i></div>
+      <div class="chips"><span class="chip">10 из 14 кластеров готовы</span><span class="chip">Без таймслота</span><span class="chip">СЦ Кавказский</span><span class="chip">Пропуск оформлен</span></div>
+    </div>
+    <div class="stats">
+      <div class="st"><span>Заявки</span><b>13</b></div>
+      <div class="st"><span>Этикетки наклеены</span><b>31 / 52</b></div>
+      <div class="st"><span>Ждут решения</span><b>1</b></div>
+      <div class="st"><span>Не приняты</span><b>1</b></div>
+    </div>
+  </div>
+  <div class="alert"><div class="ic">⚠️</div><div class="t"><b>Озон пускает в Краснодар не всё — 27 из 30 шт</b><span>1 ТБ: 17 из 20. Создать поставку на 27 шт?</span></div><button class="pill g">Другой кластер</button><button class="pill p">Создать на 27</button></div>
+  <div class="row">
+    <div>
+      <div class="sec"><h2>Кластеры</h2><div class="seg"><span class="on">Все 14</span><span>В работе 3</span><span>Готово 10</span><span>Ошибки 1</span></div></div>
+      <div class="tiles">
+        <div class="tile"><div class="h"><div class="city" style="background:#7b2ff7">М</div><div><div class="n">Москва</div><div class="s">№ 2000123 · 5 кор.</div></div><span class="tag t-ok">Готово</span></div><div class="qty">240 <small>шт</small></div><div class="mini"><i style="width:100%;background:var(--ok)"></i></div><div class="act"><span>Коробки</span><span class="go">Этикетки</span></div></div>
+        <div class="tile"><div class="h"><div class="city" style="background:#ff7a45">Е</div><div><div class="n">Екатеринбург</div><div class="s">№ 2000124 · 4 кор.</div></div><span class="tag t-run">Этикетки…</span></div><div class="qty">180 <small>шт</small></div><div class="mini"><i style="width:65%;background:#4d5cff"></i></div><div class="act"><span>Коробки</span><span>Отменить</span></div></div>
+        <div class="tile" style="outline:2px solid #ffd27a"><div class="h"><div class="city" style="background:#f59e0b">К</div><div><div class="n">Краснодар</div><div class="s">ждёт решения</div></div><span class="tag t-warn">17 из 20</span></div><div class="qty">27 <small>из 30 шт</small></div><div class="mini"><i style="width:90%;background:var(--warn)"></i></div><div class="act"><span>Другой</span><span class="go">На 27 шт</span></div></div>
+        <div class="tile"><div class="h"><div class="city" style="background:#12b76a">С</div><div><div class="n">Санкт-Петербург</div><div class="s">№ 2000125 · 4 кор.</div></div><span class="tag t-ok">Готово</span></div><div class="qty">160 <small>шт</small></div><div class="mini"><i style="width:100%;background:var(--ok)"></i></div><div class="act"><span>Коробки</span><span class="go">Этикетки</span></div></div>
+        <div class="tile"><div class="h"><div class="city" style="background:#f04438">С</div><div><div class="n">Самара</div><div class="s">нет в матрице кластера</div></div><span class="tag t-err">Не принят</span></div><div class="qty">40 <small>шт</small></div><div class="mini"><i style="width:0"></i></div><div class="act"><span>↻ Ещё раз</span><span class="go">Заменить</span></div></div>
+        <div class="tile"><div class="h"><div class="city" style="background:#2e90fa">К</div><div><div class="n">Казань</div><div class="s">№ 2000127 · 3 кор.</div></div><span class="tag t-ok">Готово</span></div><div class="qty">120 <small>шт</small></div><div class="mini"><i style="width:100%;background:var(--ok)"></i></div><div class="act"><span>Коробки</span><span class="go">Этикетки</span></div></div>
+      </div>
+    </div>
+    <div class="side">
+      <div class="box"><h3>Этикетки по товарам</h3>
+        <div class="op"><div class="i">💾</div><div class="x"><b>64 ГБ</b><span>Штрихкоды · Грузоместа</span></div><div class="r">235</div></div>
+        <div class="op"><div class="i">💾</div><div class="x"><b>512 ГБ</b><span>Штрихкоды · Грузоместа</span></div><div class="r">158</div></div>
+        <div class="op"><div class="i">💾</div><div class="x"><b>1 ТБ</b><span>Штрихкоды по плану</span></div><div class="r">92</div></div>
+        <div class="op"><div class="i">💾</div><div class="x"><b>2 ТБ</b><span>нужна этикетка товара</span></div><div class="r" style="color:var(--err)">!</div></div>
+      </div>
+      <div class="box"><h3>Последние события</h3>
+        <div class="op"><div class="i" style="background:#e6f8ef">✓</div><div class="x"><b>Казань — этикетки готовы</b><span>17:52</span></div></div>
+        <div class="op"><div class="i" style="background:#fff3dc">!</div><div class="x"><b>Краснодар — пускает 27 из 30</b><span>17:51</span></div></div>
+        <div class="op"><div class="i" style="background:#ffe9e7">×</div><div class="x"><b>Самара — не в матрице</b><span>17:49</span></div></div>
+      </div>
+    </div>
+  </div>
+</main></div></body></html>
