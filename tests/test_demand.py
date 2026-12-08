@@ -68,3 +68,14 @@ def test_rules_check():
         pass
     r = DM.check_rules({"lead_time_days": 3})
     assert r["lead_time_days"] == 3 and r["half_life_days"] == 14
+
+
+def test_skip_cluster():
+    with tempfile.TemporaryDirectory() as d:
+        path = F.build(d, today=TODAY)
+        prods = [{"sku": "1000000064", "qty": 600, "box_size": 20, "multiple": True, "name": "64 ГБ"}]
+        r = DM.plan({"client_id": "123"}, prods, CL, rules={}, today=TODAY, path=path, skip=["4039"])
+        p = r["products"][0]
+        assert "4039" not in p["send"] and sum(p["send"].values()) == 600
+        assert p["rows"]["4039"]["skip"] and p["rows"]["4039"]["demand"] > 0
+        assert r["skip"] == ["4039"]
