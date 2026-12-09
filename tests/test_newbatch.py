@@ -477,3 +477,131 @@ def test_journal_events_only_own_group_in_warning():
     assert not any(x.startswith("Группа 4сд") for x in w)
     assert not any(x.startswith("Группа 5сд") and "эксперименты с ценами" in x for x in w)
     assert any(x.startswith("Группа 6сд") and "эксперименты с ценами" in x for x in w)
+
+
+# ---------------- 2.15.0: авто-подбор образцов, «На сколько дней», черновик без карточек ----------------
+def _auto(groups, vars_, days=None, prices=None, events=None, today=TODAY_R, kind="card", prods=None, total=None,
+          patch=None):
+    with tempfile.TemporaryDirectory() as d:
+        path = RB.build(d, groups, events=events, today=today)
+        if patch:
+            c = sqlite3.connect(path)
+            patch(c)
+            c.commit()
+            c.close()
+        prods = prods or [{"sku": "~" + v, "qty": 0, "name": v, "price": (prices or {}).get(v)} for v in vars_]
+        return NB.plan({"client_id": "123"}, prods, RB.CL, [], rules={}, today=today, path=path, days=days,
+                       kind=kind, total=total)
+
+
+def _why(r, key):
+    return next(x for x in r["auto"]["report"] if x["key"] == key)["why"]
+
+
+def test_auto_refs_birshop():
+    """Образцы сами: для долей — все четыре; для размера — 3сд (7 дней до «распродан») и 4сд (6, с д1 = 11.11:
+    праздник — в счёт); 5сд (3) и 6сд (4) — только в доли. 9 дней → 5 040 шт, 11 → 5 987."""
+    r = _auto(BIR, RB.V7, days=9, prices=P7, events=EV_5SD + EV_6SD)
+    assert sorted(r["share_refs"]) == BIR_REFS and sorted(r["size_refs"]) == ["3сд", "4сд"]
+    assert [p["qty"] for p in r["products"]] == [675, 809, 1570, 806, 492, 388, 300] and r["size"] == 5040
+    assert "в кривой 3 реальных дн." in _why(r, "5сд") and "в кривой 4 реальных дн." in _why(r, "6сд")
+    assert {x["key"]: x["days"] for x in r["auto"]["report"]} == {"3сд": 7, "4сд": 6, "5сд": 3, "6сд": 4}
+    assert r["size_rules"]["target_days"] == {"value": 9, "src": "введено"}
+    r11 = _auto(BIR, RB.V7, days=11, prices=P7, events=EV_5SD + EV_6SD)
+    assert r11["size"] == 5987 and r11["shares_avg"] == r["shares_avg"]          # дни меняют размер, не доли
+
+
+def test_auto_refs_total_given_days():
+    """«Всего» 5 000 (уже купили) — 80% / 90% продастся к ≈ 9 / 10 дню."""
+    r = _auto(BIR, RB.V7, days=9, prices=P7, events=EV_5SD + EV_6SD, total=5000)
+    assert r["total"] == 5000 and r["days80"] == 9 and r["days90"] == 10
+
+
+def test_auto_refs_discon_weak_batch_only_shares():
+    """10микро слабее (пик 371 — 55% от 677 у 11микро) и старше — только в доли; размер по 11микро: 11 дн. → 5 904."""
+    r = _auto([RB.MICRO11, RB.MICRO10], RB.V6, days=11)
+    assert sorted(r["share_refs"]) == ["10микро", "11микро"] and r["size_refs"] == ["11микро"]
+    assert "слабая партия: пик 371 — 55% от 677" in _why(r, "10микро")
+    assert r["size"] == 5904
+    want = {"32 ГБ": 13.8, "64 ГБ": 24.8, "128 ГБ": 30.8, "256 ГБ": 17.4, "512 ГБ": 6.8, "1 ТБ": 5.2}
+    for v, w in want.items():
+        assert abs(r["shares_avg"][v] - w) < 0.3
+
+
+def test_auto_refs_weak_but_freshest_kept():
+    """Слабая партия — самая свежая (10микро на месяц позже): не отсекаем (спрос мог упасть в целом), предупреждение."""
+    late = dict(RB.MICRO10, start=date(2026, 12, 8))
+    today = date(2027, 1, 8)
+    r = _auto([RB.MICRO11, late], RB.V6, days=11, today=today)
+    assert sorted(r["size_refs"]) == ["10микро", "11микро"]
+    assert any("самая свежая партия 10микро слабее" in w for w in r["warnings"])
+
+
+def test_auto_refs_skips_other_kind_and_old():
+    """Флешки при новой партии карт — не кандидат; партия со стартом 70 дней назад — «старше 60 дн.»."""
+    flash = dict(RB.MICRO11, key="флешки", name="USB-флешка Discon", start=date(2026, 11, 20))
+    old = dict(RB.MICRO10, key="старая", start=TODAY_R - timedelta(days=70))
+    r = _auto([RB.MICRO11, flash, old], RB.V6, days=11)
+    assert _why(r, "флешки") == "другой вид товара" and "старше 60 дн." in _why(r, "старая")
+    assert r["share_refs"] == ["11микро"] and r["size_refs"] == ["11микро"]
+    assert NB.kind_of("USB-флешка 64 ГБ") == "flash" and NB.kind_of("Карта памяти microSD 64 ГБ") == "card"
+
+
+NEW7 = [(3100000000 + i, v) for i, v in enumerate(RB.V7)]
+
+
+def _add_7sd(c, vars_=RB.V7):
+    for sku, v in NEW7:
+        if v in vars_:
+            c.execute("INSERT INTO sku_groups VALUES ('birshop', ?, ?, '7сд', 'auto', '2026-12-08 10:00')",
+                      (sku, "SD-" + v.replace(" ГБ", "GB").replace(" ТБ", "TB")))
+
+
+def test_draft_without_sku_same_as_with_sku():
+    """Черновик без карточек (временные SKU, вид «карты», цены п7, 9 дн.) = тот же расчёт с SKU карточек 7сд
+    (карточки созданы, продаж ещё нет — сама новая партия не образец)."""
+    r0 = _auto(BIR, RB.V7, days=9, prices=P7, events=EV_5SD + EV_6SD, patch=_add_7sd)
+    prods = [{"sku": str(sku), "qty": 0, "name": v, "full_name": f"Карта памяти SD birshop {v}", "price": P7[v]}
+             for sku, v in NEW7]
+    r1 = _auto(BIR, RB.V7, days=9, events=EV_5SD + EV_6SD, kind=None, prods=prods, patch=_add_7sd)
+    assert r1["kind"] == "card" and r1["size"] == r0["size"] == 5040
+    assert [p["qty"] for p in r1["products"]] == [p["qty"] for p in r0["products"]]
+
+
+def test_draft_save_open_same_numbers():
+    """Черновик сохранили → открыли → те же числа (данные формы на сервере как есть)."""
+    import storage as ST
+    r = _auto(BIR, RB.V7, days=9, prices=P7, events=EV_5SD + EV_6SD)
+    data = {"products": [{"sku": "~" + p["variant"], "qty": p["qty"], "short": p["variant"]} for p in r["products"]],
+            "nb_days": 9, "nb_kind": "card", "nb_prices": {"~" + v: x for v, x in P7.items()}}
+    with tempfile.TemporaryDirectory() as d:
+        old = ST.DATA
+        ST.DATA = d
+        try:
+            sv = ST.save_draft("p1", {"title": "7сд", "data": data})
+            back = ST.load_draft("p1", sv["id"])["data"]
+        finally:
+            ST.DATA = old
+    assert back == data
+    prods = [{"sku": p["sku"], "qty": 0, "name": p["short"], "price": back["nb_prices"][p["sku"]]}
+             for p in back["products"]]
+    r2 = _auto(BIR, RB.V7, days=back["nb_days"], events=EV_5SD + EV_6SD, kind=back["nb_kind"], prods=prods)
+    assert [p["qty"] for p in r2["products"]] == [p["qty"] for p in back["products"]]
+
+
+def test_bind_group_to_draft():
+    """Привязать SKU: группа с 7 SKU — все объёмы сопоставились (по артикулу «SD-64GB»); группа без 2 ТБ —
+    2 ТБ не привязан (создать поставки нельзя, пока он с временным SKU)."""
+    with tempfile.TemporaryDirectory() as d:
+        path = RB.build(d, BIR, events=EV_5SD + EV_6SD)
+        c = sqlite3.connect(path)
+        _add_7sd(c)
+        c.commit()
+        c.close()
+        gs = NB.groups({"client_id": "123"}, path, with_empty=True)["groups"]
+        assert NB.groups({"client_id": "123"}, path)["groups"][0]["key"] != "7сд"   # без продаж — не образец
+    g7 = next(g for g in gs if g["key"] == "7сд")
+    b = NB.bind_group(RB.V7, g7["items"])
+    assert b["missing"] == [] and b["pick"] == {v: str(sku) for sku, v in NEW7}
+    b6 = NB.bind_group(RB.V7, [x for x in g7["items"] if x["variant"] != "2 ТБ"])
+    assert b6["missing"] == ["2 ТБ"] and len(b6["pick"]) == 6
