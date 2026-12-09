@@ -557,3 +557,7 @@ body.drop-on .drop-zone { display: flex; }
 .dm-skip { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 6px 0 4px; }
 .dm-skip label { display: inline-flex; align-items: center; gap: 6px; font-size: 13.5px; white-space: nowrap; cursor: pointer; }
 .dm-skip label.on { color: var(--err); }
+
+.nb-daily { margin: 8px 0; }
+.nb-daily summary { cursor: pointer; color: var(--ink2); }
+.nb-daily tr.muted td { opacity: .55; }

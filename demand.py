@@ -65,7 +65,9 @@ DEFAULT_RULES = {
     "max_days": 21,
     "sell_through": 0.85,
     "ref_half_life_days": 90,
-    "variant_out_pct": 12,
+    "variant_out_pct": 15,
+    "share_price_pct": 10,
+    "tail_sale_pct": 70,
     "purchase_step": 1,
 }
 
@@ -98,7 +100,9 @@ RULES_HELP = {
     "sell_through": "Новая партия: какая доля партии должна продаться к target_days (0.85 = 85%)",
     "ref_half_life_days": "Новая партия: через сколько дней вес образца уменьшается вдвое (свежие партии важнее)",
     "purchase_step": "Кратность закупки, шт: «Новая партия» округляет количество каждого объёма до кратного (флешки и карты памяти — 10). У товара, который в настройках «Кратно» коробке, — кратно коробке",
-    "variant_out_pct": "Новая партия: объём образца «кончился», когда его остаток меньше стольких % начального (или его нет в большинстве кластеров, где он был на старте) — доли объёмов считаются до этого дня",
+    "variant_out_pct": "Новая партия: объём образца «кончился», когда его остаток меньше стольких % наибольшего (или его нет в больше чем половине кластеров, где он уже был; без снимков остатков — его доля в заказах упала вдвое при той же цене) — доли объёмов считаются до этого дня",
+    "share_price_pct": "Новая партия: дни, когда цена объёма образца отличалась от его обычной (медиана дней 4–10 от старта) больше чем на столько %, в доли объёмов не берутся",
+    "tail_sale_pct": "Новая партия: «распродажа хвоста» — цена объёма образца ниже стольких % обычной два дня подряд; показывается предупреждением (этого объёма закупили больше спроса)",
 }
 
 
@@ -140,7 +144,8 @@ def check_rules(rules):
     r = merged_rules(rules)
     for k in ("demand_window_days", "half_life_days", "lead_time_days", "min_units_per_cluster", "promo_drop_pct",
               "target_days", "max_days", "sell_through", "ref_half_life_days", "partial_day_pct", "returns_factor",
-              "cancel_warn_pp", "cancel_warn_min_orders", "uplift_window_days", "variant_out_pct"):
+              "cancel_warn_pp", "cancel_warn_min_orders", "uplift_window_days", "variant_out_pct",
+              "share_price_pct", "tail_sale_pct"):
         if not isinstance(r[k], (int, float)) or r[k] < 0:
             raise DemandError(f"{k}: нужно число не меньше 0")
     if r["demand_window_days"] < 7:

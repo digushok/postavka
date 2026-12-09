@@ -74,7 +74,9 @@ def _fill(c, rnd, n, shop, sku, today, days, stock, gap, cluster_gap=None, retur
 
 def build_groups(folder, today, groups, shop="M1", client_id="123", seed=2, with_stock=True):
     """База с партиями для режима «Новая партия». groups: [{key, start: date, variants: {"64 ГБ": шт/день},
-    out: {"64 ГБ": день от старта, когда кончился}, price: 1000}] — до старта 3 дня продаж по полной цене."""
+    out: {"64 ГБ": день от старта, когда кончился}, price: 1000}] — до старта 3 дня продаж по полной цене.
+    Ещё: stock_from — снимки остатков только с этого дня; leftover — доля продаж объёма после «кончился»;
+    sale: {"32 ГБ": (день, цена к первой, множитель продаж)} — распродажа хвоста; early_price: {"64 ГБ": (дней, ×цена)}."""
     os.makedirs(folder, exist_ok=True)
     path = os.path.join(folder, "ozon.db")
     if os.path.exists(path):
@@ -110,11 +112,20 @@ def build_groups(folder, today, groups, shop="M1", client_id="123", seed=2, with
                     left = 0 if gone or (thin is not None and k >= thin and j > 0) else 50
                     c.execute("INSERT INTO snap_stock_cluster VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                               (shop, d.isoformat(), sku, int(cl_id), 1, name, left, 0, 0, 0, 0, 0)) \
-                        if with_stock else None
-                if gone:
+                        if with_stock and k >= g.get("stock_from", -99) else None
+                if gone and not g.get("leftover"):
                     continue
                 cur = g.get("curve")
                 f = (cur[k] if k < len(cur) else cur[-1]) if cur else (0.5 + 0.25 * k if k < 2 else 1)
+                if gone:
+                    f *= g["leftover"]          # кончился в большинстве кластеров, остатки ещё продаются
+                pf = 0.7                         # цена на старте акции — 70% первой
+                sale = (g.get("sale") or {}).get(v)
+                if sale and k >= sale[0]:
+                    pf, f = sale[1], f * sale[2]
+                early = (g.get("early_price") or {}).get(v)
+                if early and 0 <= k < early[0]:
+                    pf *= early[1]
                 q = 1 if k < 0 else int(rate * f + rnd.random())
                 for _ in range(q):
                     n += 1
@@ -128,7 +139,7 @@ def build_groups(folder, today, groups, shop="M1", client_id="123", seed=2, with
                               (shop, f"N{n}", "FBO", d.isoformat(), "delivered", frm, to))
                     c.execute("INSERT INTO hist_posting_item VALUES (?,?,?,?,?,?,?,?,?,?)",
                               (shop, "FBO", f"N{n}", sku, d.isoformat(), "delivered", 1,
-                               price if k < 0 else price * 0.7, f"Флешка Тест {v}", d.isoformat() + "T10:00:00Z"))
+                               price if k < 0 else price * pf, f"Флешка Тест {v}", d.isoformat() + "T10:00:00Z"))
     c.commit()
     c.close()
     with open(os.path.join(folder, "shops.json"), "w", encoding="utf-8") as f:
