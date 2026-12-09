@@ -43,10 +43,11 @@ def variant(name):
 
 
 def vol_key(v):
-    if not v:
+    """Порядок объёмов: «64 ГБ» < «1 ТБ»; не объём (SKU без объёма в названии) — в конце."""
+    m = re.fullmatch(r"(\d+(?:\.\d+)?) (ГБ|ТБ)", str(v or ""))
+    if not m:
         return 1e18
-    n, u = v.split()
-    return float(n) * (1024 if u == "ТБ" else 1)
+    return float(m.group(1)) * (1024 if m.group(2) == "ТБ" else 1)
 
 
 def _has_table(c, name):
@@ -90,9 +91,11 @@ def groups(profile, path=None):
 
 
 def _load_group(c, shop, key):
-    skus = [r[0] for r in c.execute("SELECT sku FROM sku_groups WHERE shop = ? AND group_key = ?", (shop, key))]
+    rows = c.execute("SELECT sku, offer_id FROM sku_groups WHERE shop = ? AND group_key = ?", (shop, key)).fetchall()
+    skus = [r[0] for r in rows]
     if not skus:
         return None
+    offers = {str(s): o for s, o in rows}
     q = ",".join("?" * len(skus))
     orders = c.execute(
         f"SELECT i.sku, i.date_msk, COALESCE(i.created_at, i.date_msk), i.price, i.quantity, i.name, "
@@ -106,7 +109,7 @@ def _load_group(c, shop, key):
         stock.setdefault(str(sku), {})
         stock[str(sku)][d] = stock[str(sku)].get(d, 0) + (a or 0)
         by_cl.setdefault(str(sku), {}).setdefault(d, {})[cl] = a or 0
-    return {"skus": [str(s) for s in skus], "orders": orders, "stock": stock, "stock_cl": by_cl}
+    return {"skus": [str(s) for s in skus], "orders": orders, "stock": stock, "stock_cl": by_cl, "offers": offers}
 
 
 def fill_gaps(vals):
@@ -501,7 +504,10 @@ def shares_window(G, rules, key, days, var, vars_, s0, warnings, next_start=None
         n_q = sum(q[v][d] for d in mine)
         if v not in unreliable and (len(mine) < 4 or n_q < 100):
             unreliable[v] = f"окно {len(mine)} дн., {round(n_q)} шт"
-        n_days[v] = len(mine)
+        # ни одного заказа в окне (свежая партия, карточка без продаж) — данных о доле нет, а не «доля 0»
+        n_days[v] = len(mine) if n_q > 0 else 0
+        if not n_q:
+            note(None, v, "нет заказов в окне — доля только из других образцов")
     cells = {(v, d): q[v][d] for v in vars_ for d in win if v not in cut or d < cut[v][0]}
     shares = _em_shares(cells, vars_)
     shares = {v: shares.get(v, 0.0) for v in vars_}
@@ -691,7 +697,19 @@ def profile_of(G, rules, key, today, warnings, c=None, shop=None, evs=None):
     for sku, d, _, price, qty, name, cancelled, *_ in G["orders"]:
         if d in by_day and not (cancelled and not rules["count_cancelled"]):
             by_day[d][str(sku)] = by_day[d].get(str(sku), 0.0) + float(qty or 0)
-    var = {s: variant(names.get(s)) or s for s in G["skus"]}
+    # объём SKU — по названию из заказов, иначе по артикулу; карточка группы без продаж и без объёма — не в счёт
+    offers = G.get("offers") or {}
+    var = {s: variant(names.get(s)) or variant(offers.get(s)) or s for s in G["skus"]}
+    idle = [s for s in G["skus"] if s not in names and var[s] == s]
+    if idle:
+        G = dict(G, skus=[s for s in G["skus"] if s not in idle])
+        for s in idle:
+            var.pop(s)
+        warnings.append(f"Группа {key}: SKU {', '.join(idle)} — без продаж и без объёма в артикуле, не учитываются")
+    noname = sorted({v for v in var.values() if not variant(v)})
+    if noname:
+        warnings.append(f"Группа {key}: у SKU {', '.join(noname)} нет объёма в названии — доля считается как "
+                        f"у отдельного товара, в новую партию не переносится")
     vars_ = sorted(set(var.values()), key=vol_key)
     st = G["stock"]
     has_stock = any(st.get(s) for s in G["skus"])
@@ -931,6 +949,21 @@ def plan(profile, products, clusters, refs, rules=None, today=None, path=None, s
                                 f"его доля {p['shares'][v] * 100:.1f}% в этом образце может быть искажена ценой")
     shares = {}
     min_win = int(rules["share_min_days"])
+    # разный состав образцов: у образца без какого-то объёма новой партии (нет 2 ТБ) его доли — из 100% без этого
+    # объёма, т. е. завышены. Приводим к общему составу: × (1 − средняя доля недостающих объёмов в других образцах)
+    nv = {variant(x.get("full_name") or x.get("name")) or variant(x.get("name")) for x in products}
+    has = {}
+    for p in profs:
+        for v, x in p["shares"].items():
+            if p["variants"][v].get("days"):
+                has.setdefault(v, []).append((x, w[p["key"]]))
+    avg_has = {v: sum(a * b for a, b in xs) / sum(b for _, b in xs) for v, xs in has.items()}
+    for p in profs:
+        miss = [v for v in avg_has if v in nv and v not in p["shares"]]
+        p["mix_k"] = max(0.0, 1 - sum(avg_has[v] for v in miss))
+        if miss:
+            warnings.append(f"Группа {p['key']}: в образце не было {', '.join(miss)} — доли остальных объёмов "
+                            f"× {p['mix_k']:.2f} (доля {', '.join(miss)} — по другим образцам)")
     for p in profs:
         # окно долей короче share_min_days — доля ненадёжна, вес образца в долях меньше пропорционально
         short = min(1.0, p["share_days_n"] / min_win) if min_win else 1.0
@@ -948,7 +981,7 @@ def plan(profile, products, clusters, refs, rules=None, today=None, path=None, s
             if not p["variants"][v].get("days"):      # после отсечений дней не осталось — доля только из других
                 continue
             uk = 0.5 if p["variants"][v].get("unreliable") else 1.0
-            shares.setdefault(v, []).append((x, w[p["key"]] * p["share_k"] * uk))
+            shares.setdefault(v, []).append((x * p["mix_k"], w[p["key"]] * p["share_k"] * uk))
     # объёмы новой партии
     for p in products:
         p["variant"] = variant(p.get("full_name") or p.get("name")) or variant(p.get("name"))
@@ -962,7 +995,8 @@ def plan(profile, products, clusters, refs, rules=None, today=None, path=None, s
             vshare[v] = 0.0
             continue
         if not xs:
-            warnings.append(f"Объёма {v or '(не понятен по названию)'} нет в образцах — его доля не посчитана")
+            warnings.append(f"Объёма {v or '(не понятен по названию)'} нет в образцах — его доля не посчитана, "
+                            f"задайте количество вручную")
             vshare[v] = 0.0
             continue
         # среднее по образцам, где этот объём был; доли нормируются на объёмы новой партии
