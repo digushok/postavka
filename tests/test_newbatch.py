@@ -195,7 +195,7 @@ def test_micro_shares_with_stock():
 def test_micro_shares_without_stock():
     r = _micro(MICRO, with_stock=False)
     _check_shares(r)
-    assert r["refs"][0]["variants"]["64 ГБ"]["out_how"] == "заказы"
+    assert r["refs"][0]["variants"]["64 ГБ"]["out_how"] in ("заказы", "заказы_мало")
     assert not r["refs"][0]["variants"]["32 ГБ"]["sale_flag"]      # снимков нет, по дням — обычный конец
     assert any("снимков остатков по кластерам за дни образца нет" in w for w in r["warnings"])
 
@@ -211,8 +211,8 @@ def test_early_price_days_not_in_shares():
     g = dict(MICRO, early_price={"128 ГБ": (2, 1.2)})
     r = _micro(g)
     ref = r["refs"][0]
-    assert [x["why"] for x in ref["daily"][:3]] == ["цена не как обычно", "цена не как обычно", ""]
-    assert any("2 дн. с ценой объёма не как обычно" in w for w in r["warnings"])
+    assert [x["why"] for x in ref["daily"][:3]] == ["цена не как на старте", "цена не как на старте", ""]
+    assert any("2 дн. с ценой объёма не как на старте" in w for w in r["warnings"])
 
 
 def test_several_refs_average():
@@ -335,3 +335,42 @@ def test_next_batch_start_inside_sample():
     assert ref["soldout"] == 6 and "следующей партии" in ref["soldout_why"]
     assert ref["cut"] == 7 and ref["cut_why"] == "старт следующей партии"
     assert any("стартовала следующая партия 2026-11-20" in w for w in r["warnings"])
+
+
+
+def test_price_moved_from_start_ends_window():
+    """Цена 128 ГБ с 6-го дня на 15% выше стартовой — дальше объём пропуск, окно долей кончается."""
+    r = _micro(dict(MICRO, price_from={"128 ГБ": (5, 1.15)}))
+    ref = r["refs"][0]
+    assert ref["variants"]["128 ГБ"]["moved"] == 6
+    assert ref["cut"] == 6 and ref["cut_why"] == "цена 128 ГБ +15% к стартовой"
+    assert ref["variants"]["128 ГБ"]["usual"] == ref["variants"]["128 ГБ"]["start_price"]   # цена образца — по окну
+
+
+def test_low_orders_out_without_stock():
+    """Заказов 64 ГБ в день меньше 15% среднего — «кончился» на д10 (11-й день), а не когда продажи кончатся совсем."""
+    r = _micro(MICRO, with_stock=False)
+    v = r["refs"][0]["variants"]["64 ГБ"]
+    assert v["out"] == 11 and v["out_how"] == "заказы_мало"
+
+
+def test_journal_events_from_statistics():
+    """Ручные события журнала «Статистики Ozon»: 11.11 по магазину — день пропуск; событие по группе 15.11 15:00 —
+    конец окна долей; «Распродажа остатков» — конец кривой."""
+    ev = [("shop", None, None, "other", "2026-11-11 00:00", "11.11"),
+          ("group", None, "2026-11-01", "other", "2026-11-15 15:00", "5 сд — смена цены")]
+    with tempfile.TemporaryDirectory() as d:
+        path = F.build_groups(d, TODAY_M, [MICRO], events=ev)
+        r = NB.plan({"client_id": "123"}, [{"sku": "1", "qty": 0, "name": "64 ГБ"}], CL, ["2026-11-01"],
+                    rules=NOCAL, today=TODAY_M, path=path)
+    ref = r["refs"][0]
+    assert not ref["daily"][1]["use"] and ref["filled"][1]                 # 11.11
+    assert ref["cut"] == 6 and ref["cut_why"].startswith("событие: 5 сд — смена цены (15.11.2026 15:00")
+    assert any("события журнала" in w and "11.11.2026 11.11" in w for w in r["warnings"])
+    ev2 = [("group", None, "2026-11-01", "clearance", "2026-11-17 10:00", "Распродажа остатков")]
+    with tempfile.TemporaryDirectory() as d:
+        path = F.build_groups(d, TODAY_M, [dict(MICRO, out={})], events=ev2)
+        r = NB.plan({"client_id": "123"}, [{"sku": "1", "qty": 0, "name": "64 ГБ"}], CL, ["2026-11-01"],
+                    rules=NOCAL, today=TODAY_M, path=path)
+    ref = r["refs"][0]
+    assert ref["soldout"] == 7 and "Распродажа остатков" in ref["soldout_why"]
