@@ -1315,6 +1315,8 @@ async function renderDemandSettings() {
   $("#dmPath").value = APP.profile.ozon_data_db || ""; $("#dmPath").placeholder = DM.path;
   $("#dmShop").innerHTML = `<option value="">— по Client-Id —</option>` + DM.shops.map((x) => `<option value="${esc(x.code)}" ${APP.profile.ozon_data_shop === x.code ? "selected" : ""}>${esc(x.name)} (${esc(x.code)})</option>`).join("");
   $("#dmRules").value = JSON.stringify(DM.rules, null, 2);
+  $("#dmMinUnits").value = DM.rules.min_units_per_cluster ?? 0;
+  renderSkipClusters();
   $("#dmHelp").innerHTML = Object.entries(DM.help).map(([k, v]) => `<div><code>${esc(k)}</code> — ${esc(v)}</div>`).join("");
   $("#dmLog").innerHTML = DM.log.length ? `<h4 style="margin:14px 0 6px">Журнал правил</h4>` + DM.log.map((l) => `<div class="small" style="margin-bottom:6px"><b>${esc(l.at)}</b> · ${esc(l.keys.join(", "))}${l.why ? ` — ${esc(l.why)}` : ""}<div class="muted">${l.keys.map((k) => `${esc(k)}: ${esc(JSON.stringify(l.before[k]))} → ${esc(JSON.stringify(l.after[k]))}`).join("<br>")}</div></div>`).join("") : "";
 }
@@ -1327,6 +1329,28 @@ $("#dmSaveRules").onclick = () => {
   let rules;
   try { rules = JSON.parse($("#dmRules").value); } catch (e) { return toast("В правилах ошибка: " + e.message, true); }
   saveDemand({ rules, why: $("#dmWhy").value.trim() }).then(() => { $("#dmWhy").value = ""; });
+};
+// «Не возить в кластеры»: галочки по кластерам Озона (+ названия из правил, которых сейчас нет в списке Озона)
+const normCl = (x) => String(x || "").toLowerCase().replace(/ё/g, "е").replace(/[^0-9a-zа-я]+/g, "");
+const sameCl = (a, b) => { const x = normCl(a), y = normCl(b); return !!x && !!y && (x === y || x.includes(y) || y.includes(x)); };
+async function renderSkipClusters() {
+  const box = $("#dmSkip");
+  if (!(APP.clusters || []).length) await loadClusters();
+  const skip = DM.rules.skip_clusters || [];
+  const names = (APP.clusters || []).map((c) => c.name);
+  const extra = skip.filter((x) => !names.some((nm) => sameCl(nm, x)));
+  const item = (name, on, note = "") => `<label class="${on ? "on" : ""}"><input type="checkbox" data-skipcl="${esc(name)}" ${on ? "checked" : ""}>${esc(name)}${note}</label>`;
+  box.innerHTML = names.length || extra.length
+    ? names.map((nm) => item(nm, skip.some((x) => sameCl(nm, x)))).join("") + extra.map((x) => item(x, true, ' <span class="muted small">(нет в списке Озона)</span>')).join("")
+    : `<span class="muted small">Список кластеров появится после ввода ключа API.</span>`;
+  box.querySelectorAll("input").forEach((i) => (i.onchange = () => i.parentElement.classList.toggle("on", i.checked)));
+}
+$("#dmSaveCl").onclick = () => {
+  if (!DM) return;
+  const min = parseInt($("#dmMinUnits").value, 10);
+  if (!(min >= 0)) return toast("Количество — целое число не меньше 0", true);
+  const skip = [...document.querySelectorAll("#dmSkip input:checked")].map((i) => i.dataset.skipcl);
+  saveDemand({ rules: { ...DM.rules, skip_clusters: skip, min_units_per_cluster: min }, why: "Настройки → Кластеры" });
 };
 $("#dmReset").onclick = () => { if (DM) $("#dmRules").value = JSON.stringify(DM.defaults, null, 2); };
 
