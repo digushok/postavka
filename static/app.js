@@ -47,8 +47,8 @@ const addDays = (n) => { const d = new Date(); d.setDate(d.getDate() + n); retur
 const nbMark = (x, v) => {
   const i = (x.variants || {})[v] || {};
   const out = i.out ? ` <span class="${v === x.first_out ? "warn-text" : "muted"}" title="${i.out_how === "заказы" ? "Снимка остатков нет — доля объёма в заказах упала вдвое при той же цене" : "Пропал из больше чем половины кластеров, где был, или остаток ниже порога"}">· ${v === x.first_out ? "кончился первым" : "кончился"} на ${i.out}-й день${v === x.first_out ? " — долю увеличить" : ""}</span>` : "";
-  const sale = !i.sale ? "" : i.sale_flag ? ` <span class="warn-text" title="Цена ниже ${(APP.profile.calc_rules || {}).tail_sale_pct || 70}% обычной (${i.usual || "?"} ₽), и распродажа началась раньше, чем у других объёмов, или остатка было ещё много">· хвост со скидкой с ${i.sale}-го дня — долю уменьшить</span>` : ` <span class="muted" title="Распродажа началась примерно тогда же, когда кончались другие объёмы, — обычный конец партии">· распродажа с ${i.sale}-го дня (конец партии)</span>`;
-  const price = i.price_note ? ` <span class="warn-text">· ${esc(i.price_note)}</span>` : "";
+  const sale = !i.sale ? "" : i.sale_flag ? ` <span class="warn-text" title="Цена не выше ${(APP.profile.calc_rules || {}).tail_sale_pct || 70}% стартовой (${i.start_price || "?"} ₽), и распродажа началась раньше, чем у других объёмов, или остатка было ещё много">· хвост со скидкой с ${i.sale}-го дня — долю уменьшить</span>` : ` <span class="muted" title="Распродажа началась примерно тогда же, когда кончались другие объёмы, — обычный конец партии">· распродажа с ${i.sale}-го дня (конец партии)</span>`;
+  const price = (i.moved && i.moved !== i.sale ? ` <span class="warn-text" title="Стартовая цена ${i.start_price || "?"} ₽ (медиана первых 5 дней); дальше этот объём — пропуск">· цена ушла от стартовой с ${i.moved}-го дня</span>` : "") + (i.price_note ? ` <span class="warn-text" title="Цена объёма в образце — медиана по дням окна долей">· ${esc(i.price_note)}</span>` : "");
   return out + sale + price;
 };
 // «Новая партия»: доли объёмов образца по дням от старта — где доля начинает проседать
@@ -61,7 +61,7 @@ const nbDaily = (x) => {
     return `<b>${c.share == null ? "—" : `${String(c.share).replace(".", ",")}%`}</b> <span class="muted">${fmt(c.q)}</span><div class="${c.off ? "warn-text" : "muted"}">${c.price ? fmt(c.price) + " ₽" : ""}</div>${st}`;
   };
   return `<details class="nb-daily"><summary class="small">Доли объёмов по дням — ${esc(x.key)}</summary>
-    <p class="muted small">В ячейке: доля объёма в заказах дня, штук; медианная цена продавца (красным — не как обычно, больше ±${(APP.profile.calc_rules || {}).share_price_pct || 10}%); остаток по кластерам — штук и в скольких кластерах есть (если есть снимок). Серые строки в доли не взяты.</p>
+    <p class="muted small">В ячейке: доля объёма в заказах дня, штук; медианная цена продавца (красным — ушла от стартовой больше чем на ±${(APP.profile.calc_rules || {}).share_price_pct || 10}%); остаток по кластерам — штук и в скольких кластерах есть (если есть снимок). Серые строки в доли не взяты.</p>
     <div class="scroll" style="max-height:50vh"><table class="grid small"><thead><tr><th>День</th><th class="r">Заказов</th>${vs.map((v) => `<th>${esc(v)}</th>`).join("")}<th>В доли</th></tr></thead><tbody>
     ${x.daily.map((d) => `<tr class="${d.use ? "" : "muted"}"><td class="full" data-l="День"><b>${d.n}</b> <span class="muted">${esc(dmy(d.date).slice(0, 5))}</span></td><td class="r" data-l="Заказов">${fmt(d.total)}</td>${vs.map((v) => `<td data-l="${esc(v)}">${cell(d.v[v])}</td>`).join("")}<td data-l="В доли">${d.use ? "да" : esc(d.why || "нет")}</td></tr>`).join("")}
     </tbody></table></div></details>`;

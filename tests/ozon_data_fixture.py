@@ -72,11 +72,12 @@ def _fill(c, rnd, n, shop, sku, today, days, stock, gap, cluster_gap=None, retur
     return n
 
 
-def build_groups(folder, today, groups, shop="M1", client_id="123", seed=2, with_stock=True):
+def build_groups(folder, today, groups, shop="M1", client_id="123", seed=2, with_stock=True, events=None):
     """База с партиями для режима «Новая партия». groups: [{key, start: date, variants: {"64 ГБ": шт/день},
     out: {"64 ГБ": день от старта, когда кончился}, price: 1000}] — до старта 3 дня продаж по полной цене.
     Ещё: stock_from — снимки остатков только с этого дня; leftover — доля продаж объёма после «кончился»;
-    sale: {"32 ГБ": (день, цена к первой, множитель продаж)} — распродажа хвоста; early_price: {"64 ГБ": (дней, ×цена)}."""
+    sale: {"32 ГБ": (день, цена к первой, множитель продаж)} — распродажа хвоста; early_price: {"64 ГБ": (дней, ×цена)};
+    price_from: {"64 ГБ": (день, ×цена)} — цена изменилась с этого дня."""
     os.makedirs(folder, exist_ok=True)
     path = os.path.join(folder, "ozon.db")
     if os.path.exists(path):
@@ -126,6 +127,9 @@ def build_groups(folder, today, groups, shop="M1", client_id="123", seed=2, with
                 early = (g.get("early_price") or {}).get(v)
                 if early and 0 <= k < early[0]:
                     pf *= early[1]
+                later = (g.get("price_from") or {}).get(v)
+                if later and k >= later[0]:
+                    pf *= later[1]
                 q = 1 if k < 0 else int(rate * f + rnd.random())
                 for _ in range(q):
                     n += 1
@@ -140,6 +144,12 @@ def build_groups(folder, today, groups, shop="M1", client_id="123", seed=2, with
                     c.execute("INSERT INTO hist_posting_item VALUES (?,?,?,?,?,?,?,?,?,?)",
                               (shop, "FBO", f"N{n}", sku, d.isoformat(), "delivered", 1,
                                price if k < 0 else price * pf, f"Флешка Тест {v}", d.isoformat() + "T10:00:00Z"))
+    if events is not None:          # журнал событий «Статистики Ozon»: [(scope, sku|None, group|None, type, "ГГГГ-ММ-ДД ЧЧ:ММ", title)]
+        c.execute("CREATE TABLE events (shop TEXT, event_key TEXT, at TEXT, at_msk TEXT, date_msk TEXT, scope TEXT, "
+                  "sku INTEGER, group_key TEXT, type TEXT, title TEXT, source TEXT)")
+        for i, (scope, sk, grp, typ, at, title) in enumerate(events):
+            c.execute("INSERT INTO events VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                      (shop, f"m:{i}", at, at, at[:10], scope, sk, grp, typ, title, "manual"))
     c.commit()
     c.close()
     with open(os.path.join(folder, "shops.json"), "w", encoding="utf-8") as f:
