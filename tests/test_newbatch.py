@@ -60,3 +60,52 @@ def test_launch_date_override_and_exclusion():
         r = NB.plan({"client_id": "123"}, [{"sku": "1", "qty": 0, "name": "64 ГБ"}], CL, ["2026-11-01"],
                     rules=rules, today=TODAY, path=path)
         assert r["refs"][0]["start"] == "2026-11-06" and r["refs"][0]["start_how"] == "задан вручную"
+
+
+# партия как 11микро: разгон 0,19 / 0,40 / 0,58, пик 3 дня, потом спад
+CURVE = [0.19, 0.40, 0.58, 1, 1, 1, 0.8, 0.6, 0.45, 0.35, 0.3, 0.25, 0.2, 0.18, 0.15]
+
+
+def test_size_follows_real_curve_not_plateau():
+    with tempfile.TemporaryDirectory() as d:
+        g = [{"key": "2026-11-01", "start": date(2026, 11, 4), "variants": {"64 ГБ": 700}, "curve": CURVE,
+              "days": 30}]
+        path = F.build_groups(d, TODAY, g)
+        r = NB.plan({"client_id": "123"}, [{"sku": "1", "qty": 0, "name": "64 ГБ"}], CL, ["2026-11-01"],
+                    rules={}, today=TODAY, path=path)
+        real14 = 700 * sum(CURVE[:14])                     # ≈ 5 110 шт за 14 дней
+        assert abs(r["sold_target"] - real14) / real14 < 0.03
+        assert abs(r["size"] - real14 / 0.85) / (real14 / 0.85) < 0.03   # ≈ 6 000, а не ≈ 10 000 по плато
+        assert r["size"] < 7000
+        assert r["curve"][5] > r["curve"][9] > r["curve"][13]
+
+
+def test_calendar_gap_stays_in_place():
+    with tempfile.TemporaryDirectory() as d:
+        g = [{"key": "2026-11-01", "start": date(2026, 11, 4), "variants": {"64 ГБ": 700}, "curve": CURVE,
+              "days": 30}]
+        path = F.build_groups(d, TODAY, g)
+        rules = NB.DM.check_rules({"exclusions": [{"group": "2026-11-01", "from": "2026-11-09", "to": "2026-11-09"}]})
+        r = NB.plan({"client_id": "123"}, [{"sku": "1", "qty": 0, "name": "64 ГБ"}], CL, ["2026-11-01"],
+                    rules=rules, today=TODAY, path=path)
+        c = r["refs"][0]["curve"]
+        assert r["refs"][0]["gaps"] == 1
+        assert abs(c[6] - 700 * 0.8) < 3                     # день 6 на своём месте, не сдвинут
+        assert abs(c[5] - (c[4] + c[6]) / 2) < 1              # выброшенный день 5 — между соседями
+
+
+def test_fill_gaps():
+    assert NB.fill_gaps([1, None, 3, None, None]) == [1, 2, 3, 2, 2]
+    assert NB.fill_gaps([None, 4, None, 8]) == [4, 4, 6, 8]
+
+
+def test_variant_out_when_most_clusters_empty():
+    # 128 ГБ на 5-й день пропал из большинства кластеров (остаток ещё есть в одном) — для долей он «кончился»
+    with tempfile.TemporaryDirectory() as d:
+        g = [{"key": "2026-11-01", "start": date(2026, 11, 4), "variants": {"64 ГБ": 20, "128 ГБ": 30},
+              "thin": {"128 ГБ": 5}}]
+        path = F.build_groups(d, TODAY, g)
+        r = NB.plan({"client_id": "123"}, [{"sku": "1", "qty": 0, "name": "64 ГБ"}], CL, ["2026-11-01"],
+                    rules={}, today=TODAY, path=path)
+        assert r["refs"][0]["first_out"] == "128 ГБ"
+        assert any("первым кончился 128 ГБ (на 6-й день)" in w for w in r["warnings"])

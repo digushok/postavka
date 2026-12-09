@@ -105,13 +105,17 @@ def build_groups(folder, today, groups, shop="M1", client_id="123", seed=2, with
                 if d >= today:
                     break
                 gone = out is not None and k >= out
-                for cl_id, name in CLUSTERS:
+                thin = (g.get("thin") or {}).get(v)
+                for j, (cl_id, name) in enumerate(CLUSTERS):
+                    left = 0 if gone or (thin is not None and k >= thin and j > 0) else 50
                     c.execute("INSERT INTO snap_stock_cluster VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                              (shop, d.isoformat(), sku, int(cl_id), 1, name, 0 if gone else 50, 0, 0, 0, 0, 0)) \
+                              (shop, d.isoformat(), sku, int(cl_id), 1, name, left, 0, 0, 0, 0, 0)) \
                         if with_stock else None
                 if gone:
                     continue
-                q = 1 if k < 0 else int(rate * (0.5 + 0.25 * k if k < 2 else 1) + rnd.random())
+                cur = g.get("curve")
+                f = (cur[k] if k < len(cur) else cur[-1]) if cur else (0.5 + 0.25 * k if k < 2 else 1)
+                q = 1 if k < 0 else int(rate * f + rnd.random())
                 for _ in range(q):
                     n += 1
                     r = rnd.random() * wsum

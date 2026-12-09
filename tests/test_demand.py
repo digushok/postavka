@@ -117,10 +117,12 @@ def test_partial_days_in_cluster_not_counted():
 
 
 def test_partial_days_fallback_when_cluster_never_stocked():
-    # в Казани товара не было никогда — дни не выкидываются, спрос как есть
+    # в Казани товара не было никогда — дни не выкидываются, спрос как есть, но с пометкой «занижен»
     with tempfile.TemporaryDirectory() as d:
-        p = _plan(d)["products"][0]
-        assert "Казань" not in p["partial_days"]
+        r = _plan(d)
+        p = r["products"][0]
+        assert "Казань" not in p["partial_days"] and p["low_own"]["Казань"] >= 50
+        assert any("почти не было своего товара" in w and "Казань" in w for w in r["warnings"])
         assert 1.5 < p["rows"]["4042"]["demand"] < 2.6
 
 
@@ -130,7 +132,7 @@ def test_returns_count_in_stock_partly():
         m = p["rows"]["4039"]
         assert m["ret"] == 100
         lead = DM.DEFAULT_RULES["lead_time_days"]
-        assert abs(m["arrival"] - max(0, m["now"] + m["way"] + 60 - m["demand"] * lead)) < 0.2
+        assert abs(m["arrival"] - max(0, m["now"] + m["way"] + 45 - m["demand"] * lead)) < 0.2
 
 
 def test_blocked_clusters_and_bans():
@@ -179,3 +181,26 @@ def test_uplift_estimate():
     with tempfile.TemporaryDirectory() as d:
         r = _plan(d)
         assert r["uplift_estimate"]["Самара"]["applied"] == 1.25
+
+
+def test_ban_only_on_arrival_day():
+    # поставка приезжает 15.12 (сегодня 08.12 + 7): запрет 04.12 уже не мешает, 16.12 — мешает (±1 день)
+    with tempfile.TemporaryDirectory() as d:
+        r = _plan(d, rules={"cluster_bans": [{"cluster": "Ростов", "from": "2026-12-04", "to": "2026-12-04"},
+                                             {"cluster": "Казань", "from": "2026-12-16", "to": "2026-12-16"}]})
+        assert set(r["blocked"]) == {"4042"}
+
+
+def test_uplift_only_for_days_without_own_stock():
+    with tempfile.TemporaryDirectory() as d:
+        p = _plan(d)["products"][0]                         # в Самаре своего товара не было — надбавка целиком
+        assert p["uplift"]["Самара"] == 1.25
+        p = _plan(d, stock={"Москва, МО и Дальние регионы": 100, "Екатеринбург": 10, "Самара": 30})["products"][0]
+        assert p["uplift"]["Самара"] == 1.0                 # свой товар был все дни — эффект уже в спросе
+
+
+def test_days_total_without_lead_time():
+    with tempfile.TemporaryDirectory() as d:
+        p = _plan(d)["products"][0]
+        m = p["rows"]["4039"]
+        assert m["days_total"] > m["days_after"] > 0
