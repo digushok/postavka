@@ -579,10 +579,10 @@ function renderDist() {
   }
   let h = `<thead><tr><th>Кластер Озона</th><th>Доля, %</th>${prods.map((p) => `<th title="${esc(p.name || "")}">${esc(prodLabel(p))}</th>`).join("")}<th>Всего</th><th>Коробок</th><th></th></tr></thead><tbody>`;
   const col = {}; let offCells = 0;
-  // показанные доли: у «ручных» строк — фактические, округлённые так, чтобы в сумме вышло ровно 100%
-  const rawShown = D.rows.map((r) => (r.fixed ? (tot ? totalOf(M[rowKey(r)] || {}) / tot * 100 : 0) : +r.share || 0));
-  const rawSum = rawShown.reduce((a, v) => a + v, 0);
-  const shownArr = Math.abs(rawSum - 100) < 0.5 ? round100(rawShown, D.rows.map((r) => !!r.fixed)) : rawShown;
+  // показанные доли = штуки строки / все распределённые штуки, округлены методом наибольших остатков — ровно 100,0%
+  const units = D.rows.map((r) => totalOf(M[rowKey(r)] || {}));
+  const uSum = units.reduce((a, v) => a + v, 0);
+  const shownArr = uSum > 0 ? round100(units.map((u) => u / uSum * 100)) : D.rows.map((r) => +r.share || 0);
   for (const r of D.rows) {
     const k = rowKey(r); const row = M[k] || {};
     const rt = totalOf(row);
@@ -603,9 +603,8 @@ function renderDist() {
     h += `<td class="tot" data-l="Всего">${fmt(rt)}</td><td class="boxes" data-l="Коробок"><button class="bx-open" data-bx="${esc(k)}" title="Коробки этого кластера: задать свои размеры">${fmt((PLAN?.boxes || {})[k] || 0)}</button></td><td><button class="x" data-del="${esc(k)}" title="Убрать кластер">×</button></td></tr>`;
   }
   const allTot = prods.reduce((a, p) => a + (col[p.sku] || 0), 0);
-  const shareSum = D.rows.reduce((a, r) => a + (+r.share || 0), 0);
   h += `</tbody><tfoot>
-    <tr><td class="lbl">Распределено</td><td class="${Math.abs(shareSum - 100) < 0.05 ? "ok-mark" : "bad-mark"}" title="Сумма долей" data-l="Доли">${pct(shareSum)}%</td>${prods.map((p) => `<td data-l="${esc(prodLabel(p))}">${fmt(col[p.sku] || 0)}</td>`).join("")}<td data-l="Всего">${fmt(allTot)}</td><td data-l="Коробок">${fmt(Object.values(PLAN?.boxes || {}).reduce((a, b) => a + b, 0))}</td><td></td></tr>
+    <tr><td class="lbl">Распределено</td><td class="${tot && allTot === tot ? "ok-mark" : "bad-mark"}" title="Распределено штук от закупленного" data-l="Доли">${pct(tot ? allTot / tot * 100 : 0)}%</td>${prods.map((p) => `<td data-l="${esc(prodLabel(p))}">${fmt(col[p.sku] || 0)}</td>`).join("")}<td data-l="Всего">${fmt(allTot)}</td><td data-l="Коробок">${fmt(Object.values(PLAN?.boxes || {}).reduce((a, b) => a + b, 0))}</td><td></td></tr>
     <tr><td class="lbl">Закуплено</td><td></td>${prods.map((p) => `<td data-l="${esc(prodLabel(p))}"><input type="number" min="0" value="${p.qty || 0}" data-buy="${esc(p.sku)}"></td>`).join("")}<td class="sub" data-l="Всего">${fmt(tot)}</td><td></td><td></td></tr>
     <tr><td class="lbl">Проверка</td><td></td>${prods.map((p) => { const d = (col[p.sku] || 0) - (p.qty || 0); return `<td class="${d ? "bad-mark" : "ok-mark"}" data-l="${esc(prodLabel(p))}">${d ? (d > 0 ? "+" : "") + fmt(d) : "✓"}</td>`; }).join("")}<td class="${allTot - tot ? "bad-mark" : "ok-mark"}" data-l="Всего">${allTot - tot ? (allTot - tot > 0 ? "+" : "") + fmt(allTot - tot) : "✓"}</td><td></td><td></td></tr>
   </tfoot>`;
@@ -619,7 +618,6 @@ function renderDist() {
   $("#editedNote").textContent = Object.entries(bySrc).map(([l, n]) => `${l}: ${n} кластер.`).join(" · ");
   let warn = "";
   if (offCells) warn += `<div class="banner warn" style="margin-top:10px">Доля кластера уже не одинакова по всем SKU — такие ячейки подсвечены (наведите, чтобы увидеть долю по SKU).</div>`;
-  if (Math.abs(shareSum - 100) >= 0.05) warn += `<div class="banner warn" style="margin-top:10px">Сумма долей ${pct(shareSum)}%, а не 100%.</div>`;
   $("#distWarn").innerHTML = warn;
   renderSummary();
 }
@@ -1431,19 +1429,24 @@ function demandHtml(r) {
   const ids = [...new Set(P.flatMap((p) => Object.keys(p.rows)))];
   const name = (id) => (P.find((p) => p.rows[id]) || {}).rows[id].name;
   const sum = (id, f) => P.reduce((a, p) => a + ((p.rows[id] || {})[f] || 0), 0);
-  const skipped = new Set(r.skip || []);
+  const blocked = r.blocked || {};
+  const skipped = new Set([...(r.skip || []), ...Object.keys(blocked)]);
   ids.sort((a, b) => sum(b, "demand") - sum(a, "demand"));
   const f1 = (v) => (Math.round(v * 10) / 10).toLocaleString("ru-RU");
   const daysAfter = (id) => { const d = sum(id, "demand"); if (!d) return "—"; const v = P.reduce((a, p) => a + ((p.rows[id] || {}).days_after || 0) * ((p.rows[id] || {}).demand || 0), 0) / d; return f1(v); };
   const rows = ids.filter((id) => !skipped.has(id) && (sum(id, "demand") > 0 || sum(id, "now") + sum(id, "way") + sum(id, "send") > 0)).map((id) => `<tr>
-    <td class="full ttl"><b>${esc(name(id))}</b></td><td class="r" data-l="Спрос, шт/день">${f1(sum(id, "demand"))}</td>${r.mode === "new" ? "" : `<td class="r muted" data-l="Озон, шт/день">${f1(sum(id, "ozon"))}</td>
-    <td class="r" data-l="Запас">${fmt(sum(id, "now"))}</td><td class="r" data-l="В пути">${fmt(sum(id, "way"))}</td>`}
+    <td class="full ttl"><b>${esc(name(id))}</b></td><td class="r" data-l="Спрос, шт/день">${f1(sum(id, "demand"))}</td>${r.mode === "new" ? "" : `<td class="r muted" data-l="Озон по складам, шт/день">${f1(sum(id, "ozon"))}</td>
+    <td class="r" data-l="Запас">${fmt(sum(id, "now"))}</td><td class="r" data-l="В пути">${fmt(sum(id, "way"))}${sum(id, "ret") ? `<div class="muted small" title="Возвращаются от покупателей: в запас идёт ${Math.round((r.rules.returns_factor ?? 0.6) * 100)}%">+${fmt(sum(id, "ret"))} возвр.</div>` : ""}</td>`}
     ${P.map((p) => `<td class="r" data-l="${esc(lbl(p))}"${(p.layouts || {})[id] ? ` title="Коробки: ${esc(layoutText(p.layouts[id]))}"` : ""}><b>${fmt((p.rows[id] || {}).send || 0)}</b>${(p.layouts || {})[id] ? `<div class="muted small">${esc(layoutText(p.layouts[id]))}</div>` : ""}</td>`).join("")}<td class="r" data-l="Дней хватит">${daysAfter(id)}</td>
     <td class="r" data-l=""><button class="link" data-dmskip="${esc(id)}" title="Не везти в этот кластер — пересчитать без него">✕ убрать</button></td></tr>`).join("");
   const nm = (id) => { const c = (APP.clusters || []).find((x) => String(x.id) === id); return ids.includes(id) ? name(id) : c ? c.name : id; };
-  const back = [...skipped].map((id) => `<span style="white-space:nowrap">${esc(nm(id))}${ids.includes(id) && sum(id, "demand") ? ` <span class="muted">(${f1(sum(id, "demand"))} шт/день)</span>` : ""} <button class="link" data-dmback="${esc(id)}">вернуть</button></span>`).join(", ");
+  const back = [...skipped].filter((id) => !blocked[id]).map((id) => `<span style="white-space:nowrap">${esc(nm(id))}${ids.includes(id) && sum(id, "demand") ? ` <span class="muted">(${f1(sum(id, "demand"))} шт/день)</span>` : ""} <button class="link" data-dmback="${esc(id)}">вернуть</button></span>`).join(", ");
+  const blockedTxt = Object.entries(blocked).map(([id, why]) => `<span style="white-space:nowrap">${esc(nm(id))} <span class="muted">(${esc(why)})</span></span>`).join(", ");
+  const backAll = [back, blockedTxt].filter(Boolean).join(", ");
   const R = r.rules;
   const isNew = r.mode === "new";
+  const est = Object.entries(r.uplift_estimate || {}).sort((a, b) => a[0].localeCompare(b[0], "ru"));
+  const estTxt = est.length ? `<p class="small"><b>Надбавка кластеров</b> (недобранный спрос там, где товара не было; применяется только значение из настроек — local_uplift): ${est.map(([n, e]) => `${esc(n)} — ${e.estimate == null ? "оценки нет (мало истории)" : `оценка ${f1(e.estimate)}<span class="muted" title="Доля кластера в заказах: ${f1(e.share_local)}% в неделях, когда товар отгружали из него (${e.weeks_local} нед.), и ${f1(e.share_remote)}% — когда везли из других (${e.weeks_remote} нед.)"> ⓘ</span>`}, в настройках ${f1(e.applied)}`).join("; ")}</p>` : "";
   const pc = (v) => `${f1(v)}%`;
   const newHead = isNew ? `<h3 class="dm-wide">Новая партия</h3>
     <p class="small">Образцы — прошлые партии: старт — первый день, когда цена продавца стала ниже первой на ${R.promo_drop_pct}% (или дата из launch_dates).</p>
@@ -1456,14 +1459,15 @@ function demandHtml(r) {
     </tbody></table></div><h3 style="margin-top:14px">По кластерам</h3>` : "";
   return isNew ? `${newHead}
     <div class="scroll"><table class="grid"><thead><tr><th>Кластер</th><th class="r" title="Ожидаемый спрос на пике">Спрос, шт/день</th>${P.map((p) => `<th class="r" title="${esc(full(p))}">${esc(lbl(p))}</th>`).join("")}<th class="r">Дней хватит</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
-    ${back ? `<p class="small"><b>Не везём:</b> ${back}</p>` : ""}
+    ${backAll ? `<p class="small"><b>Не везём:</b> ${backAll}</p>` : ""}
     ${r.warnings.length ? `<div class="banner warn" style="margin:10px 0 0"><b>Проверьте:</b><ul style="margin:6px 0 0">${r.warnings.map((w) => `<li>${esc(w)}</li>`).join("")}</ul></div>` : ""}
     <p class="muted small">«✕ убрать» — не везти в кластер. «Применить» — впишет посчитанное количество в «Закуплено» (где было пусто) и заполнит таблицу распределения.</p>`
   : `<h3 class="dm-wide">Распределение по спросу</h3>
     <p class="muted small">Заказы FBO ${esc(dmy(r.window[0]))} – ${esc(dmy(r.window[1]))} (свежие весомее, полураспад ${R.half_life_days} дн.), остатки на ${esc(dmy(P[0].stock_date || ""))}; поставка доедет за ${R.lead_time_days} дн. Магазин «Статистики Ozon»: ${esc(r.shop)}.</p>
-    <div class="scroll"><table class="grid"><thead><tr><th>Кластер</th><th class="r">Спрос, шт/день</th><th class="r" title="Среднесуточные продажи по данным Озона за 28 дней">Озон, шт/день</th><th class="r">Запас</th><th class="r">В пути</th>${P.map((p) => `<th class="r" title="${esc(full(p))}">${esc(lbl(p))}</th>`).join("")}<th class="r">Дней хватит</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
-    ${back ? `<p class="small"><b>Не везём:</b> ${back}</p>` : ""}
+    <div class="scroll"><table class="grid"><thead><tr><th>Кластер</th><th class="r" title="По кластеру покупателя (куда заказывали), переведённому в кластер отгрузки">Спрос, шт/день</th><th class="r" title="Среднесуточные продажи по данным Озона за 28 дней — по складу отгрузки, а не по кластеру покупателя, поэтому напрямую со «Спросом» не сравнима">Озон по складам, шт/день</th><th class="r">Запас</th><th class="r" title="В поставках, в заявках, в перемещении; ниже — возвращаются от покупателей">В пути</th>${P.map((p) => `<th class="r" title="${esc(full(p))}">${esc(lbl(p))}</th>`).join("")}<th class="r">Дней хватит</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
+    ${backAll ? `<p class="small"><b>Не везём:</b> ${backAll}</p>` : ""}
     <p class="small">${P.map((p) => `<b title="${esc(full(p))}">${esc(lbl(p))}</b>: ${fmt(Object.values(p.send).reduce((a, v) => a + v, 0))} шт${Object.keys(p.layouts || {}).length ? " целыми коробками закупки" : ""}, уровень ≈ ${f1(p.level_days)} дн. запаса${Object.keys(p.cancel_pct).length ? `; отмены: ${Object.entries(p.cancel_pct).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([k, v]) => `${esc(k)} ${f1(v)}%`).join(", ")}` : ""}`).join("<br>")}</p>
+    ${estTxt}
     ${r.warnings.length ? `<div class="banner warn" style="margin:10px 0 0"><b>Проверьте:</b><ul style="margin:6px 0 0">${r.warnings.map((w) => `<li>${esc(w)}</li>`).join("")}</ul></div>` : ""}
     <p class="muted small">«✕ убрать» — не везти в кластер, его штуки распределятся по остальным. «Применить» — заполнит таблицу распределения этими количествами; их можно поправить вручную.</p>`;
 }

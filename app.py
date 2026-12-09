@@ -685,12 +685,33 @@ def api_demand_settings(b):
     return api_demand_status({})
 
 
+def _demand_log(kind, r):
+    """Журнал расчётов (data/demand_log.jsonl): какие данные и правила взяты, что получилось."""
+    try:
+        path = os.path.join(ST.DATA, "demand_log.jsonl")
+        if os.path.isfile(path) and os.path.getsize(path) > 5_000_000:
+            os.replace(path, path + ".1")
+        rec = {"at": time.strftime("%Y-%m-%d %H:%M:%S"), "kind": kind, "shop": r.get("shop"),
+               "window": r.get("window"), "rules": r.get("rules"), "skip": r.get("skip"), "blocked": r.get("blocked"),
+               "refs": [x.get("key") for x in r.get("refs") or []],
+               "products": [{"sku": p.get("sku"), "qty": sum((p.get("send") or {}).values()), "send": p.get("send"),
+                             "stock_date": p.get("stock_date"), "days_used": p.get("days_used"),
+                             "partial_days": p.get("partial_days"), "demand_total": p.get("demand_total")}
+                            for p in r.get("products") or []],
+               "uplift_estimate": r.get("uplift_estimate"), "warnings": r.get("warnings")}
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+    return r
+
+
 def api_demand_plan(b):
     """Рассчитать распределение формы «Новая поставка» по спросу."""
     import demand as DM
     try:
-        return DM.plan(ST.get_profile(), b.get("products") or [], b.get("clusters") or [],
-                       rules=b.get("rules"), skip=b.get("skip"))
+        return _demand_log("demand", DM.plan(ST.get_profile(), b.get("products") or [], b.get("clusters") or [],
+                                             rules=b.get("rules"), skip=b.get("skip")))
     except DM.DemandError as e:
         raise OzonError(str(e))
 
@@ -708,8 +729,8 @@ def api_demand_newplan(b):
     """Режим «Новая партия»: сколько каких объёмов и куда — по прошлым партиям."""
     import newbatch as NB
     try:
-        return NB.plan(ST.get_profile(), b.get("products") or [], b.get("clusters") or [], b.get("refs") or [],
-                       skip=b.get("skip"))
+        return _demand_log("newbatch", NB.plan(ST.get_profile(), b.get("products") or [], b.get("clusters") or [],
+                                               b.get("refs") or [], skip=b.get("skip")))
     except NB.DM.DemandError as e:
         raise OzonError(str(e))
 

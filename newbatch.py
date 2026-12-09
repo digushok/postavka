@@ -50,7 +50,7 @@ def excluded(rules, group, sku, day):
             continue
         if g is None and str(e.get("sku") or "*") not in ("*", str(sku)):
             continue
-        if str(e["from"]) <= day <= str(e["to"]):
+        if DM.excl_hit(e, day):                 # в «Новой партии» событие календаря всегда исключает дни
             return True
     return False
 
@@ -220,6 +220,8 @@ def plan(profile, products, clusters, refs, rules=None, today=None, path=None, s
     products = [dict(p) for p in products if p.get("sku")]
     if not products:
         raise DM.DemandError("Укажите товары новой партии (шаг 1)")
+    blocked = DM.blocked_clusters(rules, clusters, today)
+    skip = skip | set(blocked)
     warnings, profs = [], []
     c = DM.connect(path)
     try:
@@ -337,7 +339,7 @@ def plan(profile, products, clusters, refs, rules=None, today=None, path=None, s
     refs_out = [{k: p[k] for k in ("key", "start", "start_how", "peak", "ramp", "days", "sold", "share_days",
                                    "first_out")} | {"shares": {v: round(x * 100, 1) for v, x in p["shares"].items()},
                                                     "weight": round(w[p["key"]] / ws * 100)} for p in profs]
-    return {"mode": "new", "shop": shop, "rules": rules, "products": out, "refs": refs_out, "skip": sorted(skip),
-            "peak": round(peak, 1), "ramp": [round(x, 2) for x in ramp], "size": round(size),
+    return {"mode": "new", "shop": shop, "rules": rules, "products": out, "refs": refs_out, "skip": sorted(skip - set(blocked)),
+            "blocked": blocked, "peak": round(peak, 1), "ramp": [round(x, 2) for x in ramp], "size": round(size),
             "total": total, "days80": day_of(0.8, total), "days90": day_of(0.9, total),
             "uplift": uplift, "cancel_pct": cancel, "warnings": list(dict.fromkeys(warnings))}
