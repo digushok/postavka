@@ -2,7 +2,6 @@ import os
 import sys
 import tempfile
 
-import pytest
 from datetime import date, timedelta
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -280,5 +279,8 @@ def test_several_refs_average_and_journal():
 def test_is_date_with_time():
     assert NB.DM._is_date("2026-11-25 15:00") and NB.DM._is_date("2026-11-25")
     assert not NB.DM._is_date("2026-11-25 25:00") and not NB.DM._is_date("25.11.2026")
-    with pytest.raises(NB.DM.DemandError):
+    try:
         NB.DM.check_rules({"exclusions": [{"from": "2026-11-25", "to": "2026-11-26", "affects": "size"}]})
+        assert False, "affects: size должно быть ошибкой"
+    except NB.DM.DemandError:
+        pass
