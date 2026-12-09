@@ -1723,3 +1723,17 @@ async function init() {
 }
 init().then(() => checkUpdate(false, true)).catch((e) => toast(e.message, true));
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+
+// клик мимо окна (по затемнению) или Esc закрывает окно, как кнопка «Отмена»/«Закрыть»
+(() => {
+  const m = $("#modal");
+  const closeModal = () => {
+    if (m.classList.contains("hidden")) return;
+    const no = $("#modalNo"), yes = $("#modalYes");
+    (!no.classList.contains("hidden") ? no : yes).click();
+  };
+  let downOnBack = false; // выделение текста мышью из окна наружу — не закрываем
+  m.addEventListener("mousedown", (e) => { downOnBack = e.target === m; });
+  m.addEventListener("click", (e) => { if (e.target === m && downOnBack) closeModal(); downOnBack = false; });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeModal(); });
+})();
