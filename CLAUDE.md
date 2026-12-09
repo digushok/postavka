@@ -41,7 +41,7 @@
 - `static/` — интерфейс (один `app.js`). `fonts/DejaVuSans-Bold.ttf` — кириллица в PDF.
 
 ## Сервер пользователя
-- OpenMediaVault 8 (Debian 13, Intel Xeon E3-1225 (4 ядра), 8 ГБ, плата B75, amd64; до 12.2026 — Pentium E2180), контейнеры через плагин Compose в веб-интерфейсе (не из консоли).
+- OpenMediaVault 8 (Debian 13, Intel Xeon E3-1225 v5 (Skylake, 4 ядра, AVX2, графика P530 с Quick Sync), 8 ГБ DDR4, плата на чипсете C232/C236, amd64; до 12.2026 — Pentium E2180), контейнеры через плагин Compose в веб-интерфейсе (не из консоли).
 - `server/compose.yml`: порт `127.0.0.1:8767:8765`, данные `/srv/dev-disk-by-uuid-9e04cc1f-10cc-4f8f-a469-0c7579a5c598/config/postavka/data`,
   `stop_grace_period: 60s`. Доступ через Tailscale (контейнер `tailscale`): `https://kucha.tailc40790.ts.net:8443/`.
 - **`tailscale serve reset` делать нельзя** — там правило другого приложения (Ozon rFBS, порт 8766 и путь `/`).
