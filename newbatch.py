@@ -17,7 +17,9 @@
   4. образцы усредняются по дням с весом по свежести (ref_half_life_days); цены новой партии сравниваются
      с образцами (если карточки уже есть в «Статистике Ozon») — расхождение больше 10% — предупреждение;
   5. размер партии: сумма средних продаж образцов по дням 0 … target_days − 1, делённая на sell_through;
-  6. по объёмам: размер × доля, кратно коробке; количество, указанное пользователем, не меняется;
+  6. по объёмам: размер × доля, кратно коробке (или purchase_step); количество, указанное пользователем, не меняется;
+     если задано общее количество (total) — оно (кратно purchase_step) раскладывается по долям объёмов на те объёмы,
+     где количество не указано, методом наибольших остатков, кратно шагу каждого товара;
   7. по кластерам: спрос по заказам всех образцов (cluster_map, надбавки, мин. доли — как в «По спросу»),
      запаса нет — «долив» сводится к пропорции.
 """
@@ -321,8 +323,30 @@ def price_check(products, profs, w, path, shop, warnings):
                         + " — доли объёмов ненадёжны")
 
 
-def plan(profile, products, clusters, refs, rules=None, today=None, path=None, skip=None):
-    """products: [{sku, qty, name, box_size, multiple, boxes}] — новая партия (qty 0 — посчитать);
+def split_total(total, items):
+    """Разложить total по долям: items [(sku, доля, шаг)]. Кратно шагу каждого товара, методом наибольших остатков;
+    то, что не делится на шаги, — товару с наибольшей долей. Возвращает {sku: шт}."""
+    s = sum(x for _, x, _ in items)
+    if total <= 0 or not items or s <= 0:
+        return {sku: 0 for sku, _, _ in items}
+    want = {sku: total * x / s for sku, x, _ in items}
+    step = {sku: st for sku, _, st in items}
+    out = {sku: int(want[sku] // step[sku]) * step[sku] for sku in want}
+    left = total - sum(out.values())
+    while left > 0:
+        fit = [k for k in out if step[k] <= left]
+        if not fit:
+            break
+        k = max(fit, key=lambda k: ((want[k] - out[k]) / step[k], want[k]))
+        out[k] += step[k]
+        left -= step[k]
+    if left > 0:
+        out[max(want, key=want.get)] += left
+    return out
+
+
+def plan(profile, products, clusters, refs, rules=None, today=None, path=None, skip=None, total=None):
+    """total — сколько закупить всего (раскладывается по долям объёмов); products: [{sku, qty, name, box_size, multiple, boxes}] — новая партия (qty 0 — посчитать);
     refs — ключи групп-образцов из ozon_data."""
     rules = DM.check_rules(rules if rules is not None else (profile or {}).get("calc_rules") or {})
     today = today or date.today()
@@ -415,18 +439,31 @@ def plan(profile, products, clusters, refs, rules=None, today=None, path=None, s
             k += 1
         return k
 
-    # по объёмам: размер × доля, кратно коробке; заданное пользователем — как есть
+    # по объёмам: размер × доля, кратно коробке (или purchase_step); заданное пользователем — как есть
+    ps = int(rules["purchase_step"])
     rec = {}
     for p in products:
-        step = int(p.get("box_size") or 1) if p.get("multiple") else 1
+        p["step"] = int(p.get("box_size") or 1) if p.get("multiple") and p.get("box_size") else ps
         x = size * vshare.get(p["variant"], 0)
-        rec[p["sku"]] = int(round(x / step)) * step if step > 1 else int(round(x))
+        rec[p["sku"]] = int(round(x / p["step"])) * p["step"]
     for p in products:
         p["given"] = int(p.get("qty") or 0)
         p["qty"] = p["given"] or rec[p["sku"]]
+    total_in = None
+    if total:
+        total_in = int(round(float(total) / ps)) * ps
+        if total_in != int(float(total)):
+            warnings.append(f"Всего {int(float(total))} шт округлено до кратного {ps}: {total_in} шт")
+        free = [p for p in products if not p["given"]]
+        rest = total_in - sum(p["given"] for p in products)
+        if rest < 0:
+            warnings.append(f"Указанные вручную объёмы ({total_in - rest} шт) больше общего количества {total_in} шт")
+        split = split_total(max(0, rest), [(p["sku"], vshare.get(p["variant"], 0), p["step"]) for p in free])
+        for p in free:
+            p["qty"] = split[p["sku"]]
     price_check(products, profs, w, path, shop, warnings)
     total = sum(p["qty"] for p in products)
-    if any(p["given"] for p in products) and total and abs(total - size) / size > 0.25:
+    if (any(p["given"] for p in products) or total_in) and total and abs(total - size) / size > 0.25:
         warnings.append(f"Указано {total} шт, а по образцам на {T} дн. нужно ≈ {round(size)} шт — "
                         f"партия продастся примерно за {day_of(rules['sell_through'], total)} дн.")
     # спрос по кластерам — по заказам всех образцов
@@ -464,6 +501,7 @@ def plan(profile, products, clusters, refs, rules=None, today=None, path=None, s
                        "send": send.get(k, 0), "days_after": round(send.get(k, 0) / d, 1) if d > 0 else None,
                        "skip": k in skip}
         out.append({"sku": p["sku"], "variant": p["variant"], "share": round(vs * 100, 1), "qty": p["qty"],
+                    "step": p["step"],
                     "given": p["given"], "recommended": rec[p["sku"]], "send": send, "layouts": layouts,
                     "rows": rows, "level_days": 0, "cancel_pct": {}, "stock_date": None})
     cancel = {to: round(100 * a / t, 1) for to, (a, t) in canc.items() if t >= 5}
@@ -472,6 +510,7 @@ def plan(profile, products, clusters, refs, rules=None, today=None, path=None, s
                                                     "weight": round(w[p["key"]] / ws * 100)} for p in profs]
     return {"mode": "new", "shop": shop, "rules": rules, "products": out, "refs": refs_out, "skip": sorted(skip - set(blocked)),
             "blocked": blocked, "peak": round(peak, 1), "ramp": [round(x, 2) for x in ramp], "size": round(size),
-            "curve": [round(x, 1) for x in curve], "sold_target": round(sold_t),
+            "curve": [round(x, 1) for x in curve], "sold_target": round(sold_t), "total_in": total_in,
+            "purchase_step": ps,
             "total": total, "days80": day_of(0.8, total), "days90": day_of(0.9, total),
             "uplift": uplift, "cancel_pct": cancel, "warnings": list(dict.fromkeys(warnings))}
