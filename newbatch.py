@@ -291,13 +291,14 @@ def shares_window(G, rules, key, days, var, vars_, s0, warnings, next_start=None
     старта следующей партии; заказы в исключениях календаря/журнала (affects shares/both) не берутся — по времени заказа.
     Объём отсекается (дальше его дни — пропуск, только для него):
       • цены «перевернулись»: его цена ≥ цены следующего большего объёма или ≤ следующего меньшего (на старте было не
-        так); отсекается тот из пары, чья цена ушла от своей стартовой сильнее; день, когда цены сдвинулись у всех, — нет;
+        так); отсекаются оба объёма пары; день, когда цены сдвинулись у всех, — нет;
       • его распродажа: цена на tail_sale_pct %+ ниже его цены на старте;
       • «кончился»: по снимку остатков — меньше variant_low_units шт или дня спроса в большинстве кластеров, где был
         (или остаток < variant_out_pct % наибольшего); снимка нет — его доля в дне < variant_low_orders_pct % обычной
-        2 дня подряд (только объёмы ≥ 20 шт/день; не в день смены его цены и не когда упали все объёмы разом).
+        (обычная — по первым 5 дням окна) 2 дня подряд (только объёмы ≥ 20 шт/день; не в день смены его цены и не когда упали все объёмы разом).
     Своя цена ушла от стартовой > share_price_pct %, но не «перевернулась» — только пометка.
-    Защита: у объёма после отсечений < 4 дней или < 100 заказов — не отсекаем, пометка «ненадёжно».
+    Защита: у объёма после отсечений < 4 дней или < 100 заказов — «ненадёжно» (вес × 0,5); причина «кончился» — не
+    отсекаем, «перевернулись»/распродажа — отсекаем всё равно.
     Доли — _em_shares по ячейкам (объём, день) в окне."""
     log = []
 
@@ -368,6 +369,7 @@ def shares_window(G, rules, key, days, var, vars_, s0, warnings, next_start=None
     dem_cl = {v: {} for v in vars_}
     base_v = {v: [] for v in vars_}
     base_t = []
+    base_vt = {v: [] for v in vars_}                             # (шт объёма, шт всех) по дням, пока объём не отсечён
     last_p = {}
     stock = {v: {} for v in vars_}
     group_end = None
@@ -406,7 +408,7 @@ def shares_window(G, rules, key, days, var, vars_, s0, warnings, next_start=None
             sale_day.setdefault(v, d)
             if v not in cut:
                 cut[v] = (d, f"распродажа: цена {round(start_p[v])} → {round(p[v])} "
-                             f"({(p[v] / start_p[v] - 1) * 100:+.0f}% к старту)")
+                             f"({(p[v] / start_p[v] - 1) * 100:+.0f}% к старту)", "sale")
         # цены «перевернулись» с соседним объёмом
         cur = {v: p[v] or last_p.get(v) for v in vars_}
         for a, b in pairs:
@@ -415,10 +417,11 @@ def shares_window(G, rules, key, days, var, vars_, s0, warnings, next_start=None
             now_ok = cur[a] < cur[b]
             # «перевернулись» — был порядок (меньший объём дешевле), стал ≥; равенство с самого старта — не в счёт
             if not now_ok and was_ok.get((a, b)) and (p[a] or p[b]) and not all_moved:
-                da, db = abs(cur[a] / start_p[a] - 1), abs(cur[b] / start_p[b] - 1)
-                vic = a if da >= db else b              # отсекаем тот, чья цена ушла от своей стартовой сильнее
-                if vic not in cut:
-                    cut[vic] = (d, f"цены перевернулись: {a} {round(cur[a])} ≥ {b} {round(cur[b])}")
+                # отсекаем оба: покупатели одного уходят к соседу, доля соседа тоже искажена
+                why = f"цены перевернулись: {a} {round(cur[a])} ≥ {b} {round(cur[b])}"
+                for vic in (a, b):
+                    if vic not in cut:
+                        cut[vic] = (d, why, "price")
             was_ok[(a, b)] = now_ok
         # своя цена ушла от стартовой больше чем на 10% — пометка
         for v in priced:
@@ -443,9 +446,11 @@ def shares_window(G, rules, key, days, var, vars_, s0, warnings, next_start=None
                                                          or a < out_k * amax[v]):
                     out_day[v], out_how[v] = d, (f"остаток {round(a)} шт, есть в {len(pos & seen[v])} из "
                                                  f"{len(seen[v])} кластеров")
-            elif v not in out_day and len(base_v[v]) >= 2 and tot[d]:
-                avg_v = sum(base_v[v]) / len(base_v[v])
-                usual = sum(base_v[v]) / (sum(base_t) or 1)
+            elif v not in out_day and len(base_vt[v]) >= 2 and tot[d]:
+                # «обычная» доля и шт/день — по первым 5 дням окна: иначе обычная сползает вслед за падением
+                b5 = base_vt[v][:5]
+                avg_v = sum(a for a, _ in b5) / len(b5)
+                usual = sum(a for a, _ in b5) / (sum(t for _, t in b5) or 1)
                 sh = q[v][d] / tot[d]
                 sh2 = q[v][nxt] / tot[nxt] if nxt and tot.get(nxt) else None
                 all_down = avg_t and tot[d] < 0.5 * avg_t
@@ -455,10 +460,11 @@ def shares_window(G, rules, key, days, var, vars_, s0, warnings, next_start=None
             if v in out_day and out_day[v] == d:
                 note(d, v, f"кончился: {out_how[v]}")
                 if v not in cut:
-                    cut[v] = (d, f"кончился ({out_how[v]})")
+                    cut[v] = (d, f"кончился ({out_how[v]})", "out")
         for v in vars_:
             if v not in cut:
                 base_v[v].append(q[v][d])
+                base_vt[v].append((q[v][d], tot[d]))
                 for c, y in (qcl[v].get(d) or {}).items():
                     dem_cl[v][c] = dem_cl[v].get(c, 0.0) + y
         base_t.append(tot[d])
@@ -476,20 +482,26 @@ def shares_window(G, rules, key, days, var, vars_, s0, warnings, next_start=None
     if group_end:
         note(group_end[0], "", "конец окна: " + group_end[1])
     # защита: после отсечений у объёма < 4 дней или < 100 заказов — не отсекаем, «ненадёжно»
-    unreliable = {}
+    unreliable, n_days = {}, {}
     for v in vars_:
         mine = [d for d in win if v not in cut or d < cut[v][0]]
         n_q = sum(q[v][d] for d in mine)
         if v in cut:
             note(cut[v][0], v, f"отсечён: {cut[v][1]}")
-            if len(mine) < 4 or n_q < 100:
+            if (len(mine) < 4 or n_q < 100) and cut[v][2] == "out":
+                # «кончился» — признак менее надёжный: при коротком остатке окна не режем
                 note(cut[v][0], v, f"не отсекаем: осталось бы {len(mine)} дн. и {round(n_q)} заказов — ненадёжно")
                 del cut[v]
                 unreliable[v] = f"окно {len(mine)} дн., {round(n_q)} шт"
+            elif len(mine) < 4 or n_q < 100:
+                # цены перевернулись / распродажа объёма — дни искажены, режем всегда; короткое окно — «ненадёжно»
+                note(cut[v][0], v, f"окно короткое: {len(mine)} дн. и {round(n_q)} заказов — ненадёжно"
+                     + ("; дней в окне нет — доля только из других образцов" if not mine else ""))
         mine = [d for d in win if v not in cut or d < cut[v][0]]
         n_q = sum(q[v][d] for d in mine)
         if v not in unreliable and (len(mine) < 4 or n_q < 100):
             unreliable[v] = f"окно {len(mine)} дн., {round(n_q)} шт"
+        n_days[v] = len(mine)
     cells = {(v, d): q[v][d] for v in vars_ for d in win if v not in cut or d < cut[v][0]}
     shares = _em_shares(cells, vars_)
     shares = {v: shares.get(v, 0.0) for v in vars_}
@@ -530,7 +542,7 @@ def shares_window(G, rules, key, days, var, vars_, s0, warnings, next_start=None
                 "sale": dn(sale_day[v]) if v in sale_day else None, "sale_flag": sale_flag.get(v, False),
                 "cut": dn(cut[v][0]) if v in cut else None, "cut_why": cut[v][1] if v in cut else None,
                 "moved": dn(moved_note[v]) if v in moved_note else None,
-                "unreliable": unreliable.get(v),
+                "unreliable": unreliable.get(v), "days": n_days.get(v, 0),
                 "usual": round(usual[v]) if usual.get(v) else None,
                 "start_price": round(start_p[v]) if start_p.get(v) else None} for v in vars_}
     for x in log:
@@ -732,14 +744,16 @@ def profile_of(G, rules, key, today, warnings, c=None, shop=None, evs=None):
         k0, why = so
         head = fill_gaps(raw[:k0])
         tail_n = head[-3:]
-        level = sum(tail_n) / len(tail_n)
+        # не выше последнего полного дня: иначе досчитанный день выше реального и кривая скачет вверх
+        level = min(head[-1], sum(tail_n) / len(tail_n))
         decay = float(rules["soldout_decay"])
         curve = head + [level * decay ** (j + 1) for j in range(D - k0)]
         filled = filled[:k0] + [True] * (D - k0)
         T = min(int(rules["target_days"]), D)
         if k0 < T:
             warnings.append(f"Группа {key}: продажи образца с д{k0} — не обычный спрос ({why}); дни д{k0}…д{T - 1} "
-                            f"досчитаны: уровень {level:.0f} шт/день × {decay:g} в день")
+                            f"досчитаны: уровень {level:.0f} шт/день (меньшее из последнего полного дня и "
+                            f"среднего трёх последних) × {decay:g} в день")
     else:
         curve = fill_gaps(raw)
     gaps = sum(filled[:D - young]) if not so else sum(filled)
@@ -845,7 +859,11 @@ def split_total(total, items):
 def plan(profile, products, clusters, refs, rules=None, today=None, path=None, skip=None, total=None):
     """total — сколько закупить всего (раскладывается по долям объёмов); products: [{sku, qty, name, box_size, multiple, boxes}] — новая партия (qty 0 — посчитать);
     refs — ключи групп-образцов из ozon_data."""
-    rules = DM.check_rules(rules if rules is not None else (profile or {}).get("calc_rules") or {})
+    raw_rules = rules if rules is not None else (profile or {}).get("calc_rules") or {}
+    rules = DM.check_rules(raw_rules)
+    # откуда взяты правила размера — видно в окне результата
+    size_rules = {k: {"value": rules[k], "src": "настройка магазина" if k in raw_rules else "по умолчанию"}
+                  for k in ("target_days", "sell_through", "soldout_decay")}
     today = today or date.today()
     path = path or DM.db_path(profile)
     shop, _ = DM.pick_shop(path, profile)
@@ -927,6 +945,8 @@ def plan(profile, products, clusters, refs, rules=None, today=None, path=None, s
             warnings.append(f"Группа {p['key']}: доли объёмов ненадёжны ({p['share_why']}) — вес этого образца "
                             f"в долях уменьшен до {round(p['share_k'] * 100)}%")
         for v, x in p["shares"].items():
+            if not p["variants"][v].get("days"):      # после отсечений дней не осталось — доля только из других
+                continue
             uk = 0.5 if p["variants"][v].get("unreliable") else 1.0
             shares.setdefault(v, []).append((x, w[p["key"]] * p["share_k"] * uk))
     # объёмы новой партии
@@ -936,6 +956,11 @@ def plan(profile, products, clusters, refs, rules=None, today=None, path=None, s
     vshare = {}
     for v in new_vars:
         xs = shares.get(v)
+        if not xs and v and any(v in p["variants"] for p in profs):
+            warnings.append(f"{v}: доля не посчитана — во всех образцах его дни отсечены (цены, распродажа). "
+                            f"Задайте количество вручную")
+            vshare[v] = 0.0
+            continue
         if not xs:
             warnings.append(f"Объёма {v or '(не понятен по названию)'} нет в образцах — его доля не посчитана")
             vshare[v] = 0.0
@@ -1047,6 +1072,7 @@ def plan(profile, products, clusters, refs, rules=None, today=None, path=None, s
             "shares_avg": {v: round(sum(a * b for a, b in xs) / sum(b for _, b in xs) * 100, 1)
                            for v, xs in sorted(shares.items(), key=lambda kv: vol_key(kv[0]))},
             "curve": [round(x, 1) for x in curve], "sold_target": round(sold_t), "total_in": total_in,
+            "size_rules": size_rules,
             "purchase_step": ps,
             "total": total, "days80": day_of(0.8, total), "days90": day_of(0.9, total),
             "uplift": uplift, "cancel_pct": cancel, "warnings": list(dict.fromkeys(warnings))}

@@ -170,15 +170,17 @@ def _ref(r, key):
     return next(x for x in r["refs"] if x["key"] == key)
 
 
-def test_micro11_price_inversion_cuts_only_that_volume():
-    """Правило 1: 64 ГБ дороже 128 ГБ с д7 — отсечён с д7; 256 ГБ (2300) дороже 512 ГБ (2039) — с д8;
-    32 ГБ 1359 → 1549 — не отсекается, только пометка «цена менялась»."""
+def test_micro11_price_inversion_cuts_both_volumes():
+    """Правило 1 (2.13.2): цены перевернулись — отсекаются оба объёма пары (покупатели одного уходят к соседу:
+    на д8 128 ГБ взял 63% заказов оставшихся объёмов при обычных ~53%). 64 и 128 ГБ — с д7, 256 и 512 ГБ — с д8,
+    причина у обоих одна. 32 ГБ 1359 → 1549 — не отсекается, только пометка «цена менялась»."""
     x = _ref(_real([RB.MICRO11], ["11микро"]), "11микро")
     v = x["variants"]
-    assert v["64 ГБ"]["cut"] == 7 and "64 ГБ 1950 ≥ 128 ГБ 1829" in v["64 ГБ"]["cut_why"]
-    assert v["256 ГБ"]["cut"] == 8 and "256 ГБ 2300 ≥ 512 ГБ 2039" in v["256 ГБ"]["cut_why"]
+    for a, d, why in (("64 ГБ", 7, "64 ГБ 1950 ≥ 128 ГБ 1829"), ("128 ГБ", 7, "64 ГБ 1950 ≥ 128 ГБ 1829"),
+                      ("256 ГБ", 8, "256 ГБ 2300 ≥ 512 ГБ 2039"), ("512 ГБ", 8, "256 ГБ 2300 ≥ 512 ГБ 2039")):
+        assert v[a]["cut"] == d and v[a]["cut_why"] == "цены перевернулись: " + why, a
     assert v["32 ГБ"]["cut"] is None and v["32 ГБ"]["moved"] == 5
-    assert v["128 ГБ"]["cut"] is None                        # 128 = 256 на д0 было с самого старта — не в счёт
+    assert v["1 ТБ"]["cut"] is None
     assert any(l["v"] == "32 ГБ" and "цена менялась: 1359 → 1549" in l["text"] for l in x["log"])
 
 
@@ -192,39 +194,50 @@ def test_micro11_batch_sale_from_d12():
 
 
 def test_micro11_shares_64_not_understated():
-    """64 ГБ ≈ 26% (ручной расчёт д1–6: 15,9 / 25,9 / 32,1 / 14,5 / 7,0 / 4,7), а не 20–22%."""
-    sh = _ref(_real([RB.MICRO11], ["11микро"]), "11микро")["shares"]
-    assert abs(sh["64 ГБ"] - 25.9) < 1
-    want = {"32 ГБ": 15.9, "128 ГБ": 32.1, "256 ГБ": 14.5, "512 ГБ": 7.0, "1 ТБ": 4.7}
-    for v, x in want.items():
-        assert abs(sh[v] - x) < 2.5, (v, sh)
+    """Доли ≈ 15,2 / 25,9 / 31,8 / 15,9 / 6,1 / 5,1 (ручной расчёт д1–6: 15,9 / 25,9 / 32,1 / 14,5 / 7,0 / 4,7).
+    64 ГБ по заказам «кончился» не ставится — доли от правки «кончился» не меняются."""
+    x = _ref(_real([RB.MICRO11], ["11микро"]), "11микро")
+    sh = x["shares"]
+    want = {"32 ГБ": 15.2, "64 ГБ": 25.9, "128 ГБ": 31.8, "256 ГБ": 15.9, "512 ГБ": 6.1, "1 ТБ": 5.1}
+    for v, w in want.items():
+        assert abs(sh[v] - w) < 0.3, (v, sh)
+    assert all(i["out"] is None for i in x["variants"].values())
 
 
 def test_micro10_1111_excluded_and_next_batch():
     """Правило 3: д3 = 11.11 (both) — не в долях и не в кривой. Д9 — старт 11микро: дальше не считаем.
-    64 ГБ 1799 < 128 ГБ 2157 — не отсечён по цене; «кончился» по доле на д8. 256 ГБ = 512 ГБ (2199) с д4 —
-    «перевернулись», но у него осталось бы 3 дн. — не отсекаем, «ненадёжно» (правило 6)."""
+    64 ГБ 1799 < 128 ГБ 2157 — не отсечён по цене; «кончился» по доле на д6 (обычная доля — по первым 5 дням окна).
+    256 ГБ = 512 ГБ (2199) с д4 — «перевернулись»: отсекаются оба всегда, окно 3 дн. — «ненадёжно» (правило 6)."""
     r = _real([RB.MICRO10, RB.MICRO11], ["10микро"])
     x = _ref(r, "10микро")
     assert not x["daily"][3]["use"] and x["daily"][3]["why"] == "11.11" and x["filled"][3]
     assert x["next_batch"]["key"] == "11микро" and x["next_batch"]["day"] == 9
     v = x["variants"]
-    assert v["64 ГБ"]["out"] == 8 and "доля в дне" in v["64 ГБ"]["out_how"]
+    assert v["64 ГБ"]["out"] == 6 and v["64 ГБ"]["out_how"] == "доля в дне 6.2% при обычной 24.1%"
+    assert v["64 ГБ"]["cut"] == 6
     assert v["64 ГБ"]["moved"] == 4                         # цена 1499 → 1799 — только пометка
-    assert v["256 ГБ"]["cut"] is None and v["256 ГБ"]["unreliable"]
-    assert any("256 ГБ" == l["v"] and "не отсекаем" in l["text"] for l in x["log"])
+    for a in ("256 ГБ", "512 ГБ"):
+        assert v[a]["cut"] == 4 and v[a]["unreliable"] and v[a]["days"] == 3, a
+        assert any(a == l["v"] and "окно короткое" in l["text"] for l in x["log"])
+    assert not any("не отсекаем" in l["text"] for l in x["log"])
+    want = {"32 ГБ": 12.3, "64 ГБ": 23.7, "128 ГБ": 29.7, "256 ГБ": 20.7, "512 ГБ": 8.2, "1 ТБ": 5.4}
+    for a, w in want.items():
+        assert abs(x["shares"][a] - w) < 0.3, (a, x["shares"])
 
 
 def test_sd5_journal_event_cuts_window_by_hour():
     """Правило 3: событие журнала «5 сд» с 25.11.2026 15:00 — окно долей 22.11 – 25.11 до 15:00 (≈1 650 заказов),
-    д4 и дальше не в долях и не в размере; доли ≈ 9,4 / 13,6 / 29,6 / 20,8 / 14,8 / 6,9 / 4,8%."""
+    д4 и дальше не в долях и не в размере. 256 ГБ 3599 ≥ 512 ГБ 3449 на д3 — оба отсечены с д3 (2.13.2), «ненадёжно».
+    Доли ≈ 9,5 / 13,1 / 28,2 / 22,4 / 15,1 / 6,9 / 4,9% (до 2.13.2 д3 у 256/512 оставался: 9,8 / 13,4 / 28,9 / 21,0 …)."""
     r = _real([RB.SD5], ["5сд"], events=EV_5SD)
     x = _ref(r, "5сд")
     assert [d["use"] for d in x["daily"][:5]] == [True, True, True, True, False]
     assert 1550 < sum(d["total"] for d in x["daily"][:4]) < 1750
-    want = {"32 ГБ": 9.4, "64 ГБ": 13.6, "128 ГБ": 29.6, "256 ГБ": 20.8, "512 ГБ": 14.8, "1 ТБ": 6.9, "2 ТБ": 4.8}
+    want = {"32 ГБ": 9.5, "64 ГБ": 13.1, "128 ГБ": 28.2, "256 ГБ": 22.4, "512 ГБ": 15.1, "1 ТБ": 6.9, "2 ТБ": 4.9}
     for v, w in want.items():
-        assert abs(x["shares"][v] - w) < 1.2, (v, x["shares"])
+        assert abs(x["shares"][v] - w) < 0.3, (v, x["shares"])
+    for a in ("256 ГБ", "512 ГБ"):
+        assert x["variants"][a]["cut"] == 3 and x["variants"][a]["unreliable"], a
     assert x["soldout"] == 3 and "исключение до конца образца" in x["soldout_why"]
     assert x["filled"][3:14] == [True] * 11
 
@@ -264,7 +277,7 @@ def test_unreliable_volume_weight_halved():
 
 
 def test_out_by_share_needs_two_days():
-    """Правило 5: 64 ГБ у 11микро на д10 — доля 3,3% (< 15% обычной), но на д11 — 6,5%, и на д10 менялась его
+    """Правило 5: 64 ГБ у 11микро на д10 — доля 3,3% (< 30% обычной), но на д11 — 6,5%, и на д10 менялась его
     цена (2300 → 1650): по заказам «кончился» не ставится (по снимкам остатков — может)."""
     x = _ref(_real([RB.MICRO11], ["11микро"]), "11микро")
     assert x["variants"]["64 ГБ"]["out"] is None
@@ -284,3 +297,48 @@ def test_is_date_with_time():
         assert False, "affects: size должно быть ошибкой"
     except NB.DM.DemandError:
         pass
+
+
+def test_out_by_share_usual_from_first_5_days():
+    """2.13.2: «обычная доля» для «кончился» без снимков — по первым 5 дням окна (не сползает вслед за падением),
+    порог 30%. 10микро: 64 ГБ — на д6 (6,2% при обычной ~24%), а не на д8. С правками 1 и 3 вместе среднее
+    11микро + 10микро: 64 ГБ ≈ 25% (было 22,0%)."""
+    assert NB.DM.DEFAULT_RULES["variant_low_orders_pct"] == 30
+    r = _real([RB.MICRO11, RB.MICRO10], ["11микро", "10микро"])
+    assert _ref(r, "10микро")["variants"]["64 ГБ"]["out"] == 6
+    assert abs(r["shares_avg"]["64 ГБ"] - 25) < 0.5, r["shares_avg"]
+
+
+def test_volume_without_days_share_from_other_refs():
+    """Правило 6 (2.13.2): у объёма после отсечения по цене 0 дней — его доля только из других образцов;
+    других нет — «доля не посчитана, задайте вручную». (На реальных данных 0 дней почти не бывает — переворот
+    виден не раньше второго дня окна, поэтому окно подменяем.)"""
+    orig = NB.shares_window
+
+    def fake(G, rules, key, *a, **k):
+        sw = orig(G, rules, key, *a, **k)
+        if key == "10микро":
+            sw["info"]["256 ГБ"]["days"] = 0
+        return sw
+
+    NB.shares_window = fake
+    try:
+        r = _real([RB.MICRO10, RB.MICRO11], ["10микро"])
+        assert "256 ГБ" not in r["shares_avg"]
+        assert any("256 ГБ: доля не посчитана" in w and "вручную" in w for w in r["warnings"])
+        r2 = _real([RB.MICRO11, RB.MICRO10], ["11микро", "10микро"])
+        assert abs(r2["shares_avg"]["256 ГБ"] - _ref(r2, "11микро")["shares"]["256 ГБ"]) < 0.2
+    finally:
+        NB.shares_window = orig
+
+
+def test_soldout_level_not_above_last_full_day():
+    """Досчёт после «распродан»: уровень = min(последний полный день, среднее трёх последних) × soldout_decay.
+    11микро: д7–9 = 720 / 461 / 371 → д10 = 371 × 0,93 ≈ 345 (было 481); размер при target_days 11 ≈ 5 900 (было 6 064)."""
+    r = _real([RB.MICRO11], ["11микро"], rules={"target_days": 11})
+    x = _ref(r, "11микро")
+    assert x["soldout"] == 10 and abs(x["curve"][10] - 371 * 0.93) < 1
+    assert all(x["curve"][k + 1] <= x["curve"][k] for k in range(9, 13))
+    assert 5850 < r["size"] < 6000
+    assert r["size_rules"]["target_days"] == {"value": 11, "src": "настройка магазина"}
+    assert r["size_rules"]["sell_through"]["src"] == "по умолчанию"
