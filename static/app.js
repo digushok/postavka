@@ -43,6 +43,28 @@ function lsGet(k) { try { return JSON.parse(localStorage.getItem(k)); } catch (e
 function lsSet(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* нет хранилища */ } }
 const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 const addDays = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return ymd(d); };
+// «Новая партия»: пометка объёма образца — кончился (долю увеличить) / распродажа хвоста (долю уменьшить)
+const nbMark = (x, v) => {
+  const i = (x.variants || {})[v] || {};
+  const out = i.out ? ` <span class="${v === x.first_out ? "warn-text" : "muted"}" title="${i.out_how === "заказы" ? "Снимка остатков нет — доля объёма в заказах упала вдвое при той же цене" : "Пропал из больше чем половины кластеров, где был, или остаток ниже порога"}">· ${v === x.first_out ? "кончился первым" : "кончился"} на ${i.out}-й день${v === x.first_out ? " — долю увеличить" : ""}</span>` : "";
+  const sale = i.sale ? ` <span class="warn-text" title="Цена ниже ${(APP.profile.calc_rules || {}).tail_sale_pct || 70}% обычной (${i.usual || "?"} ₽)">· хвост со скидкой с ${i.sale}-го дня — долю уменьшить</span>` : "";
+  return out + sale;
+};
+// «Новая партия»: доли объёмов образца по дням от старта — где доля начинает проседать
+const nbDaily = (x) => {
+  if (!x.daily || !x.daily.length) return "";
+  const vs = Object.keys(x.shares);
+  const cell = (c) => {
+    if (!c) return "";
+    const st = c.stock != null ? `<div class="muted">${fmt(c.stock)} шт · ${c.cl} кл.</div>` : "";
+    return `<b>${c.share == null ? "—" : `${String(c.share).replace(".", ",")}%`}</b> <span class="muted">${fmt(c.q)}</span><div class="${c.off ? "warn-text" : "muted"}">${c.price ? fmt(c.price) + " ₽" : ""}</div>${st}`;
+  };
+  return `<details class="nb-daily"><summary class="small">Доли объёмов по дням — ${esc(x.key)}</summary>
+    <p class="muted small">В ячейке: доля объёма в заказах дня, штук; медианная цена продавца (красным — не как обычно, больше ±${(APP.profile.calc_rules || {}).share_price_pct || 10}%); остаток по кластерам — штук и в скольких кластерах есть (если есть снимок). Серые строки в доли не взяты.</p>
+    <div class="scroll" style="max-height:50vh"><table class="grid small"><thead><tr><th>День</th><th class="r">Заказов</th>${vs.map((v) => `<th>${esc(v)}</th>`).join("")}<th>В доли</th></tr></thead><tbody>
+    ${x.daily.map((d) => `<tr class="${d.use ? "" : "muted"}"><td class="full" data-l="День"><b>${d.n}</b> <span class="muted">${esc(dmy(d.date).slice(0, 5))}</span></td><td class="r" data-l="Заказов">${fmt(d.total)}</td>${vs.map((v) => `<td data-l="${esc(v)}">${cell(d.v[v])}</td>`).join("")}<td data-l="В доли">${d.use ? "да" : esc(d.why || "нет")}</td></tr>`).join("")}
+    </tbody></table></div></details>`;
+};
 const dmy = (d) => (d ? String(d).split("-").reverse().join(".") : "");
 const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
 
@@ -1510,8 +1532,10 @@ function demandHtml(r) {
   const newHead = isNew ? `<h3 class="dm-wide">Новая партия</h3>
     <p class="small">Образцы — прошлые партии: старт — первый день, когда цена продавца стала ниже первой на ${R.promo_drop_pct}% (или дата из launch_dates).</p>
     <div class="scroll"><table class="grid"><thead><tr><th>Партия</th><th>Старт</th><th class="r">Пик, шт/день</th><th>Разгон д1/д2/д3</th><th class="r">Продано за ${R.max_days} дн.</th><th>Доли объёмов</th><th class="r">Вес</th></tr></thead><tbody>
-    ${r.refs.map((x) => `<tr><td class="full ttl"><b>${esc(x.key)}</b></td><td data-l="Старт">${esc(dmy(x.start))} <span class="muted small">${esc(x.start_how)}</span></td><td class="r" data-l="Пик, шт/день">${f1(x.peak)}</td><td data-l="Разгон">${x.ramp.map((v) => (v == null ? "—" : Math.round(v * 100) + "%")).join(" / ")}</td><td class="r" data-l="Продано">${fmt(x.sold)}${x.gaps ? `<div class="muted small" title="Дни без товара или исключённые календарём — досчитаны по соседним дням">${x.gaps} дн. досчитано</div>` : ""}</td><td class="small" data-l="Доли">${Object.entries(x.shares).map(([v, s]) => `${esc(v)} ${pc(s)}`).join(", ")}${x.first_out ? ` <span class="warn-text">· первым кончился ${esc(x.first_out)}</span>` : ""}</td><td class="r" data-l="Вес">${x.weight}%</td></tr>`).join("")}
+    ${r.refs.map((x) => `<tr><td class="full ttl"><b>${esc(x.key)}</b></td><td data-l="Старт">${esc(dmy(x.start))} <span class="muted small">${esc(x.start_how)}</span></td><td class="r" data-l="Пик, шт/день">${f1(x.peak)}</td><td data-l="Разгон">${x.ramp.map((v) => (v == null ? "—" : Math.round(v * 100) + "%")).join(" / ")}</td><td class="r" data-l="Продано">${fmt(x.sold)}${x.gaps ? `<div class="muted small" title="Дни без товара или исключённые календарём — досчитаны по соседним дням">${x.gaps} дн. досчитано</div>` : ""}</td><td class="small" data-l="Доли">${Object.entries(x.shares).map(([v, s]) => `<div style="white-space:nowrap">${esc(v)} <b>${pc(s)}</b>${nbMark(x, v)}</div>`).join("")}<div class="muted">по ${x.share_days} дн.${x.cut ? ` (до ${x.cut}-го дня)` : ""}</div></td><td class="r" data-l="Вес">${x.weight}%</td></tr>`).join("")}
+    ${r.refs.length > 1 ? `<tr><td class="full ttl"><b>Среднее по образцам</b> <span class="muted small">с весом</span></td><td></td><td></td><td></td><td></td><td class="small" data-l="Доли">${Object.entries(r.shares_avg || {}).map(([v, s]) => `<div style="white-space:nowrap">${esc(v)} <b>${pc(s)}</b></div>`).join("")}</td><td></td></tr>` : ""}
     </tbody></table></div>
+    ${r.refs.map(nbDaily).join("")}
     <p class="small">По образцам за ${R.target_days} дн. от старта продаётся ≈ <b>${fmt(r.sold_target)} шт</b> — сумма средних продаж по дням: ${(r.curve || []).slice(0, R.target_days).map((v, k) => `<span title="день ${k}" style="white-space:nowrap">д${k} ${fmt(Math.round(v))}</span>`).join(", ")}. Чтобы к ${R.target_days}-му дню продалось ${Math.round(R.sell_through * 100)}%, нужно ≈ <b>${fmt(r.size)} шт</b>. Итого в партии <b>${fmt(r.total)} шт</b>: 80% продастся примерно к ${r.days80}-му дню, 90% — к ${r.days90}-му. <span class="muted">Пик ≈ ${f1(r.peak)} шт/день, разгон ${r.ramp.map((v) => Math.round(v * 100) + "%").join(" / ")} — для справки.</span></p>
     <div class="scroll"><table class="grid"><thead><tr><th>Товар</th><th class="r">Доля</th><th class="r">По расчёту</th><th class="r">В партии</th></tr></thead><tbody>
     ${P.map((p) => `<tr><td class="full ttl"><b title="${esc(full(p))}">${esc(lbl(p))}</b></td><td class="r" data-l="Доля">${pc(p.share)}</td><td class="r" data-l="По расчёту">${fmt(p.recommended)}</td><td class="r" data-l="В партии">${r.st ? `<input type="number" class="nb-qty" data-sku="${esc(p.sku)}" min="0" step="${p.step || 1}" value="${p.qty}" style="width:96px;text-align:right">` : `<b>${fmt(p.qty)}</b>`}${p.given ? ' <span class="muted small">указано</span>' : ""}</td></tr>`).join("")}
