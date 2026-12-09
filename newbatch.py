@@ -8,13 +8,15 @@
 Ход расчёта:
   1. старт продаж группы = первый день, когда товар продан по акционной цене: цена продавца хотя бы на
      promo_drop_pct % ниже цены первой продажи (или дата из launch_dates);
-  2. по каждой группе-образцу от старта: продажи по дням (без исключённых дней и дней без наличия),
-     пик = медиана 3 лучших дней за max_days, разгон = первые 3 дня как доля пика;
-  3. доли объёмов — по дням, когда в наличии были все объёмы (если остатков нет — до дня, когда
-     первый объём перестал продаваться); объём, кончившийся первым, — предупреждение;
-  4. образцы усредняются с весом по свежести (ref_half_life_days); цена новой партии считается такой же;
-  5. размер партии: продажи за target_days (разгон + пик) / sell_through — тогда к target_days продано
-     sell_through партии;
+  2. по каждой группе-образцу от старта: реальные продажи по дням 0, 1, 2… (кривая партии). День, исключённый
+     календарём или без товара, остаётся на своём месте пропуском и досчитывается по соседним дням (между ними —
+     по прямой, в конце — средним двух последних известных); пик (медиана 3 лучших дней) и разгон — для справки;
+  3. доли объёмов — по дням, когда в наличии были все объёмы: объём «кончился», когда его нет в большинстве
+     кластеров, где он был на старте, или осталось меньше variant_out_pct % начального остатка (если остатков
+     нет — до дня, когда первый объём перестал продаваться); объём, кончившийся первым, — предупреждение;
+  4. образцы усредняются по дням с весом по свежести (ref_half_life_days); цены новой партии сравниваются
+     с образцами (если карточки уже есть в «Статистике Ozon») — расхождение больше 10% — предупреждение;
+  5. размер партии: сумма средних продаж образцов по дням 0 … target_days − 1, делённая на sell_through;
   6. по объёмам: размер × доля, кратно коробке; количество, указанное пользователем, не меняется;
   7. по кластерам: спрос по заказам всех образцов (cluster_map, надбавки, мин. доли — как в «По спросу»),
      запаса нет — «долив» сводится к пропорции.
@@ -106,11 +108,35 @@ def _load_group(c, shop, key):
         f"       COALESCE(p.cluster_from, '') "
         f"FROM hist_posting_item i LEFT JOIN hist_posting p ON p.shop = i.shop AND p.posting_number = i.posting_number "
         f"WHERE i.shop = ? AND i.scheme = 'FBO' AND i.sku IN ({q}) ORDER BY 3", (shop, *skus)).fetchall()
-    stock = {}
-    for sku, d, a in c.execute(f"SELECT sku, date_msk, SUM(available) FROM snap_stock_cluster "
-                               f"WHERE shop = ? AND sku IN ({q}) GROUP BY 1, 2", (shop, *skus)):
-        stock.setdefault(str(sku), {})[d] = a or 0
-    return {"skus": [str(s) for s in skus], "orders": orders, "stock": stock}
+    stock, by_cl = {}, {}
+    for sku, d, cl, a in c.execute(f"SELECT sku, date_msk, cluster_name, SUM(available) FROM snap_stock_cluster "
+                                   f"WHERE shop = ? AND sku IN ({q}) GROUP BY 1, 2, 3", (shop, *skus)):
+        stock.setdefault(str(sku), {})
+        stock[str(sku)][d] = stock[str(sku)].get(d, 0) + (a or 0)
+        by_cl.setdefault(str(sku), {}).setdefault(d, {})[cl] = a or 0
+    return {"skus": [str(s) for s in skus], "orders": orders, "stock": stock, "stock_cl": by_cl}
+
+
+def fill_gaps(vals):
+    """Пропуски (None) — по соседним дням: между известными — по прямой, в конце — среднее двух последних
+    известных, в начале — первое известное. Индексы дней не сдвигаются."""
+    known = [i for i, v in enumerate(vals) if v is not None]
+    if not known:
+        return [0.0] * len(vals)
+    out = list(vals)
+    for i, v in enumerate(vals):
+        if v is not None:
+            continue
+        prev = max((k for k in known if k < i), default=None)
+        nxt = min((k for k in known if k > i), default=None)
+        if prev is not None and nxt is not None:
+            out[i] = vals[prev] + (vals[nxt] - vals[prev]) * (i - prev) / (nxt - prev)
+        elif prev is not None:
+            last = [vals[k] for k in known if k < i][-2:]
+            out[i] = sum(last) / len(last)
+        else:
+            out[i] = vals[nxt]
+    return out
 
 
 def start_of(G, rules, key, warnings):
@@ -173,11 +199,38 @@ def profile_of(G, rules, key, today, warnings):
     for k in range(3):
         d = (s0 + timedelta(days=k)).isoformat()
         ramp.append(min(1.0, tot[d] / peak) if d in tot and peak else None)
+    # кривая партии: продажи по дням от старта; пропуски (календарь, нет товара, образец моложе) — по соседним
+    all_days = [(s0 + timedelta(days=k)).isoformat() for k in range(D)]
+    raw = [tot.get(d) for d in all_days]
+    curve = fill_gaps(raw)
+    gaps = sum(1 for v in raw if v is None)
+    young = sum(1 for d in all_days if d >= today.isoformat())
     # доли объёмов: дни, когда все объёмы в наличии; без остатков — пока продаются все
     out_day = {}
+    scl = G.get("stock_cl") or {}
+    out_k = float(rules["variant_out_pct"]) / 100
     for v in vars_:
         ss = [s for s in G["skus"] if var[s] == v]
-        if has_stock:
+        if has_stock and any(scl.get(s) for s in ss):
+            # объём «кончился»: нет в большинстве кластеров, где был на старте, или осталось мало от начального
+            def snap(d):
+                cl = {}
+                for s in ss:
+                    for name, a in (scl.get(s, {}).get(d) or {}).items():
+                        cl[name] = cl.get(name, 0) + a
+                return cl
+            first = [snap(d) for d in days[:3] if any(scl.get(s, {}).get(d) for s in ss)]
+            n0 = max((sum(1 for a in x.values() if a > 0) for x in first), default=0)
+            a0 = max((sum(x.values()) for x in first), default=0)
+            gone = []
+            for d in days:
+                x = snap(d)
+                if not x:
+                    continue
+                n, a = sum(1 for y in x.values() if y > 0), sum(x.values())
+                if a <= 0 or (n0 and n < n0 / 2) or (a0 and a < out_k * a0):
+                    gone.append(d)
+        elif has_stock:
             gone = [d for d in days if all(st.get(s) and not in_stock(s, d) for s in ss)]
         else:
             last = max((d for d in days if any(by_day[d].get(s) for s in ss)), default=None)
@@ -198,10 +251,74 @@ def profile_of(G, rules, key, today, warnings):
         warnings.append(f"Группа {key}: первым кончился {first_out} (на {k}-й день) — его доля в образце может быть "
                         f"занижена; доли посчитаны до этого дня")
     sold = sum(tot.values())
+    # цены образца по объёмам: первая продажа и на старте (медиана цен продавца в дни 0–2)
+    first_p, start_p = {}, {}
+    for sku, d, _, price, *_ in G["orders"]:
+        if not price:
+            continue
+        v = var.get(str(sku))
+        first_p.setdefault(v, price)
+        if start <= d < (s0 + timedelta(days=3)).isoformat():
+            start_p.setdefault(v, []).append(price)
+    start_p = {v: sorted(x)[len(x) // 2] for v, x in start_p.items()}
     return {"key": key, "start": start, "start_how": how, "peak": round(peak, 1), "ramp": ramp,
             "days": len(good), "sold": round(sold), "shares": {v: units[v] / su for v in vars_},
-            "share_days": len(share_days), "first_out": first_out,
+            "share_days": len(share_days), "first_out": first_out, "curve": curve, "gaps": gaps - young,
+            "young": young, "prices": {"first": first_p, "start": start_p},
             "age": (today - s0).days, "cluster_orders": G["orders"]}
+
+
+def _avg_price(profs, w, kind):
+    out = {}
+    for p in profs:
+        for v, x in p["prices"][kind].items():
+            out.setdefault(v, []).append((x, w[p["key"]]))
+    return {v: sum(a * b for a, b in xs) / sum(b for _, b in xs) for v, xs in out.items()}
+
+
+def price_check(products, profs, w, path, shop, warnings):
+    """Цены новой партии против образцов: уровень и разрывы между соседними объёмами (больше 10% — предупреждение).
+    Цена новой карточки — последняя цена с акциями продавца из «Статистики Ozon», если карточка там уже есть."""
+    skus = [p["sku"] for p in products if str(p["sku"]).isdigit()]
+    new = {}
+    if skus:
+        try:
+            c = DM.connect(path)
+            try:
+                if _has_table(c, "snap_price"):
+                    for sku, price in c.execute(
+                            f"SELECT sku, COALESCE(marketing_seller_price, price) FROM snap_price s WHERE shop = ? "
+                            f"AND sku IN ({','.join('?' * len(skus))}) AND snapshot_at = (SELECT MAX(snapshot_at) "
+                            f"FROM snap_price x WHERE x.shop = s.shop AND x.sku = s.sku)", (shop, *map(int, skus))):
+                        if price:
+                            new[str(sku)] = float(price)
+            finally:
+                c.close()
+        except (DM.DemandError, sqlite3.Error):
+            pass
+    vp = {p["variant"]: new[str(p["sku"])] for p in products if str(p["sku"]) in new and p["variant"]}
+    if not vp:
+        warnings.append("Цены новой партии неизвестны (карточек ещё нет в «Статистике Ozon») — проверьте сами, что "
+                        "цены и разрывы между объёмами как у образцов: иначе доли и темп продаж ненадёжны")
+        return
+    first, start = _avg_price(profs, w, "first"), _avg_price(profs, w, "start")
+    off = []
+    for v, x in vp.items():
+        refs = [r for r in (first.get(v), start.get(v)) if r]
+        if refs and min(abs(x / r - 1) for r in refs) > 0.10:
+            off.append(f"{v}: {round(x)} ₽, у образцов {' / '.join(str(round(r)) for r in refs)} ₽")
+    if off:
+        warnings.append("Цена новой партии отличается от образцов больше чем на 10% (первая продажа / старт): "
+                        + "; ".join(off) + " — доли и темп продаж ненадёжны")
+    vs = sorted(vp, key=vol_key)
+    gaps = []
+    for a, b in zip(vs, vs[1:]):
+        ref = first.get(b) and first.get(a) and first[b] / first[a]
+        if ref and abs((vp[b] / vp[a]) / ref - 1) > 0.10:
+            gaps.append(f"{a} → {b}: ×{vp[b] / vp[a]:.2f}, у образцов ×{ref:.2f}")
+    if gaps:
+        warnings.append("Разрывы цен между соседними объёмами не как у образцов (больше 10%): " + "; ".join(gaps)
+                        + " — доли объёмов ненадёжны")
 
 
 def plan(profile, products, clusters, refs, rules=None, today=None, path=None, skip=None):
@@ -272,16 +389,29 @@ def plan(profile, products, clusters, refs, rules=None, today=None, path=None, s
         vshare = {new_vars[0]: 1.0}
         sv = 1.0
     vshare = {k: v / sv for k, v in vshare.items()} if sv else vshare
-    # размер партии
+    # кривая новой партии: средние продажи образцов по дням от старта (вес — свежесть образца)
     T = int(rules["target_days"])
-    daily = [peak * (ramp[k] if k < 3 else 1.0) for k in range(max(T, 1))]
-    sold_t = sum(daily[:T])
+    D = max(len(p["curve"]) for p in profs)
+    curve = []
+    for k in range(D):
+        xs = [(p["curve"][k], w[p["key"]]) for p in profs if k < len(p["curve"])]
+        curve.append(sum(a * b for a, b in xs) / sum(b for _, b in xs))
+    for p in profs:
+        if p["young"]:
+            warnings.append(f"Группа {p['key']}: образцу меньше {rules['max_days']} дн. — последние {p['young']} дн. "
+                            f"кривой досчитаны по последним известным дням")
+    tail = sum(curve[-2:]) / len(curve[-2:]) if curve else 0.0
+
+    def sales(k):
+        return curve[k] if k < len(curve) else tail
+
+    sold_t = sum(sales(k) for k in range(T))
     size = sold_t / float(rules["sell_through"] or 1)
 
     def day_of(frac, total):
         acc, k = 0.0, 0
         while acc < frac * total and k < 400:
-            acc += peak * (ramp[k] if k < 3 else 1.0)
+            acc += sales(k)
             k += 1
         return k
 
@@ -294,6 +424,7 @@ def plan(profile, products, clusters, refs, rules=None, today=None, path=None, s
     for p in products:
         p["given"] = int(p.get("qty") or 0)
         p["qty"] = p["given"] or rec[p["sku"]]
+    price_check(products, profs, w, path, shop, warnings)
     total = sum(p["qty"] for p in products)
     if any(p["given"] for p in products) and total and abs(total - size) / size > 0.25:
         warnings.append(f"Указано {total} шт, а по образцам на {T} дн. нужно ≈ {round(size)} шт — "
@@ -337,9 +468,10 @@ def plan(profile, products, clusters, refs, rules=None, today=None, path=None, s
                     "rows": rows, "level_days": 0, "cancel_pct": {}, "stock_date": None})
     cancel = {to: round(100 * a / t, 1) for to, (a, t) in canc.items() if t >= 5}
     refs_out = [{k: p[k] for k in ("key", "start", "start_how", "peak", "ramp", "days", "sold", "share_days",
-                                   "first_out")} | {"shares": {v: round(x * 100, 1) for v, x in p["shares"].items()},
+                                   "first_out", "gaps")} | {"curve": [round(x, 1) for x in p["curve"]]} | {"shares": {v: round(x * 100, 1) for v, x in p["shares"].items()},
                                                     "weight": round(w[p["key"]] / ws * 100)} for p in profs]
     return {"mode": "new", "shop": shop, "rules": rules, "products": out, "refs": refs_out, "skip": sorted(skip - set(blocked)),
             "blocked": blocked, "peak": round(peak, 1), "ramp": [round(x, 2) for x in ramp], "size": round(size),
+            "curve": [round(x, 1) for x in curve], "sold_target": round(sold_t),
             "total": total, "days80": day_of(0.8, total), "days90": day_of(0.9, total),
             "uplift": uplift, "cancel_pct": cancel, "warnings": list(dict.fromkeys(warnings))}
