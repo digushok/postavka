@@ -76,6 +76,9 @@ DEFAULT_RULES = {
     "share_min_days": 5,
     "soldout_stock_pct": 20,
     "soldout_sold_pct": 80,
+    "soldout_out_share": 40,
+    "share_gap_rub": 150,
+    "filled_curve_weight": 0.3,
     "soldout_decay": 0.93,
     "purchase_step": 1,
 }
@@ -118,6 +121,9 @@ RULES_HELP = {
     "sale_calendar": "Новая партия: распродажи Озона каждый год; affects — что они режут: both (объёмы и доли), volume (только кривую/размер), shares (только доли): [{\"name\": \"11.11\", \"from\": \"11-11\", \"to\": \"11-11\", \"affects\": \"both\"}, {\"name\": \"Чёрная пятница\", \"black_friday\": 0, \"days\": 4, \"affects\": \"volume\"}]",
     "share_min_days": "Новая партия: окно долей образца короче стольких дней — доли ненадёжны, вес образца в долях уменьшается пропорционально (3 дня из 5 — 60%)",
     "soldout_stock_pct": "Новая партия: образец «распродан» с дня, когда суммарный остаток группы меньше стольких % наибольшего — дальше продажи падают из-за конца товара, эти дни досчитываются",
+    "share_gap_rub": "Новая партия: цены новой партии известны — вес образца в долях × 0,85 (не ниже 0,4) за каждую пару соседних объёмов, где разница цен у образца отличается от новой партии больше чем на столько ₽",
+    "soldout_out_share": "Новая партия: образец «распродан» и с дня, когда кончившиеся объёмы вместе занимают столько % его долей",
+    "filled_curve_weight": "Новая партия: вес досчитанного дня образца в средней кривой (реальный день — 1); если реальных данных в этот день нет ни у одного образца — веса обычные",
     "soldout_sold_pct": "Новая партия: образец «распродан» с дня, когда продано больше стольких % партии (партия — остаток по снимку + продано до него)",
     "soldout_decay": "Новая партия: досчёт дней после распродажи образца — меньшее из последнего полного дня и среднего трёх последних × столько в каждый следующий день",
 }
@@ -163,7 +169,7 @@ def check_rules(rules):
               "target_days", "max_days", "sell_through", "ref_half_life_days", "partial_day_pct", "returns_factor",
               "cancel_warn_pp", "cancel_warn_min_orders", "uplift_window_days", "variant_out_pct",
               "share_price_pct", "tail_sale_pct", "tail_left_pct", "share_min_days", "soldout_stock_pct",
-              "soldout_sold_pct", "soldout_decay", "variant_low_units",
+              "soldout_sold_pct", "soldout_out_share", "share_gap_rub", "filled_curve_weight", "soldout_decay", "variant_low_units",
               "variant_low_orders_pct"):
         if not isinstance(r[k], (int, float)) or r[k] < 0:
             raise DemandError(f"{k}: нужно число не меньше 0")

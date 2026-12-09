@@ -158,13 +158,15 @@ import real_batches as RB    # noqa: E402
 
 TODAY_R = date(2026, 12, 9)
 EV_5SD = [("group", "5сд", "other", "2026-11-25 15:00", "сбой карточки + распродажа")]
+EV_6SD = [("group", "6сд", "other", "2026-12-07 00:00", "эксперименты с ценами")]
 
 
-def _real(groups, refs, rules=None, events=None):
+def _real(groups, refs, rules=None, events=None, prices=None, vars_=None, **kw):
     with tempfile.TemporaryDirectory() as d:
         path = RB.build(d, groups, events=events)
-        prods = [{"sku": "~" + v, "qty": 0, "name": v} for v in groups[0]["vars"]]
-        return NB.plan({"client_id": "123"}, prods, RB.CL, refs, rules=rules or {}, today=TODAY_R, path=path)
+        prods = [{"sku": "~" + v, "qty": 0, "name": v, "price": (prices or {}).get(v)}
+                 for v in vars_ or groups[0]["vars"]]
+        return NB.plan({"client_id": "123"}, prods, RB.CL, refs, rules=rules or {}, today=TODAY_R, path=path, **kw)
 
 
 def _ref(r, key):
@@ -346,7 +348,7 @@ def test_soldout_level_not_above_last_full_day():
 
 
 # ---------------- 2.13.3: образцы разного состава, карточка без продаж ----------------
-SD4 = dict(RB.SD5, key="4сд", start=date(2026, 11, 12), vars=RB.V6,
+SD4X = dict(RB.SD5, key="4сд", start=date(2026, 11, 12), vars=RB.V6,
            rows=[(r[0][:6], r[1][:6]) for r in RB.SD5["rows"]])      # та же карта SD, но без 2 ТБ
 
 
@@ -367,7 +369,7 @@ def test_group_sku_without_sales_no_crash():
     def add(c):
         c.execute("INSERT INTO sku_groups VALUES ('birshop', 3999999999, 'X-1', '4сд', 'auto', '')")
         c.execute("INSERT INTO sku_groups VALUES ('birshop', 3999999998, 'SD-2TB', '4сд', 'auto', '')")
-    r = _real_db([RB.SD5, SD4], ["5сд", "4сд"], RB.V7, add)
+    r = _real_db([RB.SD5, SD4X], ["5сд", "4сд"], RB.V7, add)
     assert any("3999999999" in w and "не учитываются" in w for w in r["warnings"])
     assert set(r["shares_avg"]) == set(RB.V7)
     assert NB.vol_key("3999999999") == 1e18 and NB.vol_key("1 ТБ") > NB.vol_key("512 ГБ")
@@ -376,17 +378,17 @@ def test_group_sku_without_sales_no_crash():
 def test_refs_with_different_volumes():
     """Образец без 2 ТБ: его доли остальных объёмов × (1 − доля 2 ТБ в других образцах), 2 ТБ — по образцу, где был.
     Новая партия без 2 ТБ — доли нормируются на её объёмы. Только образец без 2 ТБ — 2 ТБ «задайте вручную»."""
-    r = _real_db([RB.SD5, SD4], ["5сд", "4сд"], RB.V7)
+    r = _real_db([RB.SD5, SD4X], ["5сд", "4сд"], RB.V7)
     sd5 = _ref(r, "5сд")["shares"]
     assert abs(r["shares_avg"]["2 ТБ"] - sd5["2 ТБ"]) < 0.05
     assert abs(sum(r["shares_avg"].values()) - 100) < 1          # без поправки сумма была бы больше 100
     assert any("4сд: в образце не было 2 ТБ" in w for w in r["warnings"])
     p = {x["variant"]: x for x in r["products"]}
     assert p["2 ТБ"]["qty"] > 0 and abs(sum(x["share"] for x in p.values()) - 100) < 0.5
-    r6 = _real_db([RB.SD5, SD4], ["5сд", "4сд"], RB.V6)               # новая партия без 2 ТБ
+    r6 = _real_db([RB.SD5, SD4X], ["5сд", "4сд"], RB.V6)               # новая партия без 2 ТБ
     assert not any("в образце не было" in w for w in r6["warnings"])
     assert abs(sum(x["share"] for x in r6["products"]) - 100) < 0.5
-    r1 = _real_db([RB.SD5, SD4], ["4сд"], RB.V7)                      # 2 ТБ нет ни в одном образце
+    r1 = _real_db([RB.SD5, SD4X], ["4сд"], RB.V7)                      # 2 ТБ нет ни в одном образце
     p1 = {x["variant"]: x for x in r1["products"]}
     assert p1["2 ТБ"]["qty"] == 0 and any("2 ТБ нет в образцах" in w and "вручную" in w for w in r1["warnings"])
 
@@ -403,3 +405,75 @@ def test_young_batch_volume_without_orders():
     r1 = _real_db([young], ["6сд"], RB.V7, no_2tb_orders)
     p1 = {x["variant"]: x for x in r1["products"]}
     assert p1["2 ТБ"]["qty"] == 0 and any("2 ТБ" in w and "вручную" in w for w in r1["warnings"])
+
+
+# ---------------- 2.14.0: birshop 3сд–6сд ----------------
+BIR = [RB.SD3, RB.SD4, RB.SD5, RB.SD6]
+BIR_REFS = ["3сд", "4сд", "5сд", "6сд"]
+P7 = dict(zip(RB.V7, (1899, 2199, 2549, 3399, 3599, 3649, 3899)))
+
+
+def test_out_always_cut_even_short_window():
+    """П.1: «кончился» режется всегда. 4сд: 128 ГБ кончился на д4 (146 → 111 → 12) — отсечён, окно 3 дн. (д1 = 11.11),
+    доля ≈ 22% (284 из 1 278), «ненадёжно»; «не отсекаем» больше нет."""
+    x = _ref(_real([RB.SD4], ["4сд"]), "4сд")
+    v = x["variants"]["128 ГБ"]
+    assert v["cut"] == 4 and v["cut_why"].startswith("кончился") and v["unreliable"]
+    assert abs(x["shares"]["128 ГБ"] - 22) < 1.5
+    assert not any("не отсекаем" in l["text"] for l in x["log"])
+
+
+def test_soldout_when_out_volumes_share_40():
+    """П.2: «распродан» и когда кончившиеся объёмы вместе ≥ soldout_out_share (40%) долей. 4сд: к д6 кончились
+    128 + 64 + 256 ГБ (заказы дня 566 → 182, но 1 ТБ и 2 ТБ продаются как обычно — не общий провал) — распродан на д6;
+    уровень = min(566, среднее д3–д5 ≈ 596) = 566, д6 ≈ 526. 3сд — как было: д7 (продано > 80%), уровень 510."""
+    x = _ref(_real([RB.SD4], ["4сд"]), "4сд")
+    assert x["soldout"] == 6 and "кончились" in x["soldout_why"]
+    for v in ("64 ГБ", "256 ГБ"):
+        assert x["variants"][v]["out"] == 6, v
+    assert abs(x["curve"][6] - 566 * 0.93) < 1
+    y = _ref(_real([RB.SD3], ["3сд"]), "3сд")
+    assert y["soldout"] == 7 and "продано" in y["soldout_why"] and abs(y["curve"][7] - 510 * 0.93) < 1
+
+
+def test_start_prices_weight_refs_by_price_gaps():
+    """П.3: цены новой партии (п7) вписаны — вес образца в долях по разницам цен соседних объёмов: 6сд (почти те же
+    цены) весит больше 3сд и 4сд; без цен — как раньше (6сд урезан до 40% из-за «цены не как у других»)."""
+    r = _real(BIR, BIR_REFS, events=EV_5SD + EV_6SD, prices=P7, vars_=RB.V7, rules={"target_days": 9})
+    wt = {x["key"]: x["weight"] for x in r["refs"]}
+    assert wt["6сд"] > wt["3сд"] and wt["6сд"] > wt["4сд"]
+    assert _ref(r, "6сд")["gap_bad"] == [] and len(_ref(r, "3сд")["gap_bad"]) == 2
+    assert r["prices_new"]["128 ГБ"] == 2549
+    r0 = _real(BIR, BIR_REFS, events=EV_5SD + EV_6SD, vars_=RB.V7, rules={"target_days": 9})
+    assert _ref(r0, "6сд")["share_k"] == 0.4 and _ref(r0, "3сд")["share_k"] == 0.75
+    assert {x["key"]: x["weight"] for x in r0["refs"]}["6сд"] < wt["6сд"]
+
+
+def test_size_refs_separate_from_share_refs():
+    """П.4: 11микро (доли + размер) + 10микро (только доли) → доли как по обоим, размер как по одной 11микро."""
+    r = _real([RB.MICRO11, RB.MICRO10], ["11микро", "10микро"], rules={"target_days": 11}, size_refs=["11микро"])
+    want = {"32 ГБ": 13.8, "64 ГБ": 24.8, "128 ГБ": 30.8, "256 ГБ": 17.4, "512 ГБ": 6.8, "1 ТБ": 5.2}
+    for v, w in want.items():
+        assert abs(r["shares_avg"][v] - w) < 0.3, (v, r["shares_avg"])
+    assert r["size"] == 5904 and r["size_refs"] == ["11микро"]
+    assert _ref(r, "10микро")["size_weight"] is None and _ref(r, "10микро")["weight"]
+
+
+def test_filled_days_weigh_less_in_curve():
+    """П.4: досчитанный день образца весит × filled_curve_weight (0,3) от реального. 11микро + 10микро: д8 —
+    у 11микро реальный (461), у 10микро досчитан → среднее ближе к 461, чем при равных весах."""
+    r = _real([RB.MICRO11, RB.MICRO10], ["11микро", "10микро"], rules={"target_days": 11})
+    a, b = _ref(r, "11микро"), _ref(r, "10микро")
+    assert not a["filled"][8] and b["filled"][8]
+    eq = _real([RB.MICRO11, RB.MICRO10], ["11микро", "10микро"], rules={"target_days": 11, "filled_curve_weight": 1})
+    assert abs(r["curve"][8] - 461) < abs(eq["curve"][8] - 461)
+    assert r["size"] > eq["size"]
+
+
+def test_journal_events_only_own_group_in_warning():
+    """П.5: в предупреждении «события журнала в дни образца» — только события магазина и этой группы."""
+    r = _real([RB.SD4, RB.SD5, RB.SD6], ["4сд", "5сд", "6сд"], events=EV_5SD + EV_6SD, vars_=RB.V7)
+    w = [x for x in r["warnings"] if "события журнала" in x]
+    assert not any(x.startswith("Группа 4сд") for x in w)
+    assert not any(x.startswith("Группа 5сд") and "эксперименты с ценами" in x for x in w)
+    assert any(x.startswith("Группа 6сд") and "эксперименты с ценами" in x for x in w)
