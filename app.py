@@ -730,7 +730,7 @@ def api_demand_newplan(b):
     import newbatch as NB
     try:
         return _demand_log("newbatch", NB.plan(ST.get_profile(), b.get("products") or [], b.get("clusters") or [],
-                                               b.get("refs") or [], skip=b.get("skip")))
+                                               b.get("refs") or [], skip=b.get("skip"), total=b.get("total")))
     except NB.DM.DemandError as e:
         raise OzonError(str(e))
 

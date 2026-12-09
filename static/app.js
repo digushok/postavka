@@ -1316,6 +1316,7 @@ async function renderDemandSettings() {
   $("#dmShop").innerHTML = `<option value="">— по Client-Id —</option>` + DM.shops.map((x) => `<option value="${esc(x.code)}" ${APP.profile.ozon_data_shop === x.code ? "selected" : ""}>${esc(x.name)} (${esc(x.code)})</option>`).join("");
   $("#dmRules").value = JSON.stringify(DM.rules, null, 2);
   $("#dmMinUnits").value = DM.rules.min_units_per_cluster ?? 0;
+  $("#dmStep").value = DM.rules.purchase_step ?? 1;
   renderSkipClusters();
   $("#dmHelp").innerHTML = Object.entries(DM.help).map(([k, v]) => `<div><code>${esc(k)}</code> — ${esc(v)}</div>`).join("");
   $("#dmLog").innerHTML = DM.log.length ? `<h4 style="margin:14px 0 6px">Журнал правил</h4>` + DM.log.map((l) => `<div class="small" style="margin-bottom:6px"><b>${esc(l.at)}</b> · ${esc(l.keys.join(", "))}${l.why ? ` — ${esc(l.why)}` : ""}<div class="muted">${l.keys.map((k) => `${esc(k)}: ${esc(JSON.stringify(l.before[k]))} → ${esc(JSON.stringify(l.after[k]))}`).join("<br>")}</div></div>`).join("") : "";
@@ -1349,8 +1350,10 @@ $("#dmSaveCl").onclick = () => {
   if (!DM) return;
   const min = parseInt($("#dmMinUnits").value, 10);
   if (!(min >= 0)) return toast("Количество — целое число не меньше 0", true);
+  const step = parseInt($("#dmStep").value, 10);
+  if (!(step >= 1)) return toast("Кратность — целое число не меньше 1", true);
   const skip = [...document.querySelectorAll("#dmSkip input:checked")].map((i) => i.dataset.skipcl);
-  saveDemand({ rules: { ...DM.rules, skip_clusters: skip, min_units_per_cluster: min }, why: "Настройки → Кластеры" });
+  saveDemand({ rules: { ...DM.rules, skip_clusters: skip, min_units_per_cluster: min, purchase_step: step }, why: "Настройки → Закупка и кластеры" });
 };
 $("#dmReset").onclick = () => { if (DM) $("#dmRules").value = JSON.stringify(DM.defaults, null, 2); };
 
@@ -1376,9 +1379,9 @@ $("#calcDemand").onclick = async () => {
   if (ok) applyDemand(r);
 };
 /* ---- режим «Новая партия»: образцы — прошлые партии (группы SKU «Статистики Ozon») ---- */
-async function fetchNew(prods, refs, skip) {
+async function fetchNew(prods, refs, skip, total) {
   return api("/api/demand/newplan", {
-    refs, skip,
+    refs, skip, total: total || null,
     clusters: (APP.clusters || []).map((c) => ({ id: c.id, name: c.name })),
     products: prods.map((p) => { const s = APP.profile.products[p.sku] || {}; return { sku: p.sku, qty: p.qty || 0, name: shortLabel(p), full_name: p.name || s.name || "", boxes: buyBoxes(p), box_size: p.box_size || s.box_size || null, multiple: !!(p.multiple ?? s.multiple) }; }),
   });
@@ -1400,10 +1403,14 @@ $("#calcNew").onclick = async () => {
     <div class="scroll" style="max-height:52vh"><table class="grid"><thead><tr><th></th><th>Партия</th><th>Объёмы</th><th>Продажи</th><th class="r">Продано, шт</th></tr></thead><tbody>
     ${G.groups.map((g) => `<tr><td><input type="checkbox" class="nb-ref" value="${esc(g.key)}" ${was.has(g.key) ? "checked" : ""}></td><td class="full ttl"><b>${esc(g.name)}</b> <span class="muted small">${esc(g.key)}</span></td><td class="small" data-l="Объёмы">${esc(g.variants.join(", ") || "—")}</td><td class="small" data-l="Продажи">${esc(dmy(g.first))} – ${esc(dmy(g.last))}</td><td class="r" data-l="Продано, шт">${fmt(g.units)}</td></tr>`).join("")}
     </tbody></table></div>
+    <label class="fld" style="max-width:420px;margin-top:10px">Сколько закупить всего, шт <span class="muted small">(необязательно)</span><input id="nbTotal" type="number" min="0" step="${(APP.profile.calc_rules || {}).purchase_step || 1}" placeholder="пусто — программа посчитает по продажам образцов" value="${D.nb_total || ""}"></label>
+    <p class="muted small" style="margin:4px 0 0">Впишите общее количество — программа сразу разложит его по объёмам по долям образцов (кратно «Кратности закупки» из настроек). Количества по объёмам потом можно поправить.</p>
     <p class="small">${noneYet ? "Товаров в шаге 1 пока нет — программа добавит объёмы из образцов (32 ГБ, 64 ГБ…), посчитает, сколько каких закупить, и разложит по кластерам. SKU впишете, когда создадите карточки." : given === prods.length ? "Количество в «Закуплено» указано — программа его не меняет, только разложит по кластерам и сравнит с образцами." : given ? "Где «Закуплено» пусто — программа посчитает, сколько закупить; указанное не меняется." : "«Закуплено» пусто — программа посчитает, сколько закупить каждого объёма."}</p>`, "Рассчитать");
   if (!ok) return;
   const refs = [...document.querySelectorAll("#modalBody .nb-ref:checked")].map((x) => x.value);
+  const totalIn = parseInt(($("#nbTotal") || {}).value, 10) || 0;
   if (!refs.length) return toast("Отметьте хотя бы одну прошлую партию", true);
+  D.nb_total = totalIn || null;
   D.nb_refs = refs;
   D.nb_hint = (G.groups.find((g) => g.key === refs[0]) || {}).name || "";
   if (!prods.length) {                                // товаров нет — объёмы берём из образцов
@@ -1415,7 +1422,11 @@ $("#calcNew").onclick = async () => {
   }
   saveDraft();
   btn.disabled = true; btn.textContent = "Считаю…";
-  try { DMR = await fetchNew(prods, refs, D.dm_skip || []); DMR.prods = prods; DMR.refetch = (skip) => fetchNew(prods, refs, skip); }
+  // st — что задано в окне результата: общее количество или количества по объёмам (поправленные руками)
+  const st = { total: totalIn || null, qty: null };
+  const reqProds = () => prods.map((p) => ({ ...p, qty: st.qty ? (st.qty[p.sku] || 0) : st.total ? 0 : p.qty }));
+  const fetchSt = (skip) => fetchNew(reqProds(), refs, skip, st.qty ? null : st.total);
+  try { DMR = await fetchSt(D.dm_skip || []); DMR.prods = prods; DMR.refetch = fetchSt; DMR.st = st; }
   catch (e) { toast(e.message, true); return; }
   finally { btn.disabled = false; btn.textContent = "Новая партия"; }
   const yes = await confirmBox(demandHtml(DMR), "Применить");
@@ -1423,13 +1434,28 @@ $("#calcNew").onclick = async () => {
   if (!yes) return;
   for (const x of r.products) {                       // посчитанное количество — в «Закуплено»
     const p = D.products.find((y) => String(y.sku) === String(x.sku));
-    if (p && !(p.qty > 0)) { p.qty = x.qty; if (!buyBoxes(p)) delete p.boxes; }
+    if (p && (st.total || st.qty || !(p.qty > 0))) { p.qty = x.qty; if (!buyBoxes(p)) delete p.boxes; }
   }
   renderProducts(); applyDemand(r, "newbatch");
   if (!D.draft_id) {                                  // посчитанную партию сразу в черновики на сервере
     try { await saveDraftAs(`Новая партия: ${D.nb_hint || "товар"} · ${new Date().toLocaleDateString("ru-RU")}`); toast("Новая партия посчитана и сохранена в «Черновики»"); } catch (e) { /* не критично */ }
   }
 };
+// «Новая партия»: правка «Всего» или количества объёма в окне результата — пересчёт, окно остаётся открытым
+document.addEventListener("change", async (e) => {
+  const t = e.target;
+  if (!DMR || !DMR.st || !t.closest("#modalBody") || !(t.classList.contains("nb-qty") || t.classList.contains("nb-total"))) return;
+  const st = DMR.st;
+  if (t.classList.contains("nb-total")) { st.total = parseInt(t.value, 10) || 0; st.qty = null; D.nb_total = st.total || null; }
+  else { st.qty = Object.fromEntries([...document.querySelectorAll("#modalBody .nb-qty")].map((i) => [i.dataset.sku, parseInt(i.value, 10) || 0])); }
+  $$("#modalBody input").forEach((x) => { x.disabled = true; });
+  try {
+    const r = await DMR.refetch(DMR.skip || []); r.prods = DMR.prods; r.refetch = DMR.refetch; r.st = st;
+    if (!DMR) return;
+    DMR = r; saveDraft();
+    $("#modalBody").innerHTML = demandHtml(r);
+  } catch (err) { toast(err.message, true); $$("#modalBody input").forEach((x) => { x.disabled = false; }); }
+});
 // убрать кластер из расчёта / вернуть — пересчёт, окно остаётся открытым
 document.addEventListener("click", async (e) => {
   const t = e.target.closest("[data-dmskip],[data-dmback]");
@@ -1439,7 +1465,7 @@ document.addEventListener("click", async (e) => {
   if (t.dataset.dmskip) skip.add(id); else skip.delete(id);
   $$("#modalBody [data-dmskip],#modalBody [data-dmback]").forEach((x) => { x.disabled = true; });
   try {
-    const r = await DMR.refetch([...skip]); r.prods = DMR.prods; r.refetch = DMR.refetch;
+    const r = await DMR.refetch([...skip]); r.prods = DMR.prods; r.refetch = DMR.refetch; r.st = DMR.st;
     if (!DMR) return;
     DMR = r; D.dm_skip = r.skip; saveDraft();
     $("#modalBody").innerHTML = demandHtml(r);
@@ -1488,13 +1514,14 @@ function demandHtml(r) {
     </tbody></table></div>
     <p class="small">По образцам за ${R.target_days} дн. от старта продаётся ≈ <b>${fmt(r.sold_target)} шт</b> — сумма средних продаж по дням: ${(r.curve || []).slice(0, R.target_days).map((v, k) => `<span title="день ${k}" style="white-space:nowrap">д${k} ${fmt(Math.round(v))}</span>`).join(", ")}. Чтобы к ${R.target_days}-му дню продалось ${Math.round(R.sell_through * 100)}%, нужно ≈ <b>${fmt(r.size)} шт</b>. Итого в партии <b>${fmt(r.total)} шт</b>: 80% продастся примерно к ${r.days80}-му дню, 90% — к ${r.days90}-му. <span class="muted">Пик ≈ ${f1(r.peak)} шт/день, разгон ${r.ramp.map((v) => Math.round(v * 100) + "%").join(" / ")} — для справки.</span></p>
     <div class="scroll"><table class="grid"><thead><tr><th>Товар</th><th class="r">Доля</th><th class="r">По расчёту</th><th class="r">В партии</th></tr></thead><tbody>
-    ${P.map((p) => `<tr><td class="full ttl"><b title="${esc(full(p))}">${esc(lbl(p))}</b></td><td class="r" data-l="Доля">${pc(p.share)}</td><td class="r" data-l="По расчёту">${fmt(p.recommended)}</td><td class="r" data-l="В партии"><b>${fmt(p.qty)}</b>${p.given ? ' <span class="muted small">указано</span>' : ""}</td></tr>`).join("")}
-    </tbody></table></div><h3 style="margin-top:14px">По кластерам</h3>` : "";
+    ${P.map((p) => `<tr><td class="full ttl"><b title="${esc(full(p))}">${esc(lbl(p))}</b></td><td class="r" data-l="Доля">${pc(p.share)}</td><td class="r" data-l="По расчёту">${fmt(p.recommended)}</td><td class="r" data-l="В партии">${r.st ? `<input type="number" class="nb-qty" data-sku="${esc(p.sku)}" min="0" step="${p.step || 1}" value="${p.qty}" style="width:96px;text-align:right">` : `<b>${fmt(p.qty)}</b>`}${p.given ? ' <span class="muted small">указано</span>' : ""}</td></tr>`).join("")}
+    </tbody><tfoot><tr><td class="lbl"><b>Всего закупить</b></td><td class="r">100%</td><td class="r">${fmt(P.reduce((a, p) => a + (p.recommended || 0), 0))}</td><td class="r" data-l="Всего">${r.st ? `<input type="number" class="nb-total" min="0" step="${r.purchase_step || 1}" value="${P.reduce((a, p) => a + p.qty, 0)}" style="width:96px;text-align:right;font-weight:600">` : `<b>${fmt(P.reduce((a, p) => a + p.qty, 0))}</b>`}</td></tr></tfoot></table></div>
+    ${r.st ? `<p class="muted small">Впишите «Всего» — оно разложится по долям объёмов (кратно ${r.purchase_step || 1} шт). Поправьте количество объёма — «Всего» станет суммой. Пересчёт сразу.</p>` : ""}<h3 style="margin-top:14px">По кластерам</h3>` : "";
   return isNew ? `${newHead}
     <div class="scroll"><table class="grid"><thead><tr><th>Кластер</th><th class="r" title="Ожидаемый спрос на пике">Спрос, шт/день</th>${P.map((p) => `<th class="r" title="${esc(full(p))}">${esc(lbl(p))}</th>`).join("")}<th class="r">Дней хватит</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
     ${backAll ? `<p class="small"><b>Не везём:</b> ${backAll}</p>` : ""}
     ${r.warnings.length ? `<div class="banner warn" style="margin:10px 0 0"><b>Проверьте:</b><ul style="margin:6px 0 0">${r.warnings.map((w) => `<li>${esc(w)}</li>`).join("")}</ul></div>` : ""}
-    <p class="muted small">«✕ убрать» — не везти в кластер. «Применить» — впишет посчитанное количество в «Закуплено» (где было пусто) и заполнит таблицу распределения.</p>`
+    <p class="muted small">«✕ убрать» — не везти в кластер. «Применить» — впишет ${r.st && (r.st.total || r.st.qty) ? "количества «В партии»" : "посчитанное количество"} в «Закуплено»${r.st && (r.st.total || r.st.qty) ? "" : " (где было пусто)"} и заполнит таблицу распределения.</p>`
   : `<h3 class="dm-wide">Распределение по спросу</h3>
     <p class="muted small">Заказы FBO ${esc(dmy(r.window[0]))} – ${esc(dmy(r.window[1]))} (свежие весомее, полураспад ${R.half_life_days} дн.), остатки на ${esc(dmy(P[0].stock_date || ""))}; поставка доедет за ${R.lead_time_days} дн. Магазин «Статистики Ozon»: ${esc(r.shop)}.</p>
     <div class="scroll"><table class="grid"><thead><tr><th>Кластер</th><th class="r" title="По кластеру покупателя (куда заказывали), переведённому в кластер отгрузки">Спрос, шт/день</th><th class="r" title="Среднесуточные продажи по данным Озона за 28 дней — по складу отгрузки, а не по кластеру покупателя, поэтому напрямую со «Спросом» не сравнима">Озон по складам, шт/день</th><th class="r">Запас</th><th class="r" title="В поставках, в заявках, в перемещении; ниже — возвращаются от покупателей">В пути</th>${P.map((p) => `<th class="r" title="${esc(full(p))}">${esc(lbl(p))}</th>`).join("")}<th class="r">Дней хватит</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>

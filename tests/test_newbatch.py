@@ -109,3 +109,41 @@ def test_variant_out_when_most_clusters_empty():
                     rules={}, today=TODAY, path=path)
         assert r["refs"][0]["first_out"] == "128 ГБ"
         assert any("первым кончился 128 ГБ (на 6-й день)" in w for w in r["warnings"])
+
+
+def test_split_total():
+    out = NB.split_total(1000, [("a", 0.43, 10), ("b", 0.57, 10)])
+    assert out == {"a": 430, "b": 570}
+    out = NB.split_total(1000, [("a", 0.333, 10), ("b", 0.333, 10), ("c", 0.334, 10)])
+    assert sum(out.values()) == 1000 and all(v % 10 == 0 for v in out.values())
+    out = NB.split_total(105, [("a", 0.5, 10), ("b", 0.5, 20)])
+    assert sum(out.values()) == 105                 # 5 шт не делятся — товару с наибольшей долей
+
+
+def test_total_split_by_shares_with_step():
+    with tempfile.TemporaryDirectory() as d:
+        path = F.build_groups(d, TODAY, GROUPS)
+        prods = [{"sku": "1", "qty": 0, "name": "64 ГБ"}, {"sku": "2", "qty": 0, "name": "128 ГБ"},
+                 {"sku": "3", "qty": 0, "name": "256 ГБ"}]
+        r = NB.plan({"client_id": "123"}, prods, CL, ["2026-11-01"], rules={"purchase_step": 10}, today=TODAY,
+                    path=path, total=5333)
+        P = {p["sku"]: p for p in r["products"]}
+        assert r["total_in"] == 5330 and sum(p["qty"] for p in P.values()) == 5330
+        assert all(p["qty"] % 10 == 0 for p in P.values()) and P["2"]["qty"] > P["1"]["qty"] > P["3"]["qty"]
+        assert any("округлено до кратного 10" in w for w in r["warnings"])
+        assert all(sum(p["send"].values()) == p["qty"] for p in P.values())
+        # объём, поправленный вручную, не меняется — остальное делится между другими
+        prods[0]["qty"] = 1000
+        r = NB.plan({"client_id": "123"}, prods, CL, ["2026-11-01"], rules={"purchase_step": 10}, today=TODAY,
+                    path=path, total=5330)
+        P = {p["sku"]: p for p in r["products"]}
+        assert P["1"]["qty"] == 1000 and sum(p["qty"] for p in P.values()) == 5330
+
+
+def test_purchase_step_without_total():
+    with tempfile.TemporaryDirectory() as d:
+        path = F.build_groups(d, TODAY, GROUPS)
+        prods = [{"sku": "1", "qty": 0, "name": "64 ГБ"}, {"sku": "2", "qty": 0, "name": "128 ГБ"}]
+        r = NB.plan({"client_id": "123"}, prods, CL, ["2026-11-01"], rules={"purchase_step": 10}, today=TODAY,
+                    path=path)
+        assert all(p["qty"] % 10 == 0 and p["qty"] > 0 for p in r["products"])

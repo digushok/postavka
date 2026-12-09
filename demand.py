@@ -66,6 +66,7 @@ DEFAULT_RULES = {
     "sell_through": 0.85,
     "ref_half_life_days": 90,
     "variant_out_pct": 12,
+    "purchase_step": 1,
 }
 
 RULES_HELP = {
@@ -96,6 +97,7 @@ RULES_HELP = {
     "max_days": "Новая партия: сколько дней от старта смотреть у партий-образцов",
     "sell_through": "Новая партия: какая доля партии должна продаться к target_days (0.85 = 85%)",
     "ref_half_life_days": "Новая партия: через сколько дней вес образца уменьшается вдвое (свежие партии важнее)",
+    "purchase_step": "Кратность закупки, шт: «Новая партия» округляет количество каждого объёма до кратного (флешки и карты памяти — 10). У товара, который в настройках «Кратно» коробке, — кратно коробке",
     "variant_out_pct": "Новая партия: объём образца «кончился», когда его остаток меньше стольких % начального (или его нет в большинстве кластеров, где он был на старте) — доли объёмов считаются до этого дня",
 }
 
@@ -153,6 +155,8 @@ def check_rules(rules):
         for c, v in r[k].items():
             if not isinstance(v, (int, float)) or v < 0:
                 raise DemandError(f"{k} «{c}»: нужно число")
+    if not isinstance(r["purchase_step"], int) or r["purchase_step"] < 1:
+        raise DemandError("purchase_step: целое число не меньше 1")
     if not 0 < r["sell_through"] <= 1:
         raise DemandError("sell_through: доля от 0 до 1, например 0.85")
     if not r["target_days"] >= 1 or not r["max_days"] >= 3:
