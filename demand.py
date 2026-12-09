@@ -69,6 +69,9 @@ DEFAULT_RULES = {
     "share_price_pct": 10,
     "tail_sale_pct": 70,
     "tail_left_pct": 15,
+    "variant_low_units": 5,
+    "sale_calendar": [{"name": "11.11", "from": "11-11", "to": "11-11"},
+                      {"name": "Чёрная пятница", "black_friday": 0, "days": 4}],
     "share_min_days": 5,
     "soldout_stock_pct": 20,
     "soldout_sold_pct": 80,
@@ -109,6 +112,8 @@ RULES_HELP = {
     "share_price_pct": "Новая партия: дни, когда цена объёма образца отличалась от его обычной (верхний квартиль цен дней 4–10 от старта) больше чем на столько %, в доли объёмов не берутся",
     "tail_sale_pct": "Новая партия: «распродажа хвоста» — цена объёма образца ниже стольких % обычной два дня подряд",
     "tail_left_pct": "Новая партия: распродажа хвоста — «долю уменьшить», только если она началась на 2+ дня раньше медианы по объёмам или на её старте осталось больше стольких % наибольшего остатка объёма; иначе это обычный конец партии",
+    "variant_low_units": "Новая партия: в кластере объёма образца «нет», если там меньше стольких штук или меньше дня спроса этого кластера; «кончился» — когда так в больше чем половине кластеров, где он был",
+    "sale_calendar": "Новая партия: распродажи Озона каждый год — дни образцов в них не считаются обычным спросом (пропуск, досчёт по соседним): [{\"name\": \"11.11\", \"from\": \"11-11\", \"to\": \"11-11\"}, {\"name\": \"Чёрная пятница\", \"black_friday\": 0 — сколько дней до последней пятницы ноября начинать, \"days\": 4}]",
     "share_min_days": "Новая партия: окно долей образца короче стольких дней — доли ненадёжны, вес образца в долях уменьшается пропорционально (3 дня из 5 — 60%)",
     "soldout_stock_pct": "Новая партия: образец «распродан» с дня, когда суммарный остаток группы меньше стольких % наибольшего — дальше продажи падают из-за конца товара, эти дни досчитываются",
     "soldout_sold_pct": "Новая партия: образец «распродан» с дня, когда продано больше стольких % партии (партия — остаток по снимку + продано до него)",
@@ -156,7 +161,7 @@ def check_rules(rules):
               "target_days", "max_days", "sell_through", "ref_half_life_days", "partial_day_pct", "returns_factor",
               "cancel_warn_pp", "cancel_warn_min_orders", "uplift_window_days", "variant_out_pct",
               "share_price_pct", "tail_sale_pct", "tail_left_pct", "share_min_days", "soldout_stock_pct",
-              "soldout_sold_pct", "soldout_decay"):
+              "soldout_sold_pct", "soldout_decay", "variant_low_units"):
         if not isinstance(r[k], (int, float)) or r[k] < 0:
             raise DemandError(f"{k}: нужно число не меньше 0")
     if r["demand_window_days"] < 7:
@@ -183,6 +188,11 @@ def check_rules(rules):
         raise DemandError("small_cluster: round, zero или box")
     if not isinstance(r["no_uplift"], list) or not isinstance(r["exclusions"], list):
         raise DemandError("no_uplift и exclusions — списки […]")
+    if not isinstance(r["sale_calendar"], list) or any(
+            not isinstance(e, dict) or ("black_friday" not in e and not ("from" in e and "to" in e))
+            for e in r["sale_calendar"]):
+        raise DemandError("sale_calendar: список периодов {\"name\", \"from\": \"ММ-ДД\", \"to\": \"ММ-ДД\"} "
+                          "или {\"name\", \"black_friday\": 0, \"days\": 4}")
     for e in r["exclusions"]:
         if not isinstance(e, dict) or not _is_date(e.get("from")) or not _is_date(e.get("to")):
             raise DemandError("exclusions: у каждого периода нужны from и to (ГГГГ-ММ-ДД)")
