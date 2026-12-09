@@ -49,7 +49,34 @@ def vol_key(v):
     return float(n) * (1024 if u == "ТБ" else 1)
 
 
+def black_friday(year):
+    """Последняя пятница ноября."""
+    d = date(year, 11, 30)
+    return d - timedelta(days=(d.weekday() - 4) % 7)
+
+
+def sale_event(rules, day):
+    """Распродажа Озона из sale_calendar на этот день (каждый год): название или None.
+    Период: {"name", "from": "ММ-ДД", "to": "ММ-ДД"} или {"name", "black_friday": дней до, "days": сколько дней}."""
+    d = date.fromisoformat(day)
+    for e in rules.get("sale_calendar") or []:
+        if "black_friday" in e:
+            a = black_friday(d.year) - timedelta(days=int(e.get("black_friday") or 0))
+            b = a + timedelta(days=max(1, int(e.get("days") or 1)) - 1)
+        else:
+            try:
+                a = date.fromisoformat(f"{d.year}-{e['from']}")
+                b = date.fromisoformat(f"{d.year}-{e['to']}")
+            except (KeyError, ValueError):
+                continue
+        if a <= d <= b:
+            return e.get("name") or "распродажа Озона"
+    return None
+
+
 def excluded(rules, group, sku, day):
+    if sale_event(rules, day):                  # 11.11, «Чёрная пятница» — не обычный спрос
+        return True
     for e in rules["exclusions"]:
         g = e.get("group")
         if g is not None and str(g) != str(group):
@@ -172,7 +199,7 @@ def _median(xs):
     return (xs[n // 2] + xs[(n - 1) // 2]) / 2 if n else None
 
 
-def shares_window(G, rules, key, days, by_day, var, vars_, good, s0, warnings):
+def shares_window(G, rules, key, days, by_day, var, vars_, good, s0, warnings, next_start=None):
     """Окно долей объёмов образца и разбор по дням.
 
     Объём «кончился» в день d:
@@ -220,18 +247,28 @@ def shares_window(G, rules, key, days, by_day, var, vars_, good, s0, warnings):
         return cl if seen else None
 
     snap_days = [d for d in days if any(snap(v, d) is not None for v in vars_)]
+    low = float(rules["variant_low_units"])
+    qcl = {v: {} for v in vars_}          # заказы объёма по кластеру отгрузки и дню — спрос кластера в день
+    for sku, d, _, price, qty, name, cancelled, to, frm in G["orders"]:
+        if d in by_day and frm and str(sku) in var and not cancelled and not excluded(rules, key, sku, d):
+            x = qcl[var[str(sku)]].setdefault(d, {})
+            x[frm] = x.get(frm, 0.0) + float(qty or 0)
     out_day, out_how, sale_day, stock = {}, {}, {}, {v: {} for v in vars_}
     for v in vars_:
         seen, amax, base_v, base_t, n_base = set(), 0, 0.0, 0.0, 0
+        dem_cl, n_dem = {}, 0                 # заказы по кластерам за прошлые обычные дни
         for i, d in enumerate(days):
             x = snap(v, d)
             if x is not None:
-                pos = {c for c, a in x.items() if a > 0}
+                # в кластере «есть», если там не меньше variant_low_units шт и не меньше дня спроса этого кластера
+                need = {c: max(low, dem_cl.get(c, 0.0) / n_dem if n_dem else 0.0) for c in x}
+                pos = {c for c, a in x.items() if a >= need[c] and a > 0}
                 a = sum(x.values())
                 stock[v][d] = (round(a), len(pos))
-                seen |= pos
+                seen |= {c for c, a in x.items() if a >= low and a > 0}
                 amax = max(amax, a)
-                if v not in out_day and amax > 0 and (a <= 0 or len(pos) < 0.5 * len(seen) or a < out_k * amax):
+                if v not in out_day and amax > 0 and (a <= 0 or len(pos & seen) < 0.5 * len(seen)
+                                                      or a < out_k * amax):
                     out_day[v], out_how[v] = d, "остаток"
             elif v not in out_day and n_base >= 3 and base_v >= 5 and base_t > 0:
                 win = days[i:i + 2]
@@ -243,14 +280,24 @@ def shares_window(G, rules, key, days, by_day, var, vars_, good, s0, warnings):
                 base_v += q[v][d]
                 base_t += tot[d]
                 n_base += 1
+                for c, y in (qcl[v].get(d) or {}).items():
+                    dem_cl[c] = dem_cl.get(c, 0.0) + y
+                n_dem += 1
         u = usual.get(v)
-        priced = [d for d in days[3:] if d in pm[v]]
+        priced = [d for d in days[3:] if d in pm[v] and d in good]     # дни календаря (11.11…) — не распродажа
         for j, d in enumerate(priced):
             nxt = priced[j + 1] if j + 1 < len(priced) else None
             if u and pm[v][d] < tail_k * u and (nxt is None or pm[v][nxt] < tail_k * u):
                 sale_day[v] = d
                 break
-    cut = min(out_day.values()) if out_day else None
+    # окно долей — до первого «кончился», не позже начала распродажи любого объёма и старта следующей партии
+    ends_at = {**{d: "кончился " + v for v, d in out_day.items()}}
+    for v, d in sale_day.items():
+        ends_at.setdefault(d, "распродажа " + v)
+    if next_start:
+        ends_at.setdefault(next_start, "старт следующей партии")
+    cut = min(ends_at) if ends_at else None
+    cut_why = ends_at.get(cut) if cut else None
     before = [d for d in good if not cut or d < cut]
     off_days = [d for d in before if any(price_off(v, d) for v in vars_)]
     share_days = [d for d in before if d not in off_days]
@@ -297,7 +344,7 @@ def shares_window(G, rules, key, days, by_day, var, vars_, good, s0, warnings):
     share_set = set(share_days)
     daily = []
     for d in days:
-        why = ("" if d in share_set else "календарь / нет товара" if d not in good else
+        why = ("" if d in share_set else (sale_event(rules, d) or "календарь / нет товара") if d not in good else
                "после окна" if cut and d >= cut else "цена не как обычно" if d in off_days else "")
         daily.append({"n": nday(d), "date": d, "total": round(tot[d]), "use": d in share_set, "why": why,
                       "v": {v: {"q": round(q[v][d]), "share": round(100 * q[v][d] / tot[d], 1) if tot[d] else None,
@@ -308,7 +355,11 @@ def shares_window(G, rules, key, days, by_day, var, vars_, good, s0, warnings):
                 "sale": nday(sale_day[v]) if v in sale_day else None, "sale_flag": sale_flag.get(v, False),
                 "usual": round(usual[v]) if usual.get(v) else None} for v in vars_}
     return {"share_days": share_days, "out_day": out_day, "first_out": first_out, "daily": daily, "info": info,
-            "cut": nday(cut) if cut else None}
+            "cut": nday(cut) if cut else None, "cut_why": cut_why}
+
+
+def _dmy(d):
+    return f"{d[8:10]}.{d[5:7]}.{d[:4]}"
 
 
 def _dm(d):
@@ -357,13 +408,46 @@ def soldout_day(G, rules, all_days, today):
     return None
 
 
-def profile_of(G, rules, key, today, warnings):
+def _words(name):
+    return {w for w in re.findall(r"[a-zа-яё]+", VOL.sub("", str(name or "")).lower()) if len(w) > 2}
+
+
+def next_batch(c, shop, G, key, start, rules, D):
+    """Следующая партия того же товара (названия совпадают ≥ 60% слов), стартовавшая в дни образца: (дата, ключ)."""
+    end = (date.fromisoformat(start) + timedelta(days=D)).isoformat()
+    mine = set()
+    for o in G["orders"][:50]:
+        mine |= _words(o[5])
+    if not mine:
+        return None
+    best = None
+    for k2, first in c.execute(
+            "SELECT g.group_key, MIN(i.date_msk) FROM sku_groups g JOIN hist_posting_item i ON i.shop = g.shop "
+            "AND i.sku = g.sku AND i.scheme = 'FBO' WHERE g.shop = ? AND g.group_key IS NOT NULL AND g.group_key <> ? "
+            "GROUP BY 1 HAVING MIN(i.date_msk) < ? AND MIN(i.date_msk) > ?",
+            (shop, key, end, (date.fromisoformat(start) - timedelta(days=14)).isoformat())):
+        G2 = _load_group(c, shop, k2)
+        if not G2 or not G2["orders"]:
+            continue
+        theirs = set()
+        for o in G2["orders"][:50]:
+            theirs |= _words(o[5])
+        if not theirs or len(mine & theirs) / len(mine | theirs) < 0.6:
+            continue
+        s2, _ = start_of(G2, rules, k2, [])
+        if s2 and start < s2 < end and (best is None or s2 < best[0]):
+            best = (s2, k2)
+    return best
+
+
+def profile_of(G, rules, key, today, warnings, c=None, shop=None):
     """Продажи образца по дням от старта, пик, разгон, доли объёмов."""
     start, how = start_of(G, rules, key, warnings)
     if not start:
         return None
     s0 = date.fromisoformat(start)
     D = int(rules["max_days"])
+    nb = next_batch(c, shop, G, key, start, rules, D) if c is not None else None
     days = [(s0 + timedelta(days=k)).isoformat() for k in range(D)]
     days = [d for d in days if d < today.isoformat()]
     names = {}
@@ -398,7 +482,14 @@ def profile_of(G, rules, key, today, warnings):
     all_days = [(s0 + timedelta(days=k)).isoformat() for k in range(D)]
     raw = [tot.get(d) for d in all_days]
     young = sum(1 for d in all_days if d >= today.isoformat())
-    so = soldout_day(G, rules, all_days, today)
+    nk = (date.fromisoformat(nb[0]) - s0).days if nb else None
+    so = soldout_day(G, rules, all_days[:nk] if nk else all_days, today)
+    if nk and not so and nk >= 1:            # дальше спрос делит следующая партия — не продажи образца
+        so = (nk, f"старт следующей партии {nb[1]}")
+    if nb:
+        warnings.append(f"Группа {key}: на {nk + 1}-й день образца (д{nk}, {_dmy(nb[0])}) стартовала следующая партия "
+                        f"{nb[1]} — дни после её старта не берутся ни в доли, ни в «распродано»; кривая дальше "
+                        f"досчитана")
     filled = [v is None for v in raw]
     if so:
         k0, why = so
@@ -417,7 +508,7 @@ def profile_of(G, rules, key, today, warnings):
         curve = fill_gaps(raw)
     gaps = sum(filled[:D - young]) if not so else sum(filled)
     # доли объёмов: дни до того, как первый объём «кончился», без дней с необычной ценой (см. shares_window)
-    sw = shares_window(G, rules, key, days, by_day, var, vars_, good, s0, warnings)
+    sw = shares_window(G, rules, key, days, by_day, var, vars_, good, s0, warnings, nb[0] if nb else None)
     share_days, out_day, first_out = sw["share_days"], sw["out_day"], sw["first_out"]
     units = {v: 0.0 for v in vars_}
     for d in share_days:
@@ -439,7 +530,8 @@ def profile_of(G, rules, key, today, warnings):
     return {"key": key, "start": start, "start_how": how, "peak": round(peak, 1), "ramp": ramp,
             "days": len(good), "sold": round(sold), "shares": {v: units[v] / su for v in vars_},
             "share_days": len(share_days), "first_out": first_out, "variants": sw["info"], "daily": sw["daily"], "cut": sw["cut"], "curve": curve,
-            "filled": filled, "soldout": so[0] if so else None, "share_days_n": len(share_days), "gaps": gaps,
+            "filled": filled, "soldout": so[0] if so else None, "soldout_why": so[1] if so else None,
+            "next_batch": {"key": nb[1], "start": nb[0], "day": nk} if nb else None, "cut_why": sw["cut_why"], "share_days_n": len(share_days), "gaps": gaps,
             "young": young, "prices": {"first": first_p, "start": start_p},
             "age": (today - s0).days, "cluster_orders": G["orders"]}
 
@@ -552,7 +644,7 @@ def plan(profile, products, clusters, refs, rules=None, today=None, path=None, s
             if not G:
                 warnings.append(f"Группа {key}: нет в базе")
                 continue
-            p = profile_of(G, rules, key, today, warnings)
+            p = profile_of(G, rules, key, today, warnings, c, shop)
             if p:
                 profs.append(p)
     except sqlite3.Error as e:
@@ -570,15 +662,43 @@ def plan(profile, products, clusters, refs, rules=None, today=None, path=None, s
         xs = [(p["ramp"][k], w[p["key"]]) for p in profs if p["ramp"][k] is not None]
         ramp.append(sum(a * b for a, b in xs) / sum(b for _, b in xs) if xs else 1.0)
     # доли объёмов по образцам (у каждого образца — свои объёмы)
+    for p in products:
+        p["variant"] = variant(p.get("full_name") or p.get("name")) or variant(p.get("name"))
+    vp = price_check(products, profs, w, path, shop, warnings) or {}
+    for p in profs:                      # цена объёма образца против плана / других образцов
+        for v, inf in p["variants"].items():
+            u = inf.get("usual")
+            if not u:
+                continue
+            others = [q["variants"][v]["usual"] for q in profs if q is not p and (q["variants"].get(v) or {}).get("usual")]
+            if v in vp:
+                ref, what = vp[v], "в новой партии"
+            elif len(others) >= 2:       # 3+ образца — против медианы всех: виден тот, что выбивается
+                ref, what = _median(others + [u]), "обычно у образцов"
+            elif others:
+                ref, what = others[0], "у другого образца"
+            else:
+                continue
+            dev = u / ref - 1
+            if abs(dev) > float(rules["share_price_pct"]) / 100:
+                inf["price_note"] = f"цена {u} ₽, {what} {round(ref)} ₽ ({dev * 100:+.0f}%)"
+                warnings.append(f"Группа {p['key']}: {v} продавался по {u} ₽, {what} {round(ref)} ₽ ({dev * 100:+.0f}%) — "
+                                f"его доля {p['shares'][v] * 100:.1f}% в этом образце может быть искажена ценой")
     shares = {}
     min_win = int(rules["share_min_days"])
     for p in profs:
         # окно долей короче share_min_days — доля ненадёжна, вес образца в долях меньше пропорционально
-        p["share_k"] = min(1.0, p["share_days_n"] / min_win) if min_win else 1.0
+        short = min(1.0, p["share_days_n"] / min_win) if min_win else 1.0
+        priced = any(i.get("price_note") for i in p["variants"].values())
+        # цена не как у других: ×0,75; вместе с коротким окном — ×0,5 (оба признака — доли почти не о спросе)
+        pk = (0.5 if short < 1 else 0.75) if priced else 1.0
+        p["share_k"] = short * pk
+        why = ([f"окно всего {p['share_days_n']} дн. (меньше {min_win})"] if short < 1 else []) + \
+              (["цена объёмов не как у других образцов / новой партии"] if priced else [])
+        p["share_why"] = "; ".join(why)
         if p["share_k"] < 1:
-            warnings.append(f"Группа {p['key']}: доли объёмов посчитаны всего по {p['share_days_n']} дн. (меньше "
-                            f"{min_win}) — ненадёжны, вес этого образца в долях уменьшен до "
-                            f"{round(p['share_k'] * 100)}%")
+            warnings.append(f"Группа {p['key']}: доли объёмов ненадёжны ({p['share_why']}) — вес этого образца "
+                            f"в долях уменьшен до {round(p['share_k'] * 100)}%")
         for v, x in p["shares"].items():
             shares.setdefault(v, []).append((x, w[p["key"]] * p["share_k"]))
     # объёмы новой партии
@@ -647,26 +767,6 @@ def plan(profile, products, clusters, refs, rules=None, today=None, path=None, s
         split = split_total(max(0, rest), [(p["sku"], vshare.get(p["variant"], 0), p["step"]) for p in free])
         for p in free:
             p["qty"] = split[p["sku"]]
-    vp = price_check(products, profs, w, path, shop, warnings) or {}
-    for p in profs:                      # цена объёма образца против плана / других образцов
-        for v, inf in p["variants"].items():
-            u = inf.get("usual")
-            if not u:
-                continue
-            others = [q["variants"][v]["usual"] for q in profs if q is not p and (q["variants"].get(v) or {}).get("usual")]
-            if v in vp:
-                ref, what = vp[v], "в новой партии"
-            elif len(others) >= 2:       # 3+ образца — против медианы всех: виден тот, что выбивается
-                ref, what = _median(others + [u]), "обычно у образцов"
-            elif others:
-                ref, what = others[0], "у другого образца"
-            else:
-                continue
-            dev = u / ref - 1
-            if abs(dev) > float(rules["share_price_pct"]) / 100:
-                inf["price_note"] = f"цена {u} ₽, {what} {round(ref)} ₽ ({dev * 100:+.0f}%)"
-                warnings.append(f"Группа {p['key']}: {v} продавался по {u} ₽, {what} {round(ref)} ₽ ({dev * 100:+.0f}%) — "
-                                f"его доля {p['shares'][v] * 100:.1f}% в этом образце может быть искажена ценой")
     total = sum(p["qty"] for p in products)
     if (any(p["given"] for p in products) or total_in) and total and abs(total - size) / size > 0.25:
         warnings.append(f"Указано {total} шт, а по образцам на {T} дн. нужно ≈ {round(size)} шт — "
@@ -711,7 +811,8 @@ def plan(profile, products, clusters, refs, rules=None, today=None, path=None, s
                     "rows": rows, "level_days": 0, "cancel_pct": {}, "stock_date": None})
     cancel = {to: round(100 * a / t, 1) for to, (a, t) in canc.items() if t >= 5}
     refs_out = [{k: p[k] for k in ("key", "start", "start_how", "peak", "ramp", "days", "sold", "share_days",
-                                   "first_out", "gaps", "variants", "daily", "cut", "soldout", "filled")} | {"share_k": round(p["share_k"], 2)} | {"curve": [round(x, 1) for x in p["curve"]]} | {"shares": {v: round(x * 100, 1) for v, x in p["shares"].items()},
+                                   "first_out", "gaps", "variants", "daily", "cut", "soldout", "filled", "soldout_why",
+                                   "next_batch", "cut_why")} | {"share_k": round(p["share_k"], 2), "share_why": p["share_why"]} | {"curve": [round(x, 1) for x in p["curve"]]} | {"shares": {v: round(x * 100, 1) for v, x in p["shares"].items()},
                                                     "weight": round(w[p["key"]] / ws * 100)} for p in profs]
     return {"mode": "new", "shop": shop, "rules": rules, "products": out, "refs": refs_out, "skip": sorted(skip - set(blocked)),
             "blocked": blocked, "peak": round(peak, 1), "ramp": [round(x, 2) for x in ramp], "size": round(size),

@@ -109,7 +109,7 @@ def build_groups(folder, today, groups, shop="M1", client_id="123", seed=2, with
                 gone = out is not None and k >= out
                 thin = (g.get("thin") or {}).get(v)
                 for j, (cl_id, name) in enumerate(CLUSTERS):
-                    left = 0 if gone or (thin is not None and k >= thin and j > 0) else 50
+                    left = 0 if gone else g.get("thin_left", 0) if (thin is not None and k >= thin and j > 0) else 50
                     c.execute("INSERT INTO snap_stock_cluster VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                               (shop, d.isoformat(), sku, int(cl_id), 1, name, left, 0, 0, 0, 0, 0)) \
                         if with_stock and k >= g.get("stock_from", -99) else None
