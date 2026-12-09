@@ -1,5 +1,6 @@
 import os
 import sys
+import sqlite3
 import tempfile
 
 from datetime import date, timedelta
@@ -342,3 +343,63 @@ def test_soldout_level_not_above_last_full_day():
     assert 5850 < r["size"] < 6000
     assert r["size_rules"]["target_days"] == {"value": 11, "src": "настройка магазина"}
     assert r["size_rules"]["sell_through"]["src"] == "по умолчанию"
+
+
+# ---------------- 2.13.3: образцы разного состава, карточка без продаж ----------------
+SD4 = dict(RB.SD5, key="4сд", start=date(2026, 11, 12), vars=RB.V6,
+           rows=[(r[0][:6], r[1][:6]) for r in RB.SD5["rows"]])      # та же карта SD, но без 2 ТБ
+
+
+def _real_db(groups, refs, prods_vars, patch=None):
+    with tempfile.TemporaryDirectory() as d:
+        path = RB.build(d, groups)
+        if patch:
+            c = sqlite3.connect(path)
+            patch(c)
+            c.commit()
+            c.close()
+        prods = [{"sku": "~" + v, "qty": 0, "name": v} for v in prods_vars]
+        return NB.plan({"client_id": "123"}, prods, RB.CL, refs, rules={}, today=TODAY_R, path=path)
+
+
+def test_group_sku_without_sales_no_crash():
+    """В группе образца карточка без продаж (объём не узнать по названию) — раньше «not enough values to unpack»."""
+    def add(c):
+        c.execute("INSERT INTO sku_groups VALUES ('birshop', 3999999999, 'X-1', '4сд', 'auto', '')")
+        c.execute("INSERT INTO sku_groups VALUES ('birshop', 3999999998, 'SD-2TB', '4сд', 'auto', '')")
+    r = _real_db([RB.SD5, SD4], ["5сд", "4сд"], RB.V7, add)
+    assert any("3999999999" in w and "не учитываются" in w for w in r["warnings"])
+    assert set(r["shares_avg"]) == set(RB.V7)
+    assert NB.vol_key("3999999999") == 1e18 and NB.vol_key("1 ТБ") > NB.vol_key("512 ГБ")
+
+
+def test_refs_with_different_volumes():
+    """Образец без 2 ТБ: его доли остальных объёмов × (1 − доля 2 ТБ в других образцах), 2 ТБ — по образцу, где был.
+    Новая партия без 2 ТБ — доли нормируются на её объёмы. Только образец без 2 ТБ — 2 ТБ «задайте вручную»."""
+    r = _real_db([RB.SD5, SD4], ["5сд", "4сд"], RB.V7)
+    sd5 = _ref(r, "5сд")["shares"]
+    assert abs(r["shares_avg"]["2 ТБ"] - sd5["2 ТБ"]) < 0.05
+    assert abs(sum(r["shares_avg"].values()) - 100) < 1          # без поправки сумма была бы больше 100
+    assert any("4сд: в образце не было 2 ТБ" in w for w in r["warnings"])
+    p = {x["variant"]: x for x in r["products"]}
+    assert p["2 ТБ"]["qty"] > 0 and abs(sum(x["share"] for x in p.values()) - 100) < 0.5
+    r6 = _real_db([RB.SD5, SD4], ["5сд", "4сд"], RB.V6)               # новая партия без 2 ТБ
+    assert not any("в образце не было" in w for w in r6["warnings"])
+    assert abs(sum(x["share"] for x in r6["products"]) - 100) < 0.5
+    r1 = _real_db([RB.SD5, SD4], ["4сд"], RB.V7)                      # 2 ТБ нет ни в одном образце
+    p1 = {x["variant"]: x for x in r1["products"]}
+    assert p1["2 ТБ"]["qty"] == 0 and any("2 ТБ нет в образцах" in w and "вручную" in w for w in r1["warnings"])
+
+
+def test_young_batch_volume_without_orders():
+    """Свежая партия (ещё в продаже): 2 ТБ пока не продавался вовсе (карточка без заказов) — не падает,
+    его доля берётся из других образцов (а не 0%), с одним образцом — «задайте вручную»."""
+    young = dict(RB.SD5, key="6сд", start=date(2026, 12, 6),
+                 rows=[(r[0][:6] + (0,), r[1]) for r in RB.SD5["rows"]])
+    def no_2tb_orders(c):     # у карточки 2 ТБ нет даже заказов до старта
+        c.execute("DELETE FROM hist_posting_item WHERE sku = (SELECT MAX(sku) FROM sku_groups WHERE group_key = '6сд')")
+    r = _real_db([RB.SD5, young], ["6сд", "5сд"], RB.V7, no_2tb_orders)
+    assert abs(r["shares_avg"]["2 ТБ"] - _ref(r, "5сд")["shares"]["2 ТБ"]) < 0.05
+    r1 = _real_db([young], ["6сд"], RB.V7, no_2tb_orders)
+    p1 = {x["variant"]: x for x in r1["products"]}
+    assert p1["2 ТБ"]["qty"] == 0 and any("2 ТБ" in w and "вручную" in w for w in r1["warnings"])
