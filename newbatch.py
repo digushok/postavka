@@ -54,37 +54,52 @@ def _has_table(c, name):
     return bool(c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone())
 
 
-def groups(profile, path=None):
-    """Группы SKU магазина: [{key, skus, variants, name, first, last, units}], свежие сверху."""
-    path = path or DM.db_path(profile)
-    shop, _ = DM.pick_shop(path, profile)
-    c = DM.connect(path)
+def groups(profile, path=None, _conn=None, _shop=None, with_empty=False):
+    """Группы SKU магазина: [{key, skus, variants, name, kind, items, first, last, units}], свежие сверху.
+    items — [{sku, variant, name}] (для привязки SKU к черновику)."""
+    if _conn is not None:
+        shop, c = _shop, _conn
+    else:
+        path = path or DM.db_path(profile)
+        shop, _ = DM.pick_shop(path, profile)
+        c = DM.connect(path)
     try:
         if not _has_table(c, "sku_groups"):
             raise DM.DemandError("В базе «Статистики Ozon» нет групп SKU — обновите «Статистику Ozon»")
+        # with_empty — и группы без продаж (только что созданные карточки): для привязки SKU к черновику
         rows = c.execute(
-            "SELECT g.group_key, i.sku, MAX(i.name), MIN(i.date_msk), MAX(i.date_msk), SUM(i.quantity) "
-            "FROM sku_groups g JOIN hist_posting_item i ON i.shop = g.shop AND i.sku = g.sku AND i.scheme = 'FBO' "
+            "SELECT g.group_key, g.sku, MAX(i.name), COALESCE(MIN(i.date_msk), MAX(substr(g.collected_at, 1, 10)), ''), "
+            "COALESCE(MAX(i.date_msk), MAX(substr(g.collected_at, 1, 10)), ''), COALESCE(SUM(i.quantity), 0) "
+            f"FROM sku_groups g {'LEFT ' if with_empty else ''}JOIN hist_posting_item i ON i.shop = g.shop "
+            "AND i.sku = g.sku AND i.scheme = 'FBO' "
             "WHERE g.shop = ? AND g.group_key IS NOT NULL GROUP BY 1, 2", (shop,)).fetchall()
+        offers = dict(((k, str(s)), o) for k, s, o in c.execute(
+            "SELECT group_key, sku, offer_id FROM sku_groups WHERE shop = ?", (shop,)))
     except sqlite3.Error as e:
         raise DM.DemandError(f"База «Статистики Ozon» не читается: {e}")
     finally:
-        c.close()
+        if _conn is None:
+            c.close()
     out = {}
     for key, sku, name, first, last, units in rows:
         g = out.setdefault(key, {"key": key, "skus": [], "variants": [], "names": [], "first": first, "last": last,
-                                 "units": 0})
+                                 "units": 0, "items": []})
         g["skus"].append(str(sku))
-        v = variant(name)
+        v = variant(name) or variant(offers.get((key, str(sku))))
         if v and v not in g["variants"]:
             g["variants"].append(v)
+        g["items"].append({"sku": str(sku), "variant": v, "name": name or ""})
         g["names"].append(name or str(sku))
         g["first"], g["last"] = min(g["first"], first), max(g["last"], last)
         g["units"] += int(units or 0)
     res = []
     for g in out.values():
         g["variants"].sort(key=vol_key)
-        g["name"] = re.sub(r"\s+", " ", VOL.sub("", min(g.pop("names"), key=len))).strip(" ,.-") or g["key"]
+        g["all_names"] = g.pop("names")
+        ks = {kind_of(n) for n in g["all_names"]} - {None}
+        g["kind"] = ks.pop() if len(ks) == 1 else None
+        real = [n for n in g["all_names"] if n and not str(n).isdigit()]      # у карточек без продаж названия нет
+        g["name"] = (re.sub(r"\s+", " ", VOL.sub("", min(real, key=len))).strip(" ,.-") if real else "") or g["key"]
         res.append(g)
     res.sort(key=lambda g: g["first"], reverse=True)
     return {"shop": shop, "groups": res}
@@ -909,16 +924,152 @@ def split_total(total, items):
     return out
 
 
+def bind_group(variants, items):
+    """Привязка SKU к черновику: объёмы черновика ["64 ГБ", …] ↔ карточки группы [{sku, variant, name}].
+    Возвращает {"pick": {объём: sku}, "missing": [объёмы без карточки], "extra": [карточки без объёма в черновике]}."""
+    pick, used = {}, set()
+    for v in variants:
+        xs = [x for x in items if x.get("variant") == v and x["sku"] not in used]
+        if len(xs) == 1 or xs:
+            pick[v] = xs[0]["sku"]
+            used.add(xs[0]["sku"])
+    return {"pick": pick, "missing": [v for v in variants if v not in pick],
+            "extra": [x for x in items if x["sku"] not in used]}
+
+
+def kind_of(name):
+    """Вид товара по названию: «card» — карты памяти, «flash» — флешки, None — не понять."""
+    n = str(name or "").lower().replace("ё", "е")
+    if re.search(r"флеш|usb|flash", n):
+        return "flash"
+    if re.search(r"карт|micro\s?sd|\bsd\b|sdxc|sdhc", n):
+        return "card"
+    return None
+
+
+KINDS = {"card": "карты памяти", "flash": "флешки"}
+
+
+def _real_days(p):
+    """Дни кривой образца с реальными продажами: от старта до «распродан» / конца окна (дни календаря — в счёт:
+    это распродажа Озона, а не нехватка товара)."""
+    D = len(p["curve"])
+    return p["soldout"] if p["soldout"] is not None else D - p["young"]
+
+
+def auto_refs(c, shop, products, rules, today, kind, evs):
+    """Сам подбирает образцы: кандидаты — группы магазина того же вида товара, ≥ 4 общих объёма с новой партией,
+    старт не раньше auto_ref_days дней назад, не сама новая партия. Доли — окно ≥ 3 дн. и ≥ 300 заказов, до
+    auto_ref_max самых свежих; размер — ≥ auto_size_min_days реальных дней кривой, до 3 самых свежих, слабая партия
+    (пик < auto_size_peak_pct % наибольшего) — только в доли, если она не самая свежая.
+    Возвращает (профили {key: (p, warnings)}, ключи долей, ключи размера, отчёт [{key, name, start, shares, size, why}],
+    предупреждения)."""
+    new_vars = {p["variant"] for p in products if p.get("variant")}
+    need_v = min(4, len(new_vars)) or 1
+    own = {str(p["sku"]) for p in products}
+    gl = groups({"client_id": None}, None, _conn=c, _shop=shop)["groups"]
+    since = (today - timedelta(days=int(rules["auto_ref_days"]))).isoformat()
+    report, profs, warns = [], {}, []
+    for g in gl:
+        r = {"key": g["key"], "name": g["name"], "start": None, "shares": False, "size": False, "why": "",
+             "peak": None, "days": None}
+        report.append(r)
+        kinds = {kind_of(n) for n in g["all_names"]} - {None}
+        both = len(set(g["variants"]) & new_vars)
+        if own & set(g["skus"]):
+            r["why"] = "это сама новая партия"
+        elif kind and (len(kinds) > 1 or (kinds and kinds != {kind})):
+            r["why"] = "смешанные товары" if len(kinds) > 1 else "другой вид товара"
+        elif both < need_v:
+            r["why"] = f"общих объёмов {both} (нужно {need_v})"
+        elif g["last"] < since:
+            r["why"] = f"старше {rules['auto_ref_days']} дн."
+        if r["why"]:
+            continue
+        G = _load_group(c, shop, g["key"])
+        w = []
+        p = profile_of(G, rules, g["key"], today, w, c, shop, evs) if G else None
+        if not p:
+            r["why"] = "нет продаж от старта"
+            continue
+        r["start"] = p["start"]
+        if p["start"] < since:
+            r["why"] = f"старше {rules['auto_ref_days']} дн. (старт {_dmy(p['start'])})"
+            continue
+        profs[g["key"]] = (p, w)
+        n_q = sum(sum(x["q"] for x in d["v"].values() if not x["off"]) for d in p["daily"] if d["use"])
+        r["days"], r["peak"] = _real_days(p), p["peak"]
+        r["share_days"], r["orders"] = p["share_days_n"], round(n_q)
+        running = f" (идёт сейчас, д{p['age']})" if p["young"] and p["soldout"] is None else ""
+        r["share_ok"] = p["share_days_n"] >= 3 and n_q >= 300
+        if not r["share_ok"]:
+            r["why_sh"] = f"окно долей {p['share_days_n']} дн., {round(n_q)} заказов{running}"
+        r["size_ok"] = r["days"] >= int(rules["auto_size_min_days"])
+        if not r["size_ok"]:
+            r["why_sz"] = f"в кривой {r['days']} реальных дн.{running}"
+    cand = sorted((r for r in report if r["key"] in profs), key=lambda r: r["start"], reverse=True)
+    sh = [r for r in cand if r["share_ok"]][:int(rules["auto_ref_max"])]
+    for r in cand:
+        if r["share_ok"] and r not in sh:
+            r["why_sh"] = f"сверх {rules['auto_ref_max']} самых свежих"
+    sz_ok = [r for r in cand if r["size_ok"]]
+    top = max((r["peak"] for r in sz_ok), default=0)
+    pk = float(rules["auto_size_peak_pct"]) / 100
+    sz = []
+    for i, r in enumerate(sz_ok):
+        if r["peak"] < pk * top:
+            pct = round(100 * r["peak"] / top)
+            if i == 0:           # самая свежая — не отсекаем: спрос мог упасть в целом
+                warns.append(f"Размер: самая свежая партия {r['key']} слабее прошлых (пик {r['peak']:.0f} — {pct}% "
+                             f"от {top:.0f}) — возможно, спрос упал в целом; проверьте размер")
+            else:
+                r["why_sz"] = f"слабая партия: пик {r['peak']:.0f} — {pct}% от {top:.0f}, только в доли"
+                continue
+        sz.append(r)
+    for r in sz[3:]:
+        r["why_sz"] = "сверх 3 самых свежих"
+    sz = sz[:3]
+    if not sz and cand:
+        best = max(cand, key=lambda r: (r["days"], r["start"]))
+        sz = [best]
+        best.pop("why_sz", None)
+        warns.append(f"Размер по одному образцу ({best['key']}, {best['days']} реальных дн. кривой): у остальных "
+                     f"меньше {rules['auto_size_min_days']} дней — проверьте размер")
+    for r in report:
+        r["shares"], r["size"] = r in sh, r in sz
+        if r["key"] in profs and not r["why"]:
+            r["why"] = "; ".join(x for x in (r.get("why_sh") if not r["shares"] else "",
+                                             r.get("why_sz") if not r["size"] else "") if x)
+        for k in ("why_sh", "why_sz", "share_ok", "size_ok"):
+            r.pop(k, None)
+    report.sort(key=lambda r: (not (r["shares"] or r["size"]), r["start"] is None, r["start"] or ""), reverse=False)
+    report = [r for r in report if r["shares"] or r["size"]] + \
+        sorted([r for r in report if not (r["shares"] or r["size"])], key=lambda r: r["start"] or "", reverse=True)
+    return profs, [r["key"] for r in sh], [r["key"] for r in sz], report, warns
+
+
 def plan(profile, products, clusters, refs, rules=None, today=None, path=None, skip=None, total=None,
-         share_refs=None, size_refs=None):
+         share_refs=None, size_refs=None, days=None, kind=None):
     """total — сколько закупить всего (раскладывается по долям объёмов); products: [{sku, qty, name, box_size, multiple,
     boxes, price}] — новая партия (qty 0 — посчитать; price — цена на старте, если карточек ещё нет);
-    refs — ключи групп-образцов из ozon_data; share_refs / size_refs — какие из них брать в доли и в размер (None — все)."""
+    refs — ключи групп-образцов из ozon_data; share_refs / size_refs — какие из них брать в доли и в размер (None — все);
+    refs пусто — образцы подбираются сами (auto_refs); days — «на сколько дней партия» (только для этого расчёта);
+    kind — вид товара новой партии (card / flash), если по названиям товаров не понять."""
     raw_rules = rules if rules is not None else (profile or {}).get("calc_rules") or {}
     rules = DM.check_rules(raw_rules)
+    if days:
+        try:
+            days = int(days)
+        except (TypeError, ValueError):
+            raise DM.DemandError("На сколько дней партия — целое число дней")
+        if not 1 <= days <= 120:
+            raise DM.DemandError("На сколько дней партия — от 1 до 120")
+        rules = dict(rules, target_days=days)
     # откуда взяты правила размера — видно в окне результата
     size_rules = {k: {"value": rules[k], "src": "настройка магазина" if k in raw_rules else "по умолчанию"}
                   for k in ("target_days", "sell_through", "soldout_decay")}
+    if days:
+        size_rules["target_days"]["src"] = "введено"
     today = today or date.today()
     path = path or DM.db_path(profile)
     shop, _ = DM.pick_shop(path, profile)
@@ -926,11 +1077,14 @@ def plan(profile, products, clusters, refs, rules=None, today=None, path=None, s
     skip = {str(x) for x in (skip or [])}
     if not clusters:
         raise DM.DemandError("Нет списка кластеров Озона — проверьте подключение к Озону")
-    if not refs:
-        raise DM.DemandError("Выберите хотя бы одну прошлую партию-образец")
     products = [dict(p) for p in products if p.get("sku")]
     if not products:
         raise DM.DemandError("Укажите товары новой партии (шаг 1)")
+    for p in products:
+        p["variant"] = variant(p.get("full_name") or p.get("name")) or variant(p.get("name"))
+    if not kind:
+        ks = {kind_of(p.get("full_name") or p.get("name")) for p in products} - {None}
+        kind = ks.pop() if len(ks) == 1 else None
     blocked = DM.blocked_clusters(rules, clusters, today)
     skip = skip | set(blocked)
     warnings, profs = [], []
@@ -939,7 +1093,24 @@ def plan(profile, products, clusters, refs, rules=None, today=None, path=None, s
         if not _has_table(c, "sku_groups"):
             raise DM.DemandError("В базе «Статистики Ozon» нет групп SKU — обновите «Статистику Ozon»")
         evs = journal_events(c, shop)
-        for key in refs:
+        auto = None
+        if not refs:
+            if not kind:
+                warnings.append("Вид товара новой партии не понятен (карты памяти / флешки) — образцы подобраны "
+                                "любого вида; укажите вид в черновике")
+            cache, share_refs, size_refs, report, aw = auto_refs(c, shop, products, rules, today, kind, evs)
+            if not share_refs:
+                raise DM.DemandError("Подходящих прошлых партий не нашлось (того же вида товара, с 4+ общими "
+                                     "объёмами, за последние " + str(rules["auto_ref_days"]) + " дн.) — отметьте "
+                                     "образцы вручную в блоке «Образцы»")
+            refs = list(dict.fromkeys(share_refs + size_refs))
+            for key in refs:
+                p, w = cache[key]
+                warnings.extend(w)
+                profs.append(p)
+            warnings.extend(aw)
+            auto = {"report": report, "kind": kind}
+        for key in ([] if auto else refs):
             G = _load_group(c, shop, key)
             if not G:
                 warnings.append(f"Группа {key}: нет в базе")
@@ -1184,6 +1355,7 @@ def plan(profile, products, clusters, refs, rules=None, today=None, path=None, s
                            for v, xs in sorted(shares.items(), key=lambda kv: vol_key(kv[0]))},
             "curve": [round(x, 1) for x in curve], "sold_target": round(sold_t), "total_in": total_in,
             "size_rules": size_rules, "size_refs": [p["key"] for p in zprofs],
+            "share_refs": [p["key"] for p in profs], "auto": auto, "kind": kind,
             "prices_new": {v: round(x) for v, x in vp.items()},
             "purchase_step": ps,
             "total": total, "days80": day_of(0.8, total), "days90": day_of(0.9, total),

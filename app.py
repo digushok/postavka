@@ -720,9 +720,22 @@ def api_demand_groups(b):
     """Группы SKU (прошлые партии) из «Статистики Ozon» — образцы для режима «Новая партия»."""
     import newbatch as NB
     try:
-        return NB.groups(ST.get_profile())
+        return NB.groups(ST.get_profile(), with_empty=bool(b.get("with_empty")))
     except NB.DM.DemandError as e:
         raise OzonError(str(e))
+
+
+def api_demand_bind(b):
+    """Привязать SKU к черновику: b.variants — объёмы черновика, b.group — ключ группы SKU «Статистики Ozon»."""
+    import newbatch as NB
+    try:
+        gs = NB.groups(ST.get_profile(), with_empty=True)["groups"]
+    except NB.DM.DemandError as e:
+        raise OzonError(str(e))
+    g = next((x for x in gs if x["key"] == b.get("group")), None)
+    if not g:
+        raise OzonError("Группа не найдена в «Статистике Ozon»")
+    return dict(NB.bind_group(b.get("variants") or [], g["items"]), group=g["key"], name=g["name"])
 
 
 def api_demand_newplan(b):
@@ -731,7 +744,8 @@ def api_demand_newplan(b):
     try:
         return _demand_log("newbatch", NB.plan(ST.get_profile(), b.get("products") or [], b.get("clusters") or [],
                                                b.get("refs") or [], skip=b.get("skip"), total=b.get("total"),
-                                               share_refs=b.get("share_refs"), size_refs=b.get("size_refs")))
+                                               share_refs=b.get("share_refs"), size_refs=b.get("size_refs"),
+                                               days=b.get("days"), kind=b.get("kind")))
     except NB.DM.DemandError as e:
         raise OzonError(str(e))
 
@@ -742,6 +756,7 @@ def _draft_info(d):
     return {"id": d["id"], "title": d.get("title"), "created": d.get("created"), "updated": d.get("updated"),
             "products": [p.get("short") or p.get("name") or p.get("sku") for p in prods],
             "units": sum(int(p.get("qty") or 0) for p in prods),
+            "days": data.get("nb_days") or data.get("nb_days_used"), "kind": data.get("nb_kind"),
             "no_sku": sum(1 for p in prods if str(p.get("sku")).startswith("~")),
             "clusters": len(data.get("rows") or [])}
 
@@ -1136,7 +1151,7 @@ ROUTES = {
     "/api/batch/stop": api_batch_stop, "/api/batch/cancel": api_batch_cancel,
     "/api/batch/rebuild": api_batch_rebuild,
     "/api/batch/ack": api_batch_ack, "/api/matrix/import": api_matrix_import, "/api/batch/rename": api_batch_rename, "/api/product_label/upload": api_product_label_upload, "/api/batch/label_done": api_batch_label_done, "/api/batch/check_labels": api_batch_check_labels,
-    "/api/batch/relabel": api_batch_relabel, "/api/batch/replace": api_batch_replace, "/api/batch/retry": api_batch_retry, "/api/batch/limit": api_batch_limit, "/api/demand/status": api_demand_status, "/api/demand/settings": api_demand_settings, "/api/demand/plan": api_demand_plan, "/api/demand/groups": api_demand_groups, "/api/demand/newplan": api_demand_newplan, "/api/drafts": api_drafts, "/api/draft/save": api_draft_save, "/api/draft/load": api_draft_load, "/api/draft/delete": api_draft_delete, "/api/products/find_new": api_find_new, "/api/batch/delete": api_batch_delete,
+    "/api/batch/relabel": api_batch_relabel, "/api/batch/replace": api_batch_replace, "/api/batch/retry": api_batch_retry, "/api/batch/limit": api_batch_limit, "/api/demand/status": api_demand_status, "/api/demand/settings": api_demand_settings, "/api/demand/plan": api_demand_plan, "/api/demand/groups": api_demand_groups, "/api/demand/bind": api_demand_bind, "/api/demand/newplan": api_demand_newplan, "/api/drafts": api_drafts, "/api/draft/save": api_draft_save, "/api/draft/load": api_draft_load, "/api/draft/delete": api_draft_delete, "/api/products/find_new": api_find_new, "/api/batch/delete": api_batch_delete,
     "/api/export": api_export, "/api/import": api_import,
     "/api/legacy/find": api_legacy_find, "/api/legacy/import": api_legacy_import, "/api/batch/sync": api_batch_sync, "/api/open": api_open_folder,
 }

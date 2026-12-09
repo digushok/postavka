@@ -77,6 +77,10 @@ DEFAULT_RULES = {
     "soldout_stock_pct": 20,
     "soldout_sold_pct": 80,
     "soldout_out_share": 40,
+    "auto_ref_days": 60,
+    "auto_ref_max": 4,
+    "auto_size_min_days": 6,
+    "auto_size_peak_pct": 60,
     "share_gap_rub": 150,
     "filled_curve_weight": 0.3,
     "soldout_decay": 0.93,
@@ -122,6 +126,10 @@ RULES_HELP = {
     "share_min_days": "Новая партия: окно долей образца короче стольких дней — доли ненадёжны, вес образца в долях уменьшается пропорционально (3 дня из 5 — 60%)",
     "soldout_stock_pct": "Новая партия: образец «распродан» с дня, когда суммарный остаток группы меньше стольких % наибольшего — дальше продажи падают из-за конца товара, эти дни досчитываются",
     "share_gap_rub": "Новая партия: цены новой партии известны — вес образца в долях × 0,85 (не ниже 0,4) за каждую пару соседних объёмов, где разница цен у образца отличается от новой партии больше чем на столько ₽",
+    "auto_ref_days": "Новая партия, подбор образцов: брать прошлые партии со стартом не раньше стольких дней назад",
+    "auto_ref_max": "Новая партия, подбор образцов: сколько самых свежих партий брать для долей объёмов (нужно окно долей от 3 дней и от 300 заказов)",
+    "auto_size_min_days": "Новая партия, подбор образцов: сколько дней реальных продаж (до «распродан» / конца окна, праздники в счёт) нужно партии, чтобы брать её в размер (берутся до 3 самых свежих)",
+    "auto_size_peak_pct": "Новая партия, подбор образцов: партия с пиком продаж меньше стольких % от наибольшего пика кандидатов — только в доли, не в размер (кроме самой свежей — тогда предупреждение)",
     "soldout_out_share": "Новая партия: образец «распродан» и с дня, когда кончившиеся объёмы вместе занимают столько % его долей",
     "filled_curve_weight": "Новая партия: вес досчитанного дня образца в средней кривой (реальный день — 1); если реальных данных в этот день нет ни у одного образца — веса обычные",
     "soldout_sold_pct": "Новая партия: образец «распродан» с дня, когда продано больше стольких % партии (партия — остаток по снимку + продано до него)",
@@ -169,7 +177,8 @@ def check_rules(rules):
               "target_days", "max_days", "sell_through", "ref_half_life_days", "partial_day_pct", "returns_factor",
               "cancel_warn_pp", "cancel_warn_min_orders", "uplift_window_days", "variant_out_pct",
               "share_price_pct", "tail_sale_pct", "tail_left_pct", "share_min_days", "soldout_stock_pct",
-              "soldout_sold_pct", "soldout_out_share", "share_gap_rub", "filled_curve_weight", "soldout_decay", "variant_low_units",
+              "soldout_sold_pct", "soldout_out_share", "auto_ref_days", "auto_ref_max", "auto_size_min_days",
+              "auto_size_peak_pct", "share_gap_rub", "filled_curve_weight", "soldout_decay", "variant_low_units",
               "variant_low_orders_pct"):
         if not isinstance(r[k], (int, float)) or r[k] < 0:
             raise DemandError(f"{k}: нужно число не меньше 0")
