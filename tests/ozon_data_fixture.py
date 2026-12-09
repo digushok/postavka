@@ -17,8 +17,11 @@ DEMAND = {"Москва, МО и Дальние регионы": (10, "Моск�
           "Калининград": (0, "Москва, МО и Дальние регионы"), "Беларусь": (0.5, "Москва, МО и Дальние регионы")}
 
 
-def build(folder, sku=1000000064, shop="M1", client_id="123", today=None, days=60, seed=1, stock=None, gap=None):
-    """Создаёт folder/ozon.db и folder/shops.json. gap=(с, по) — дни без наличия (заказов нет, остаток 0)."""
+def build(folder, sku=1000000064, shop="M1", client_id="123", today=None, days=60, seed=1, stock=None, gap=None,
+          cluster_gap=None, returns=None, cancel_to=None):
+    """Создаёт folder/ozon.db и folder/shops.json. gap=(с, по) — дни без наличия (заказов нет, остаток 0).
+    cluster_gap=(кластер, (с, по)) — в этом кластере остаток 0, заказов оттуда втрое меньше;
+    returns={кластер: шт} — «возвращаются от покупателей»; cancel_to — кластер доставки, где отменяют всё."""
     today = today or date.today()
     os.makedirs(folder, exist_ok=True)
     path = os.path.join(folder, "ozon.db")
@@ -32,13 +35,13 @@ def build(folder, sku=1000000064, shop="M1", client_id="123", today=None, days=6
                                         status TEXT, quantity REAL);
         CREATE TABLE snap_stock_cluster (shop TEXT, date_msk TEXT, sku INTEGER, cluster_id INTEGER,
             warehouse_id INTEGER, cluster_name TEXT, available INTEGER, valid INTEGER, transit INTEGER,
-            requested INTEGER, replenishment INTEGER, ads_cluster REAL);
+            requested INTEGER, replenishment INTEGER, ads_cluster REAL, returns_in INTEGER);
     """)
     rnd = random.Random(seed)
     n = 0
     stock = stock if stock is not None else {"Москва, МО и Дальние регионы": 100, "Екатеринбург": 10}
     for sku in (sku if isinstance(sku, (list, tuple)) else [sku]):
-        n = _fill(c, rnd, n, shop, sku, today, days, stock, gap)
+        n = _fill(c, rnd, n, shop, sku, today, days, stock, gap, cluster_gap, returns or {}, cancel_to)
     c.commit()
     c.close()
     with open(os.path.join(folder, "shops.json"), "w", encoding="utf-8") as f:
@@ -46,21 +49,24 @@ def build(folder, sku=1000000064, shop="M1", client_id="123", today=None, days=6
     return path
 
 
-def _fill(c, rnd, n, shop, sku, today, days, stock, gap):
+def _fill(c, rnd, n, shop, sku, today, days, stock, gap, cluster_gap=None, returns=None, cancel_to=None):
     for i in range(1, days + 1):
         d = (today - timedelta(days=i)).isoformat()
         out = gap and gap[0] <= i <= gap[1]
+        cg = cluster_gap[0] if cluster_gap and cluster_gap[1][0] <= i <= cluster_gap[1][1] else None
         for cl_id, name in CLUSTERS:
-            c.execute("INSERT INTO snap_stock_cluster VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                      (shop, d, sku, int(cl_id), 1, name, 0 if out else stock.get(name, 0), 0, 0, 0, 0,
-                       DEMAND.get(name, (0,))[0]))
+            c.execute("INSERT INTO snap_stock_cluster VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                      (shop, d, sku, int(cl_id), 1, name, 0 if out or name == cg else stock.get(name, 0), 0, 0, 0, 0,
+                       DEMAND.get(name, (0,))[0], (returns or {}).get(name, 0) if i == 1 else 0))
         if out:
             continue
         for to, (per_day, frm) in DEMAND.items():
+            if frm == cg:
+                per_day /= 3
             k = int(per_day) + (1 if rnd.random() < per_day - int(per_day) else 0)
             for _ in range(k):
                 n += 1
-                st = "cancelled" if n % 20 == 0 else "delivered"
+                st = "cancelled" if n % 20 == 0 or to == cancel_to else "delivered"
                 c.execute("INSERT INTO hist_posting VALUES (?,?,?,?,?,?,?)", (shop, f"P{n}", "FBO", d, st, frm, to))
                 c.execute("INSERT INTO hist_posting_item VALUES (?,?,?,?,?,?,?)", (shop, "FBO", f"P{n}", sku, d, st, 1))
     return n

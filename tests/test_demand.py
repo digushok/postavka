@@ -1,7 +1,7 @@
 import os
 import sys
 import tempfile
-from datetime import date
+from datetime import date, timedelta
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -92,3 +92,90 @@ def test_purchase_boxes():
         assert sum(p["send"].values()) == 204
         sizes = sorted(q for k in p["layouts"] for n, q in p["layouts"][k] for _ in range(n))
         assert sizes == sorted([24] * 3 + [42] + [15] * 6)
+
+
+EKB = "4040"
+PROD = [{"sku": "1000000064", "qty": 600, "box_size": 20, "multiple": True, "name": "64 ГБ"}]
+
+
+def _plan(d, rules=None, **kw):
+    path = F.build(d, today=TODAY, **kw)
+    return DM.plan({"client_id": "123"}, PROD, CL, rules=rules or {}, today=TODAY, path=path)
+
+
+def test_partial_days_in_cluster_not_counted():
+    # 20 дней в Екатеринбурге не было товара — заказов туда (и в Новосибирск) втрое меньше
+    with tempfile.TemporaryDirectory() as d:
+        r = _plan(d, cluster_gap=("Екатеринбург", (1, 20)))
+        p = r["products"][0]
+        assert 5 < p["rows"][EKB]["demand"] < 7.5             # как без провала: 4 + 2
+        assert p["partial_days"]["Екатеринбург"] >= 20
+        assert any("неполные дни" in w for w in r["warnings"])
+        r0 = _plan(d, rules={"partial_day_pct": 0}, cluster_gap=("Екатеринбург", (1, 20)))
+        # без порога всё равно отбрасываются дни с нулём — а «закончился за день» ловится по следующему снимку
+        assert r0["products"][0]["rows"][EKB]["demand"] > 5
+
+
+def test_partial_days_fallback_when_cluster_never_stocked():
+    # в Казани товара не было никогда — дни не выкидываются, спрос как есть
+    with tempfile.TemporaryDirectory() as d:
+        p = _plan(d)["products"][0]
+        assert "Казань" not in p["partial_days"]
+        assert 1.5 < p["rows"]["4042"]["demand"] < 2.6
+
+
+def test_returns_count_in_stock_partly():
+    with tempfile.TemporaryDirectory() as d:
+        p = _plan(d, returns={"Москва, МО и Дальние регионы": 100})["products"][0]
+        m = p["rows"]["4039"]
+        assert m["ret"] == 100
+        lead = DM.DEFAULT_RULES["lead_time_days"]
+        assert abs(m["arrival"] - max(0, m["now"] + m["way"] + 60 - m["demand"] * lead)) < 0.2
+
+
+def test_blocked_clusters_and_bans():
+    with tempfile.TemporaryDirectory() as d:
+        r = _plan(d, rules={"skip_clusters": ["Казань"],
+                            "cluster_bans": [{"cluster": "Ростов", "from": "2026-12-10", "to": "2026-12-20",
+                                              "reason": "нет мест"},
+                                             {"cluster": "Самара", "from": "2026-11-01", "to": "2026-11-05"}]})
+        p = r["products"][0]
+        assert "4042" not in p["send"] and "4007" not in p["send"]
+        assert set(r["blocked"]) == {"4042", "4007"} and "нет мест" in r["blocked"]["4007"]
+        assert sum(p["send"].values()) == 600 and r["skip"] == []
+
+
+def test_calendar_weight_and_after_days():
+    rules = DM.check_rules({"exclusions": [
+        {"sku": "*", "from": "2026-11-11", "to": "2026-11-11", "after_days": 2},
+        {"sku": "1", "from": "2026-11-20", "to": "2026-11-21", "weight": 0.5}]})
+    assert DM.day_weight(rules, "1", "2026-11-13") == 0 and DM.day_weight(rules, "1", "2026-11-14") == 1
+    assert DM.day_weight(rules, "1", "2026-11-21") == 0.5 and DM.day_weight(rules, "2", "2026-11-21") == 1
+    for bad in ({"from": "2026-11-11", "to": "x"}, {"from": "2026-11-11", "to": "2026-11-12", "weight": 2}):
+        try:
+            DM.check_rules({"exclusions": [bad]})
+            assert False
+        except DM.DemandError:
+            pass
+
+
+def test_cancel_warning():
+    with tempfile.TemporaryDirectory() as d:
+        r = _plan(d, cancel_to="Казань")
+        assert any("Казань" in w and "отмен" in w for w in r["warnings"])
+        assert not any("Москва" in w and "отмен" in w for w in r["warnings"])
+
+
+def test_uplift_estimate():
+    rows = []
+    for wk in range(8):                       # 4 недели товар в Самаре (доля 20%), 4 — возили из Москвы (10%)
+        d = (date(2026, 9, 7) + timedelta(days=7 * wk)).isoformat()
+        local = wk < 4
+        rows.append((1, d, "Самара", "Самара" if local else "Москва", 20 if local else 10))
+        rows.append((1, d, "Москва", "Москва", 80 if local else 90))
+    est = DM.uplift_estimate(rows, CL)
+    assert est["Самара"]["estimate"] == 1.7 and est["Самара"]["weeks_local"] == 4     # 20% / 10% = 2, но не больше 1,7
+    assert est["Самара"]["share_local"] == 20 and est["Самара"]["share_remote"] == 10
+    with tempfile.TemporaryDirectory() as d:
+        r = _plan(d)
+        assert r["uplift_estimate"]["Самара"]["applied"] == 1.25

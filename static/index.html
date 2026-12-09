@@ -224,6 +224,12 @@
           <label class="fld">Магазин в «Статистике Ozon»<select id="dmShop"></select></label>
         </div>
         <div class="row"><button class="btn soft" id="dmSaveSrc">Сохранить</button></div>
+        <h3 style="margin:16px 0 6px">Кластеры</h3>
+        <label class="fld" style="max-width:340px">Меньше скольких штук товара в кластер не отправлять<input id="dmMinUnits" type="number" min="0" step="1"></label>
+        <p class="muted small" style="margin:4px 0 8px">0 — отправлять любое количество. Если кластеру выходит меньше, его штуки уходят в остальные кластеры.</p>
+        <div class="fld">Не возить в кластеры <span class="muted small">— отмеченные убираются из каждого расчёта «По спросу» и «Новая партия»; снимите галочку, чтобы снова возить</span></div>
+        <div id="dmSkip" class="dm-skip"></div>
+        <div class="row"><button class="btn soft" id="dmSaveCl">Сохранить</button></div>
         <details class="changes"><summary>Правила расчёта</summary>
           <p class="muted small">Меняйте числа и названия кластеров. Названия правил не трогайте. Подсказки — ниже.</p>
           <textarea id="dmRules" rows="18" spellcheck="false" style="width:100%;font:12.5px/1.45 ui-monospace,monospace"></textarea>
