@@ -257,3 +257,39 @@ def test_days_before_first_snapshot_marked():
     p = r["products"][0]
     assert p.get("no_snap_days") == W - 10                     # снимки — только последние 10 дней окна
     assert any("до первых снимков остатков" in w for w in r["warnings"])
+
+
+# --- «По спросу»: закупка на N дней ---
+def test_buy_for_days_level_equals_days():
+    """«Закуплено» пусто, вписано 30 дней: купить столько, чтобы после прихода везде хватило на 30 дней; кратно 10."""
+    with tempfile.TemporaryDirectory() as d:
+        path = F.build(d, today=TODAY)
+        r = DM.plan({"client_id": "123"}, [{"sku": "1000000064", "qty": 0, "days": 30, "buy_step": 10}], CL,
+                    rules={}, today=TODAY, path=path)
+    p = r["products"][0]
+    assert p["calc"]["days"] == 30 and p["qty"] % 10 == 0 and p["qty"] >= p["calc"]["need"] > 0
+    assert p["qty"] - p["calc"]["need"] < 10
+    assert sum(p["send"].values()) == p["qty"]
+    assert 29 <= p["level_days"] <= 32
+
+
+def test_buy_for_days_more_days_more_qty_and_given_qty_kept():
+    with tempfile.TemporaryDirectory() as d:
+        path = F.build(d, today=TODAY)
+        q = lambda days: DM.plan({"client_id": "123"}, [{"sku": "1000000064", "qty": 0, "days": days}], CL,
+                                 rules={}, today=TODAY, path=path)["products"][0]["qty"]
+        a, b = q(14), q(28)
+        assert 0 < a < b
+        # «Закуплено» вписано — дни не трогают количество
+        r = DM.plan({"client_id": "123"}, [{"sku": "1000000064", "qty": 300, "days": 60}], CL, rules={},
+                    today=TODAY, path=path)
+        assert r["products"][0]["qty"] == 300 and r["products"][0]["calc"] is None
+
+
+def test_buy_step_box_and_own_step():
+    R = DM.merged_rules({"purchase_step": 5})
+    assert DM.buy_step({}, R) == 5
+    assert DM.buy_step({"buy_step": 10}, R) == 10
+    assert DM.buy_step({"box_size": 24, "multiple": True}, R) == 24
+    assert DM.buy_step({"buy_step": 10, "box_size": 24, "multiple": True}, R) == 120
+    assert DM.buy_step({"buy_step": 10, "box_size": 24, "multiple": False}, R) == 10

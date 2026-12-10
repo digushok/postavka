@@ -1322,7 +1322,7 @@ def plan(profile, products, clusters, refs, rules=None, today=None, path=None, s
     ps = int(rules["purchase_step"])
     rec = {}
     for p in products:
-        p["step"] = int(p.get("box_size") or 1) if p.get("multiple") and p.get("box_size") else ps
+        p["step"] = DM.buy_step(p, rules)            # своя кратность закупки товара / коробка / purchase_step
         x = size * vshare.get(p["variant"], 0)
         rec[p["sku"]] = int(round(x / p["step"])) * p["step"]
     for p in products:

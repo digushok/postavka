@@ -1382,8 +1382,8 @@ function renderSettings() {
   const ts = P.timeslot || {};
   $("#tMode").value = ts.mode || "auto"; $("#tDays1").value = ts.days_from ?? 2; $("#tT1").value = ts.time_from || "10:00";
   const prods = Object.entries(P.products || {});
-  $("#sProducts").innerHTML = prods.length ? `<thead><tr><th>SKU</th><th>Артикул</th><th>Название</th><th>Коротко</th><th class="r">В коробке</th><th class="c">Кратно</th><th></th></tr></thead><tbody>` +
-    prods.map(([sku, p]) => `<tr data-sku="${esc(sku)}"><td data-l="SKU">${esc(sku)}</td><td class="small" data-l="Артикул">${esc(p.offer_id || "—")}</td><td class="pname full">${esc(p.name || "")}</td><td data-l="Коротко"><input class="sp-short" value="${esc(p.short || "")}"></td><td data-l="В коробке"><input class="sp-box" type="number" min="0" value="${p.box_size || ""}" style="width:80px"></td><td class="c" data-l="Кратно"><input type="checkbox" class="sp-mult" ${p.multiple ? "checked" : ""}></td><td><button class="x">×</button></td></tr>`).join("") + "</tbody>"
+  $("#sProducts").innerHTML = prods.length ? `<thead><tr><th>SKU</th><th>Артикул</th><th>Название</th><th>Коротко</th><th class="r">В коробке</th><th class="c">Кратно</th><th class="r" title="«По спросу» на N дней и «Новая партия» округляют количество закупки до кратного. Пусто — как в «Расчёт по спросу» (purchase_step)">Кратность закупки</th><th></th></tr></thead><tbody>` +
+    prods.map(([sku, p]) => `<tr data-sku="${esc(sku)}"><td data-l="SKU">${esc(sku)}</td><td class="small" data-l="Артикул">${esc(p.offer_id || "—")}</td><td class="pname full">${esc(p.name || "")}</td><td data-l="Коротко"><input class="sp-short" value="${esc(p.short || "")}"></td><td data-l="В коробке"><input class="sp-box" type="number" min="0" value="${p.box_size || ""}" style="width:80px"></td><td class="c" data-l="Кратно"><input type="checkbox" class="sp-mult" ${p.multiple ? "checked" : ""}></td><td data-l="Кратность закупки"><input class="sp-step" type="number" min="1" value="${p.buy_step || ""}" placeholder="${(APP.profile.calc_rules || {}).purchase_step || 1}" style="width:80px"></td><td><button class="x">×</button></td></tr>`).join("") + "</tbody>"
     : `<tr class="empty"><td>Товары появятся здесь после первого ввода SKU.</td></tr>`;
   renderLogs();
   renderDemandSettings();
@@ -1447,25 +1447,44 @@ $("#dmReset").onclick = () => { if (DM) $("#dmRules").value = JSON.stringify(DM.
 
 /* ---- расчёт по спросу: кнопка «По спросу» в новой поставке ---- */
 let DMR = null;  // последний расчёт «По спросу» (окно открыто)
-async function fetchDemand(prods, skip) {
+// «Закуплено», вписанное руками, — дано; посчитанное прошлым «По спросу» на N дней (D.dm_qty) — считается заново
+const dmGiven = (p) => (p.qty > 0 && (D.dm_qty || {})[p.sku] !== p.qty ? p.qty : 0);
+// st — что задано в окне: дни закупки и «Закуплено» по товарам (пусто — купить на st.days дней)
+async function fetchDemand(prods, skip, st = null) {
   return api("/api/demand/plan", {
     skip,
     clusters: (APP.clusters || []).map((c) => ({ id: c.id, name: c.name })),
-    products: prods.map((p) => { const s = APP.profile.products[p.sku] || {}; return { sku: p.sku, qty: p.qty, name: shortLabel(p), boxes: buyBoxes(p), box_size: p.box_size || s.box_size || null, multiple: !!(p.multiple ?? s.multiple) }; }),
+    products: prods.map((p) => {
+      const s = APP.profile.products[p.sku] || {};
+      const q = st && st.qty && p.sku in st.qty ? st.qty[p.sku] : st ? dmGiven(p) : p.qty;
+      return { sku: p.sku, qty: q || 0, days: st ? st.days : null, buy_step: s.buy_step || null, name: shortLabel(p),
+        boxes: q === p.qty ? buyBoxes(p) : null, box_size: p.box_size || s.box_size || null, multiple: !!(p.multiple ?? s.multiple) };
+    }),
   });
 }
+// «По спросу»: «Закуплено» вписано — распределить его; пусто — посчитать, сколько купить на N дней (кратно закупке)
 $("#calcDemand").onclick = async () => {
-  const prods = prodsOf().filter((p) => p.qty > 0 && !isTmp(p.sku));
-  if (!prods.length) return toast(prodsOf().some((p) => isTmp(p.sku)) ? "«По спросу» считает по продажам карточки — у новых карточек их нет, нажмите «Новая партия»" : "Сначала укажите товары и сколько штук отправить (шаг 1)", true);
+  const prods = prodsOf().filter((p) => !isTmp(p.sku));
+  if (!prods.length) return toast(prodsOf().some((p) => isTmp(p.sku)) ? "«По спросу» считает по продажам карточки — у новых карточек их нет, нажмите «Новая партия»" : "Сначала укажите товары (шаг 1)", true);
   if (!(APP.clusters || []).length) await loadClusters();
   const btn = $("#calcDemand"); btn.disabled = true; btn.textContent = "Считаю…";
-  try { DMR = await fetchDemand(prods, D.dm_skip || []); DMR.prods = prods; DMR.refetch = (skip) => fetchDemand(prods, skip); }
+  const st = { days: D.dm_days || 30, qty: null };
+  const ctx = { prods, st, refetch: (skip) => fetchDemand(prods, skip, st) };
+  try { DMR = nbCtx(await ctx.refetch(D.dm_skip || []), ctx); }
   catch (e) { toast(e.message, true); return; }
   finally { btn.disabled = false; btn.textContent = "По спросу"; }
   const ok = await confirmBox(demandHtml(DMR), "Применить");
   if (ok) while (NB_PEND) await NB_PEND;
   const r = DMR; DMR = null;
-  if (ok && r) applyDemand(r);
+  if (!ok || !r) return;
+  D.dm_qty = D.dm_qty || {};
+  for (const x of r.products) {                        // посчитанное на N дней / вписанное в окне — в «Закуплено»
+    const p = D.products.find((y) => String(y.sku) === String(x.sku));
+    if (!p || x.qty === p.qty) continue;
+    p.qty = x.qty; if (!buyBoxes(p)) delete p.boxes;
+    if (x.calc) D.dm_qty[p.sku] = x.qty; else delete D.dm_qty[p.sku];
+  }
+  renderProducts(); applyDemand(r);
 };
 /* ---- режим «Новая партия»: образцы подбираются сами (группы SKU «Статистики Ozon»), можно поправить вручную ---- */
 const NB_KINDS = { card: "Карты памяти", flash: "Флешки" };
@@ -1477,7 +1496,7 @@ async function fetchNew(prods, st, skip) {
     refs, skip, total: st.qty ? null : st.total || null, days: st.days || null, kind: D.nb_kind || null,
     share_refs: man ? man.sh : null, size_refs: man ? man.sz : null,
     clusters: (APP.clusters || []).map((c) => ({ id: c.id, name: c.name })),
-    products: prods.map((p) => { const s = APP.profile.products[p.sku] || {}; return { sku: p.sku, qty: st.qty ? (st.qty[p.sku] || 0) : st.total ? 0 : nbGiven(p), name: shortLabel(p), full_name: p.name || s.name || "", price: price[p.sku] || null, boxes: buyBoxes(p), box_size: p.box_size || s.box_size || null, multiple: !!(p.multiple ?? s.multiple) }; }),
+    products: prods.map((p) => { const s = APP.profile.products[p.sku] || {}; return { sku: p.sku, qty: st.qty ? (st.qty[p.sku] || 0) : st.total ? 0 : nbGiven(p), name: shortLabel(p), full_name: p.name || s.name || "", price: price[p.sku] || null, boxes: buyBoxes(p), buy_step: s.buy_step || null, box_size: p.box_size || s.box_size || null, multiple: !!(p.multiple ?? s.multiple) }; }),
   });
 }
 // «Закуплено», вписанное руками, — дано; посчитанное прошлым расчётом (D.nb_qty) — считается заново
@@ -1562,11 +1581,13 @@ $("#nbRecalc").onclick = () => nbRun(true);
 // «Новая партия»: правка дней, «Всего», количества или цены объёма, образцов — пересчёт, окно остаётся открытым
 document.addEventListener("change", async (e) => {
   const t = e.target;
-  const cls = ["nb-qty", "nb-total", "nb-price", "nb-days", "nb-sh", "nb-sz"];
+  const cls = ["nb-qty", "nb-total", "nb-price", "nb-days", "nb-sh", "nb-sz", "dm-days", "dm-qty"];
   if (!DMR || !DMR.st || !t.closest("#modalBody") || !cls.some((c) => t.classList.contains(c))) return;
   const st = DMR.st;
   const all = (c) => [...document.querySelectorAll(`#modalBody .${c}`)];
-  if (t.classList.contains("nb-price")) {
+  if (t.classList.contains("dm-days")) { st.days = Math.max(1, parseInt(t.value, 10) || 30); D.dm_days = st.days; saveDraft(); }
+  else if (t.classList.contains("dm-qty")) st.qty = Object.fromEntries(all("dm-qty").map((i) => [i.dataset.sku, parseInt(i.value, 10) || 0]));
+  else if (t.classList.contains("nb-price")) {
     D.nb_prices = Object.fromEntries(all("nb-price").map((i) => [i.dataset.sku, parseFloat(i.value) || 0]).filter(([, v]) => v > 0));
   } else if (t.classList.contains("nb-days")) { st.days = parseInt(t.value, 10) || null; D.nb_days = st.days; }
   else if (t.classList.contains("nb-sh") || t.classList.contains("nb-sz")) {
@@ -1604,7 +1625,7 @@ function nbRefresh(skip) {
 }
 // Enter в поле окна — пересчитать сразу (а не «Применить» по старым цифрам)
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && e.target.closest && e.target.closest("#modalBody") && e.target.matches("input.nb-days,input.nb-total,input.nb-qty,input.nb-price")) {
+  if (e.key === "Enter" && e.target.closest && e.target.closest("#modalBody") && e.target.matches("input.nb-days,input.nb-total,input.nb-qty,input.nb-price,input.dm-days,input.dm-qty")) {
     e.preventDefault(); e.target.dispatchEvent(new Event("change", { bubbles: true }));
   }
 });
@@ -1664,7 +1685,7 @@ function demandHtml(r) {
   const rep = isNew ? ((r.auto || {}).report || D.nb_report || []) : [];
   const man = isNew && !r.auto;
   const shSet = new Set(r.share_refs || []), szSet = new Set(r.size_refs || []);
-  const repRows = [...rep, ...r.refs.filter((x) => !rep.some((y) => y.key === x.key)).map((x) => ({ key: x.key, name: x.name, start: x.start, why: "" }))];
+  const repRows = [...rep, ...(r.refs || []).filter((x) => !rep.some((y) => y.key === x.key)).map((x) => ({ key: x.key, name: x.name, start: x.start, why: "" }))];
   const refsTxt = (ks) => ks.map(esc).join(", ") || "—";
   const newHead = isNew ? `<h3 class="dm-wide">Новая партия${D.draft_title ? ` <span class="muted small">«${esc(D.draft_title)}»</span>` : ""}</h3>
     <div class="row" style="gap:16px;align-items:flex-end;flex-wrap:wrap">
@@ -1696,6 +1717,11 @@ function demandHtml(r) {
     ${r.warnings.length ? `<div class="banner warn" style="margin:10px 0 0"><b>Проверьте:</b><ul style="margin:6px 0 0">${r.warnings.map((w) => `<li>${esc(w)}</li>`).join("")}</ul></div>` : ""}
     <p class="muted small">«✕ убрать» — не везти в кластер. «Применить» — впишет ${r.st && (r.st.total || r.st.qty) ? "количества «В партии»" : "посчитанное количество"} в «Закуплено»${r.st && (r.st.total || r.st.qty) ? "" : " (где было пусто)"} и заполнит таблицу распределения.</p>`
   : `<h3 class="dm-wide">Распределение по спросу</h3>
+    ${r.st ? `<div class="row" style="gap:16px;align-items:flex-end;flex-wrap:wrap">
+      <label class="fld" style="max-width:220px">На сколько дней закупить<input type="number" class="dm-days" min="1" max="365" value="${r.st.days}" title="Для товаров с пустым «Закуплено»: столько, чтобы после прихода поставки в каждом кластере хватило на столько дней (с учётом того, что уже на Озоне и в пути). Enter — пересчитать" style="font-weight:600"></label>
+      <div class="small muted" style="padding-bottom:6px">«Закуплено» вписано — распределяется оно; пусто — программа посчитает, сколько купить на эти дни (кратно закупке товара: Настройки → Товары)</div>
+    </div>
+    <div class="scroll"><table class="grid"><thead><tr><th>Товар</th><th class="r">Закуплено, шт</th><th class="r">Купить, шт</th><th class="r">Хватит, дн.</th></tr></thead><tbody>${P.map((p) => { const g = r.st.qty && p.sku in r.st.qty ? r.st.qty[p.sku] : (r.prods.find((x) => String(x.sku) === String(p.sku)) ? dmGiven(r.prods.find((x) => String(x.sku) === String(p.sku))) : 0); return `<tr><td class="full ttl" title="${esc(full(p))}"><b>${esc(lbl(p))}</b></td><td class="r" data-l="Закуплено, шт"><input type="number" class="dm-qty" data-sku="${esc(p.sku)}" min="0" value="${g || ""}" placeholder="на ${r.st.days} дн." style="width:110px"></td><td class="r" data-l="Купить, шт"><b>${fmt(p.qty)}</b>${p.calc ? `<div class="muted small">нужно ${fmt(p.calc.need)}, кратно ${fmt(p.calc.step)}</div>` : '<div class="muted small">вписано</div>'}</td><td class="r" data-l="Хватит, дн.">${f1(p.level_days)}</td></tr>`; }).join("")}</tbody></table></div>` : ""}
     <p class="muted small">Заказы FBO ${esc(dmy(r.window[0]))} – ${esc(dmy(r.window[1]))} (свежие весомее, полураспад ${R.half_life_days} дн.), остатки на ${esc(dmy(P[0].stock_date || ""))}; поставка доедет за ${R.lead_time_days} дн. Магазин «Статистики Ozon»: ${esc(r.shop)}.</p>
     <div class="scroll"><table class="grid"><thead><tr><th>Кластер</th><th class="r" title="По кластеру покупателя (куда заказывали), переведённому в кластер отгрузки">Спрос, шт/день</th><th class="r" title="Среднесуточные продажи по данным Озона за 28 дней — по складу отгрузки, а не по кластеру покупателя, поэтому напрямую со «Спросом» не сравнима">Озон по складам, шт/день</th><th class="r">Запас</th><th class="r" title="В поставках, в заявках, в перемещении; ниже — возвращаются от покупателей">В пути</th>${P.map((p) => `<th class="r" title="${esc(full(p))}">${esc(lbl(p))}</th>`).join("")}<th class="r">Дней хватит</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
     ${backAll ? `<p class="small"><b>Не везём:</b> ${backAll}</p>` : ""}
@@ -1795,6 +1821,7 @@ $("#sProducts").addEventListener("change", async (e) => {
   if (e.target.classList.contains("sp-short")) p.short = e.target.value.trim();
   if (e.target.classList.contains("sp-box")) p.box_size = num(e.target.value) || null;
   if (e.target.classList.contains("sp-mult")) p.multiple = e.target.checked;
+  if (e.target.classList.contains("sp-step")) { const v = num(e.target.value); if (v > 0) p.buy_step = v; else delete p.buy_step; }
   await saveProfile({ products: prods });
   if (D) for (const d of D.products) if (d.sku === tr.dataset.sku) { d.short = p.short; d.box_size = p.box_size; d.multiple = p.multiple; }
 });
