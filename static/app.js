@@ -1427,8 +1427,9 @@ $("#calcDemand").onclick = async () => {
   catch (e) { toast(e.message, true); return; }
   finally { btn.disabled = false; btn.textContent = "По спросу"; }
   const ok = await confirmBox(demandHtml(DMR), "Применить");
+  if (ok) while (NB_PEND) await NB_PEND;
   const r = DMR; DMR = null;
-  if (ok) applyDemand(r);
+  if (ok && r) applyDemand(r);
 };
 /* ---- режим «Новая партия»: образцы подбираются сами (группы SKU «Статистики Ozon»), можно поправить вручную ---- */
 const NB_KINDS = { card: "Карты памяти", flash: "Флешки" };
@@ -1503,12 +1504,15 @@ async function nbRun(recalc) {
   if (DMR.auto) D.nb_report = DMR.auto.report;
   saveDraft();
   const yes = await confirmBox(demandHtml(DMR), "Применить");
+  // «Применить» сразу после правки дней / цены: дождаться пересчёта и применить свежий результат
+  if (yes) while (NB_PEND) { toast("Досчитываю…"); await NB_PEND; }
   const r = DMR; DMR = null;
-  if (!yes) return;
+  if (!yes || !r) return;
+  const given = new Set(D.products.filter((p) => nbGiven(p)).map((p) => String(p.sku)));   // до сброса nb_qty
   D.nb_qty = {};
   for (const x of r.products) {                       // посчитанное количество — в «Закуплено»
     const p = D.products.find((y) => String(y.sku) === String(x.sku));
-    if (p && (st.total || st.qty || !nbGiven(p))) { p.qty = x.qty; if (!buyBoxes(p)) delete p.boxes; D.nb_qty[p.sku] = x.qty; }
+    if (p && (st.total || st.qty || !given.has(String(p.sku)))) { p.qty = x.qty; if (!buyBoxes(p)) delete p.boxes; D.nb_qty[p.sku] = x.qty; }
   }
   D.nb_hint = r.refs.length ? r.refs[0].name || "" : D.nb_hint || "";
   D.nb_days_used = r.rules.target_days;
@@ -1537,17 +1541,37 @@ document.addEventListener("change", async (e) => {
   else { st.qty = Object.fromEntries(all("nb-qty").map((i) => [i.dataset.sku, parseInt(i.value, 10) || 0])); }
   await nbRefresh();
 });
-async function nbRefresh() {
-  $$("#modalBody input").forEach((x) => { x.disabled = true; });
-  const yes = $("#modalYes"); yes.disabled = true;          // пока считается — «Применить» нельзя (применилось бы старое)
-  try {
-    const r = nbCtx(await DMR.refetch(DMR.skip || []), DMR);
-    if (!DMR) return;
-    DMR = r; if (r.auto) D.nb_report = r.auto.report; saveDraft();
-    $("#modalBody").innerHTML = demandHtml(r);
-  } catch (err) { toast(err.message, true); $$("#modalBody input").forEach((x) => { x.disabled = false; }); }
-  finally { yes.disabled = false; }
+// Пересчёт в открытом окне. Поля и «Применить» не блокируются: можно дописывать дни, нажать «Применить» —
+// nbRun дождётся последнего пересчёта (NB_PEND). Устаревший ответ (пока считали, поле поменяли ещё раз) не показывается.
+let NB_SEQ = 0, NB_PEND = null;
+function nbRefresh(skip) {
+  if (!DMR) return Promise.resolve();
+  const my = ++NB_SEQ, base = DMR;
+  const p = (async () => {
+    try {
+      const r = nbCtx(await base.refetch(skip || base.skip || []), base);
+      if (!DMR || my !== NB_SEQ) return;
+      DMR = r; if (r.auto) D.nb_report = r.auto.report; if (skip) D.dm_skip = r.skip; saveDraft();
+      if ($("#modal").classList.contains("hidden")) return;
+      // перерисовать, не сбив поле, в котором сейчас пишут
+      const a = document.activeElement, inBody = a && a.closest && a.closest("#modalBody") && a.matches("input");
+      const sel = inBody ? `.${[...a.classList].find((c) => c.startsWith("nb-")) || "x"}${a.dataset.sku ? `[data-sku="${CSS.escape(a.dataset.sku)}"]` : ""}` : null;
+      const val = inBody ? a.value : null;
+      $("#modalBody").innerHTML = demandHtml(r);
+      const b = sel && $("#modalBody " + sel);
+      if (b) { if (b.type !== "checkbox") b.value = val; b.focus(); }
+    } catch (err) { if (my === NB_SEQ) toast(err.message, true); }
+  })();
+  NB_PEND = p;
+  p.finally(() => { if (NB_PEND === p) NB_PEND = null; });
+  return p;
 }
+// Enter в поле окна — пересчитать сразу (а не «Применить» по старым цифрам)
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && e.target.closest && e.target.closest("#modalBody") && e.target.matches("input.nb-days,input.nb-total,input.nb-qty,input.nb-price")) {
+    e.preventDefault(); e.target.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+});
 document.addEventListener("click", async (e) => {            // «Подобрать образцы автоматически»
   if (!e.target.closest("#nbAuto") || !DMR) return;
   delete D.nb_manual; await nbRefresh();
@@ -1559,13 +1583,8 @@ document.addEventListener("click", async (e) => {
   const id = t.dataset.dmskip || t.dataset.dmback;
   const skip = new Set(DMR.skip || []);
   if (t.dataset.dmskip) skip.add(id); else skip.delete(id);
-  $$("#modalBody [data-dmskip],#modalBody [data-dmback]").forEach((x) => { x.disabled = true; });
-  try {
-    const r = nbCtx(await DMR.refetch([...skip]), DMR);
-    if (!DMR) return;
-    DMR = r; D.dm_skip = r.skip; saveDraft();
-    $("#modalBody").innerHTML = demandHtml(r);
-  } catch (err) { toast(err.message, true); $$("#modalBody [data-dmskip],#modalBody [data-dmback]").forEach((x) => { x.disabled = false; }); }
+  t.disabled = true;
+  await nbRefresh([...skip]);
 });
 function demandHtml(r) {
   const P = r.products;
@@ -1611,7 +1630,7 @@ function demandHtml(r) {
   const refsTxt = (ks) => ks.map(esc).join(", ") || "—";
   const newHead = isNew ? `<h3 class="dm-wide">Новая партия${D.draft_title ? ` <span class="muted small">«${esc(D.draft_title)}»</span>` : ""}</h3>
     <div class="row" style="gap:16px;align-items:flex-end;flex-wrap:wrap">
-      <label class="fld" style="max-width:220px">На сколько дней партия<input type="number" class="nb-days" min="1" max="120" value="${R.target_days}" ${r.st ? "" : "disabled"} style="font-weight:600"></label>
+      <label class="fld" style="max-width:220px">На сколько дней партия<input type="number" class="nb-days" min="1" max="120" value="${R.target_days}" ${r.st ? "" : "disabled"} title="Впишите число и нажмите Enter или «Применить» — пересчитается сразу" style="font-weight:600"></label>
       <div class="small" style="padding-bottom:6px">${r.size_rules && r.size_rules.target_days.src === "введено" ? "только для этого расчёта, настройка магазина не меняется" : `по умолчанию — из настроек магазина (target_days)`}</div>
     </div>
     <p class="small" style="margin-top:8px">Образцы ${man ? `<b>выбраны вручную</b> <button class="link" id="nbAuto">подобрать автоматически</button>` : "подобраны автоматически"}: доли — ${refsTxt([...shSet])}; размер — ${refsTxt([...szSet])}.${r.kind ? ` <span class="muted">Вид товара: ${esc(NB_KINDS[r.kind] || r.kind)}.</span>` : ""}</p>
