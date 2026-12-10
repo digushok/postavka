@@ -192,6 +192,7 @@ DEFAULT_SETTINGS = {
     "method": "remainder_city",
     "remainder_city": "largest",
     "timeslot": {"mode": "auto", "days_from": 2, "time_from": "10:00"},
+    "plan_manual": {},        # «Планирование»: следующая поставка / партия вручную {«s:SKU» | «g:группа»: {date, qty, note}}
 }
 
 

@@ -89,6 +89,12 @@ DEFAULT_RULES = {
     "filled_curve_weight": 0.3,
     "soldout_decay": 0.93,
     "purchase_step": 1,
+    # раздел «Планирование» (planning.py)
+    "plan_buffer_days": 2,
+    "plan_warn_days": 7,
+    "plan_frozen_days": 45,
+    "plan_low_units": 200,
+    "plan_next_batch_pct": 75,
 }
 
 RULES_HELP = {
@@ -111,6 +117,11 @@ RULES_HELP = {
     "price_off_weight": "По спросу: вес дней с другой ценой для покупателя (0 — не учитывать, 1 — как обычные дни). Дней в коридоре меньше 7 — все дни как обычно, с предупреждением",
     "sale_day_weight": "По спросу: вес дней распродаж Озона из sale_calendar (affects both/volume), 0 — не учитывать, 1 — как обычные дни",
     "low_own_uplift": "По спросу: кластер, где своего товара почти не было (полных дней меньше 7), — спрос × оценка надбавки кластера, а без неё × столько",
+    "plan_buffer_days": "Планирование: запас дней в «Отправить до» = кончится − срок доставки (lead_time_days) − столько дней",
+    "plan_warn_days": "Планирование: за сколько дней до «Отправить до» строка жёлтая («скоро решать»)",
+    "plan_frozen_days": "Планирование: запас в кластере больше стольких дней — «заморожено» (можно не возить туда / перераспределить)",
+    "plan_low_units": "Планирование: у объёма партии меньше стольких штук на всех складах — карточка проседает в поиске",
+    "plan_next_batch_pct": "Планирование: при скольких % проданного текущей партии запускать следующую",
     "returns_factor": "Какую долю товаров «возвращаются от покупателей» считать запасом к приезду поставки (0.45 = 45%): возврат идёт до склада 1–3 недели, часть не годится к продаже",
     "cancel_warn_pp": "Предупреждать, если отмен в кластере больше, чем в среднем по товару, на столько процентных пунктов",
     "cancel_warn_min_orders": "…и в кластере не меньше стольких заказов",
@@ -184,6 +195,7 @@ def check_rules(rules):
     for k in ("demand_window_days", "half_life_days", "lead_time_days", "min_units_per_cluster", "promo_drop_pct",
               "target_days", "max_days", "sell_through", "ref_half_life_days", "partial_day_pct", "returns_factor",
               "price_band_pct", "price_off_weight", "sale_day_weight", "low_own_uplift",
+              "plan_buffer_days", "plan_warn_days", "plan_frozen_days", "plan_low_units", "plan_next_batch_pct",
               "cancel_warn_pp", "cancel_warn_min_orders", "uplift_window_days", "variant_out_pct",
               "share_price_pct", "tail_sale_pct", "tail_left_pct", "share_min_days", "soldout_stock_pct",
               "soldout_sold_pct", "soldout_out_share", "auto_ref_days", "auto_ref_max", "auto_size_min_days",

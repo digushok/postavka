@@ -14,6 +14,7 @@ import threading
 import time
 import traceback
 import urllib.parse
+from datetime import date, timedelta
 import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -725,6 +726,83 @@ def api_demand_groups(b):
         raise OzonError(str(e))
 
 
+def _plan_inbound(pid, today):
+    """Поставки этой программы (заявки с датой сдачи) за последние 14 дней и вперёд: [{date, sku, qty, what}]."""
+    out = []
+    since = (today - timedelta(days=14)).isoformat()
+    for bt in ST.list_batches(pid):
+        for s in bt.get("shipments") or []:
+            if s.get("cancelled") or not s.get("order_id"):
+                continue
+            slot = s.get("slot")
+            day = str((slot[0] if isinstance(slot, (list, tuple)) else slot) or "")[:10]
+            if not day or day < since:
+                continue
+            for sku, q in (s.get("items") or {}).items():
+                if int(q or 0) > 0:
+                    out.append({"date": day, "sku": str(sku), "qty": int(q), "what": s.get("name") or "",
+                                "batch": bt.get("title") or bt["id"], "order_id": s.get("order_id"),
+                                "cluster_id": s.get("cluster_id")})
+    return out
+
+
+def api_plan_overview(b):
+    """Планирование: все магазины (или один) — когда кончится товар, когда отправлять следующую поставку."""
+    import demand as DM
+    import planning as PL
+    today = date.today()
+    d = ST.load_profiles()
+    cur = ST.get_profile()
+    want = b.get("profile") or "all"
+    profs = [p for p in d["profiles"] if bool(p.get("demo")) == bool(cur.get("demo"))] if want == "all" else \
+        [p for p in d["profiles"] if p["id"] == want]
+    shops, seen = [], set()
+    for p in profs:
+        try:
+            path = DM.db_path(p)
+            shop, _ = DM.pick_shop(path, p)
+        except DM.DemandError as e:
+            shops.append({"profile_id": p["id"], "profile": p.get("name"), "error": str(e), "items": []})
+            continue
+        if (path, shop) in seen:
+            continue
+        seen.add((path, shop))
+        try:
+            sp = PL.shop_plan(p, b.get("clusters") if p["id"] == cur["id"] else None, p.get("plan_manual") or {},
+                              _plan_inbound(p["id"], today), today=today, path=path)
+        except DM.DemandError as e:
+            sp = {"profile_id": p["id"], "profile": p.get("name"), "error": str(e), "items": []}
+        shops.append(sp)
+    return {"today": today.isoformat(), "shops": shops, "todo": PL.todo([x for x in shops if not x.get("error")], today),
+            "profiles": [{"id": p["id"], "name": p.get("name")} for p in profs]}
+
+
+def api_plan_manual(b):
+    """Планирование: следующая поставка / партия вручную (дата, шт, заметка); пустая дата — убрать."""
+    d = ST.load_profiles()
+    p = next((x for x in d["profiles"] if x["id"] == b.get("profile_id")), None)
+    if not p or not b.get("key"):
+        raise OzonError("Не найден магазин или товар")
+    m = dict(p.get("plan_manual") or {})
+    day = str(b.get("date") or "").strip()
+    if day:
+        try:
+            date.fromisoformat(day)
+        except ValueError:
+            raise OzonError("Дата — ГГГГ-ММ-ДД")
+        try:
+            qty = int(b.get("qty") or 0)
+        except (TypeError, ValueError):
+            raise OzonError("Количество — целое число")
+        m[b["key"]] = {"date": day, "qty": max(0, qty), "note": str(b.get("note") or "")[:200],
+                       "cluster": str(b.get("cluster") or "") or None}
+    else:
+        m.pop(b["key"], None)
+    p["plan_manual"] = m
+    ST.save_profile(p)
+    return {"ok": True, "plan_manual": m}
+
+
 def api_demand_top(b):
     """Самые продаваемые SKU за последние 30 дней без карт памяти и флешек — подсказка в поле SKU шага 1."""
     import newbatch as NB
@@ -1161,7 +1239,7 @@ ROUTES = {
     "/api/batch/stop": api_batch_stop, "/api/batch/cancel": api_batch_cancel,
     "/api/batch/rebuild": api_batch_rebuild,
     "/api/batch/ack": api_batch_ack, "/api/matrix/import": api_matrix_import, "/api/batch/rename": api_batch_rename, "/api/product_label/upload": api_product_label_upload, "/api/batch/label_done": api_batch_label_done, "/api/batch/check_labels": api_batch_check_labels,
-    "/api/batch/relabel": api_batch_relabel, "/api/batch/replace": api_batch_replace, "/api/batch/retry": api_batch_retry, "/api/batch/limit": api_batch_limit, "/api/demand/status": api_demand_status, "/api/demand/settings": api_demand_settings, "/api/demand/plan": api_demand_plan, "/api/demand/groups": api_demand_groups, "/api/demand/bind": api_demand_bind, "/api/demand/top": api_demand_top, "/api/demand/newplan": api_demand_newplan, "/api/drafts": api_drafts, "/api/draft/save": api_draft_save, "/api/draft/load": api_draft_load, "/api/draft/delete": api_draft_delete, "/api/products/find_new": api_find_new, "/api/batch/delete": api_batch_delete,
+    "/api/batch/relabel": api_batch_relabel, "/api/batch/replace": api_batch_replace, "/api/batch/retry": api_batch_retry, "/api/batch/limit": api_batch_limit, "/api/demand/status": api_demand_status, "/api/demand/settings": api_demand_settings, "/api/demand/plan": api_demand_plan, "/api/demand/groups": api_demand_groups, "/api/demand/bind": api_demand_bind, "/api/demand/top": api_demand_top, "/api/plan/overview": api_plan_overview, "/api/plan/manual": api_plan_manual, "/api/demand/newplan": api_demand_newplan, "/api/drafts": api_drafts, "/api/draft/save": api_draft_save, "/api/draft/load": api_draft_load, "/api/draft/delete": api_draft_delete, "/api/products/find_new": api_find_new, "/api/batch/delete": api_batch_delete,
     "/api/export": api_export, "/api/import": api_import,
     "/api/legacy/find": api_legacy_find, "/api/legacy/import": api_legacy_import, "/api/batch/sync": api_batch_sync, "/api/open": api_open_folder,
 }
