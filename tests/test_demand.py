@@ -123,7 +123,8 @@ def test_partial_days_fallback_when_cluster_never_stocked():
         p = r["products"][0]
         assert "Казань" not in p["partial_days"] and p["low_own"]["Казань"] >= 50
         assert any("почти не было своего товара" in w and "Казань" in w for w in r["warnings"])
-        assert 1.5 < p["rows"]["4042"]["demand"] < 2.6
+        assert p["low_own_k"]["Казань"] == 1.3                # полных дней нет — × low_own_uplift
+        assert 2.0 < p["rows"]["4042"]["demand"] < 3.4
 
 
 def test_returns_count_in_stock_partly():
@@ -293,3 +294,124 @@ def test_buy_step_box_and_own_step():
     assert DM.buy_step({"box_size": 24, "multiple": True}, R) == 24
     assert DM.buy_step({"buy_step": 10, "box_size": 24, "multiple": True}, R) == 120
     assert DM.buy_step({"buy_step": 10, "box_size": 24, "multiple": False}, R) == 10
+
+
+# --- 2.18.0: цена для покупателя, распродажи, кластер без своего товара, возвраты у товара ---
+T10 = date(2026, 12, 10)
+MSK = "Москва, МО и Дальние регионы"
+REG1 = [  # регистратор1 (Discon): (дата, заказов, «платит», ₽)
+    ("2026-11-01", 116, 1901), ("2026-11-02", 136, 1875), ("2026-11-03", 168, 1825),
+    ("2026-11-04", 114, 1926), ("2026-11-05", 105, 1939), ("2026-11-06", 94, 1922),
+    ("2026-11-07", 86, 1935), ("2026-11-08", 75, 1926), ("2026-11-09", 101, 1929),
+    ("2026-11-10", 136, 1895), ("2026-11-11", 202, 1702), ("2026-11-12", 209, 1559),
+    ("2026-11-13", 211, 1628), ("2026-11-14", 198, 1628), ("2026-11-15", 179, 1683),
+    ("2026-11-16", 179, 1701), ("2026-11-17", 165, 1710), ("2026-11-18", 157, 1692),
+    ("2026-11-19", 96, 1882), ("2026-11-20", 113, 1884), ("2026-11-21", 95, 1771),
+    ("2026-11-22", 56, 1789), ("2026-11-23", 63, 1787), ("2026-11-24", 62, 1816),
+    ("2026-11-25", 57, 1702), ("2026-11-26", 83, 1709), ("2026-11-27", 108, 1625),
+    ("2026-11-28", 90, 1608), ("2026-11-29", 116, 1633), ("2026-11-30", 126, 1652),
+    ("2026-12-01", 114, 1644), ("2026-12-02", 151, 1606), ("2026-12-03", 137, 1636),
+    ("2026-12-04", 108, 1633), ("2026-12-05", 106, 1666), ("2026-12-06", 73, 1834),
+    ("2026-12-07", 82, 1892), ("2026-12-08", 76, 1921), ("2026-12-09", 75, 1935),
+]
+ONE = {"min_share": {}, "local_uplift": {}}                     # один кластер — без поправок
+
+
+def _one(d, rows, rules=None, name="Видеорегистратор", prod=None, snaps=None):
+    orders = [(dt, MSK, MSK, q, p) for dt, q, p in rows]
+    snaps = snaps if snaps is not None else [(dt, MSK, 1000) for dt, *_ in rows]
+    path = F.build_rows(d, orders, snaps, name=name)
+    pr = dict({"sku": "1000000064", "qty": 1000}, **(prod or {}))
+    return DM.plan({"client_id": "123"}, [pr], CL, rules=dict(ONE, **(rules or {})), today=T10, path=path)
+
+
+def test_reg1_price_band_weights():
+    """Регистратор1: дни с «платит» дальше ±10% от текущей (1 935 ₽) — с весом price_off_weight."""
+    got = {}
+    with tempfile.TemporaryDirectory() as d:
+        for w in (0, 0.3, 1):
+            r = _one(d, REG1, {"price_off_weight": w, "sale_day_weight": 1 if w == 1 else 0.3})
+            p = r["products"][0]
+            got[w] = p["rows"]["4039"]["demand"]
+        assert p["price"]["now"] == 1935 and p["price"]["in_band"] == 20 and p["price"]["off"] == 19
+    assert abs(got[0] - 85.7) < 0.1                            # только дни «в коридоре»
+    assert abs(got[0.3] - 97.1) < 0.1
+    assert abs(got[1] - 109.4) < 0.1                           # как было (по всем дням)
+
+
+def test_price_not_for_cards_and_flash():
+    with tempfile.TemporaryDirectory() as d:
+        p = _one(d, REG1, name="Карта памяти microSD 64 ГБ")["products"][0]
+    assert p["price"] is None and abs(p["rows"]["4039"]["demand"] - 109.4) < 2
+
+
+def test_price_changed_recently_warns_without_weights():
+    rows = [(dt, q, p if dt < "2026-12-05" else 2500) for dt, q, p in REG1]   # 5 дней с новой ценой
+    with tempfile.TemporaryDirectory() as d:
+        r = _one(d, rows)
+    p = r["products"][0]
+    assert p["price"]["applied"] is False and p["price"]["in_band"] == 5
+    assert any("недавно менялась" in w for w in r["warnings"])
+
+
+def _flat(per_day=60, boost=None, price=1500):
+    out = []
+    for i in range(60, 0, -1):
+        dt = (T10 - timedelta(days=i)).isoformat()
+        out.append((dt, round(per_day * ((boost or {}).get(dt, 1))), price))
+    return out
+
+
+def test_ozon_sales_weighted_down():
+    """ДЖ1-подобный ряд: 27–30.11 и 11.11 — ×1,5 заказов; с весом 0,3 спрос почти как без них."""
+    boost = {"2026-11-11": 1.5, **{f"2026-11-{x}": 1.5 for x in (27, 28, 29, 30)}}
+    with tempfile.TemporaryDirectory() as d:
+        r = _one(d, _flat(boost=boost))
+        dem = r["products"][0]["rows"]["4039"]["demand"]
+        r1 = _one(d, _flat(boost=boost), {"sale_day_weight": 1})
+    assert abs(dem - 60) < 1.5 and r1["products"][0]["rows"]["4039"]["demand"] > dem + 1
+    assert any("распродажи Озона учтены с весом 0,3: 11.11, 27–30.11" in w for w in r["warnings"])
+
+
+def _kazan(no_stock_days):
+    """Москва 50/д, Казань 10/д со своим товаром; без него — 4/д из Москвы. Без товара — самые старые дни."""
+    orders, snaps = [], []
+    for i in range(60, 0, -1):
+        dt = (T10 - timedelta(days=i)).isoformat()
+        own = i <= 60 - no_stock_days
+        orders.append((dt, MSK, MSK, 50, None))
+        orders.append((dt, "Казань", "Казань" if own else MSK, 10 if own else 4, None))
+        snaps += [(dt, MSK, 1000), (dt, "Казань", 100 if own else 0)]
+    return orders, snaps
+
+
+def test_kazan_50_days_without_own_stock_counted_by_full_days():
+    with tempfile.TemporaryDirectory() as d:
+        o, s = _kazan(50)
+        path = F.build_rows(d, o, s)
+        r = DM.plan({"client_id": "123"}, [{"sku": "1000000064", "qty": 1000}], CL, rules=ONE, today=T10, path=path)
+    p = r["products"][0]
+    assert abs(p["rows"]["4042"]["demand"] - 10) < 0.3
+    assert any("по немногим дням со своим товаром" in w and "по 10 дн." in w for w in r["warnings"])
+
+
+def test_kazan_57_days_without_own_stock_uplift():
+    with tempfile.TemporaryDirectory() as d:
+        o, s = _kazan(57)
+        path = F.build_rows(d, o, s)
+        r = DM.plan({"client_id": "123"}, [{"sku": "1000000064", "qty": 1000}], CL, rules=ONE, today=T10, path=path)
+    p = r["products"][0]
+    assert p["low_own_k"] == {"Казань": 1.3}
+    # по всем дням с весом давности (3 свежих полных дня по 10 весят больше) ≈ 4,96 → × 1,3 ≈ 6,45
+    assert 6.2 < p["rows"]["4042"]["demand"] < 6.7
+    assert any("полных дней меньше 7" in w for w in r["warnings"])
+
+
+def test_returns_factor_per_product():
+    with tempfile.TemporaryDirectory() as d:
+        p0 = _plan(d, returns={MSK: 100})["products"][0]
+        path = os.path.join(d, "ozon.db")
+        p1 = DM.plan({"client_id": "123"}, [dict(PROD[0], returns_factor=0.9)], CL, rules={}, today=TODAY,
+                     path=path)["products"][0]
+    assert p0["returns_factor"] == 0.45 and p1["returns_factor"] == 0.9
+    assert abs(p1["rows"]["4039"]["arrival"] - p0["rows"]["4039"]["arrival"] - 45) < 0.2

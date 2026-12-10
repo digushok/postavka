@@ -53,6 +53,10 @@ DEFAULT_RULES = {
     "exclusions": [],
     "partial_day_pct": 25,
     "returns_factor": 0.45,
+    "price_band_pct": 10,
+    "price_off_weight": 0.3,
+    "sale_day_weight": 0.3,
+    "low_own_uplift": 1.3,
     "cancel_warn_pp": 10,
     "cancel_warn_min_orders": 50,
     "skip_clusters": ["Беларусь"],
@@ -103,6 +107,10 @@ RULES_HELP = {
     "rounding_dump_cluster": "Куда отправлять неполную коробку (остаток округления)",
     "exclusions": "Календарь событий: [{\"sku\": \"…\" или \"*\" (или \"group\": \"группа из «Статистики Ozon»\" — только для новой партии), \"from\": \"2026-11-11\", \"to\": \"2026-11-11\", \"reason\": \"распродажа 11.11\", \"weight\": 0 — исключить (по умолчанию) или 0.5 — учитывать с половинным весом, \"after_days\": 3 — сколько дней после тоже (так же)}]",
     "partial_day_pct": "Неполный день кластера: остаток в кластерах, откуда его обслуживают, меньше стольких % его среднего спроса в день (или товар там кончился за день) — день не учитывается в спросе этого кластера",
+    "price_band_pct": "По спросу: коридор цены для покупателя, %: дни, когда «платит» отличалась от текущей больше, учитываются с весом price_off_weight (не для карт памяти и флешек)",
+    "price_off_weight": "По спросу: вес дней с другой ценой для покупателя (0 — не учитывать, 1 — как обычные дни). Дней в коридоре меньше 7 — все дни как обычно, с предупреждением",
+    "sale_day_weight": "По спросу: вес дней распродаж Озона из sale_calendar (affects both/volume), 0 — не учитывать, 1 — как обычные дни",
+    "low_own_uplift": "По спросу: кластер, где своего товара почти не было (полных дней меньше 7), — спрос × оценка надбавки кластера, а без неё × столько",
     "returns_factor": "Какую долю товаров «возвращаются от покупателей» считать запасом к приезду поставки (0.45 = 45%): возврат идёт до склада 1–3 недели, часть не годится к продаже",
     "cancel_warn_pp": "Предупреждать, если отмен в кластере больше, чем в среднем по товару, на столько процентных пунктов",
     "cancel_warn_min_orders": "…и в кластере не меньше стольких заказов",
@@ -175,6 +183,7 @@ def check_rules(rules):
     r = merged_rules(rules)
     for k in ("demand_window_days", "half_life_days", "lead_time_days", "min_units_per_cluster", "promo_drop_pct",
               "target_days", "max_days", "sell_through", "ref_half_life_days", "partial_day_pct", "returns_factor",
+              "price_band_pct", "price_off_weight", "sale_day_weight", "low_own_uplift",
               "cancel_warn_pp", "cancel_warn_min_orders", "uplift_window_days", "variant_out_pct",
               "share_price_pct", "tail_sale_pct", "tail_left_pct", "share_min_days", "soldout_stock_pct",
               "soldout_sold_pct", "soldout_out_share", "auto_ref_days", "auto_ref_max", "auto_size_min_days",
@@ -223,6 +232,8 @@ def check_rules(rules):
         a = e.get("after_days", 0)
         if not isinstance(a, int) or a < 0:
             raise DemandError("exclusions: after_days — целое число дней не меньше 0")
+    if r["price_off_weight"] > 1 or r["sale_day_weight"] > 1:
+        raise DemandError("price_off_weight и sale_day_weight — от 0 до 1")
     if r["partial_day_pct"] > 100 or r["returns_factor"] > 1:
         raise DemandError("partial_day_pct — от 0 до 100, returns_factor — от 0 до 1")
     if not isinstance(r["skip_clusters"], list) or not isinstance(r["cluster_bans"], list):
@@ -352,7 +363,79 @@ def day_weight(rules, sku, day):
             continue
         if str(e.get("sku") or "*") in ("*", str(sku)) and excl_hit(e, day):
             k = min(k, float(e.get("weight", 0) or 0))
+    if rules.get("_sales", True) and sale_days(rules, day):
+        k = min(k, float(rules["sale_day_weight"]))
     return k
+
+
+def sale_days(rules, day):
+    """Распродажа Озона из sale_calendar (affects both/volume) на этот день: название или None."""
+    import newbatch as NB                        # newbatch сам импортирует demand — поэтому здесь
+    for a, b, aff, name in NB._cal_spans(rules, int(day[:4])):
+        if aff in ("both", "volume") and a[:10] <= day <= b[:10]:
+            return name
+    return None
+
+
+def is_batch_kind(name):
+    """Товар партиями (карты памяти, флешки) — у них цена для покупателя в «По спросу» не учитывается."""
+    import newbatch as NB
+    return NB.kind_of(name) in ("card", "flash")
+
+
+def load_prices(c, shop, sku, since, until):
+    """Цена для покупателя по дням, ₽ за шт: медиана «оплачено покупателем» (hist_posting_item.customer_price)
+    по заказам дня, с отменами; дня без неё — средняя цена покупателя из витрины mart_daily_sku. {дата: ₽}."""
+    out = {}
+    if "customer_price" in _columns(c, "hist_posting_item"):
+        per = {}
+        for d, p, q in c.execute(
+                "SELECT date_msk, customer_price, SUM(quantity) FROM hist_posting_item WHERE shop = ? AND sku = ? "
+                "AND scheme = 'FBO' AND date_msk >= ? AND date_msk <= ? AND customer_price > 0 GROUP BY 1, 2",
+                (shop, int(sku), since, until)):
+            per.setdefault(d, []).append((float(p), float(q or 0)))
+        for d, lst in per.items():
+            lst.sort()
+            tot = sum(q for _, q in lst)
+            acc, half = 0.0, tot / 2
+            for i, (p, q) in enumerate(lst):        # медиана по штукам
+                acc += q
+                if acc > half:
+                    out[d] = p
+                    break
+                if acc == half:
+                    out[d] = (p + lst[i + 1][0]) / 2 if i + 1 < len(lst) else p
+                    break
+    cols = _columns(c, "mart_daily_sku")
+    col = next((k for k in ("customer_order_price_avg", "customer_price_avg") if k in cols), None)
+    if col:
+        for d, p in c.execute(f"SELECT date_msk, {col} FROM mart_daily_sku WHERE shop = ? AND sku = ? "
+                              f"AND date_msk >= ? AND date_msk <= ? AND {col} > 0", (shop, int(sku), since, until)):
+            out.setdefault(d, float(p))
+    return out
+
+
+def price_weights(prices, orders, rules):
+    """Вес дней по цене для покупателя: текущая — цена последнего дня с заказами; дни, где «платит» отличается
+    больше чем на price_band_pct %, — × price_off_weight. В коридоре меньше 7 дней — без веса, с пометкой.
+    Возвращает ({дата: множитель}, сводка) или ({}, None), если цен нет."""
+    sold = {d for d, *_r, q in orders if float(q or 0) > 0}
+    days = sorted(d for d in prices if d in sold)
+    if not days:
+        return {}, None
+    now = prices[days[-1]]
+    band = float(rules["price_band_pct"]) / 100
+    off = [d for d in days if abs(prices[d] / now - 1) > band + 1e-9]
+    info = {"now": round(now), "day": days[-1], "band_pct": rules["price_band_pct"],
+            "weight": float(rules["price_off_weight"]), "in_band": len(days) - len(off), "off": len(off)}
+    if not off:
+        return {}, info
+    if len(days) - len(off) < 7:
+        avg = sum(prices[d] for d in days) / len(days)
+        info.update(applied=False, change_pct=round((now / avg - 1) * 100))
+        return {}, info
+    info["applied"] = True
+    return {d: float(rules["price_off_weight"]) for d in off}, info
 
 
 def excluded(rules, sku, day):
@@ -389,20 +472,26 @@ def cluster_stock(by_cluster, clusters):
     return cst
 
 
-def demand_by_cluster(orders, daily_stock, rules, sku, today, clusters=None, by_cluster=None):
+def demand_by_cluster(orders, daily_stock, rules, sku, today, clusters=None, by_cluster=None, day_mult=None,
+                      before=None):
     """Спрос по кластерам доставки, шт/день (взвешенно по давности), доля отмен, откуда возили.
     clusters + by_cluster (остатки по дням и кластерам) — чтобы не учитывать неполные дни кластера.
     Возвращает (спрос {кластер_доставки: шт/день}, отмены {кластер: (отменено, всего)},
     откуда {кластер_доставки: {кластер_отгрузки: шт}}, дней в расчёте, дней без наличия,
     неполные {кластер_доставки: дней не учтено}, почти без своего товара {кластер_доставки: дней без товара},
-    дни в расчёте до первого снимка остатков — дефицит в них не проверен (пропущенный снимок — «нет данных», не 0))."""
+    дни в расчёте до первого снимка остатков — дефицит в них не проверен (пропущенный снимок — «нет данных», не 0),
+    кластеры, где своего товара почти не было: полных дней < 7 {кластер_доставки: полных дней}).
+    day_mult {дата: множитель} — вес дня по цене для покупателя; before — дни раньше этой даты не в счёт
+    (товара ещё не было в продаже)."""
     W = int(rules["demand_window_days"])
     hl = float(rules["half_life_days"]) or 1e9
     days = [(today - timedelta(days=i)).isoformat() for i in range(1, W + 1)]
     known = bool(daily_stock)
     use, no_stock = {}, 0
     for i, d in enumerate(days, 1):
-        k = day_weight(rules, sku, d)
+        if before and d < before:
+            continue
+        k = min(day_weight(rules, sku, d), (day_mult or {}).get(d, 1.0))   # распродажа и другая цена — не перемножаются
         if k <= 0:
             continue
         if rules["in_stock_only"] and known and d in daily_stock and not (daily_stock[d] or 0) > 0:
@@ -425,7 +514,7 @@ def demand_by_cluster(orders, daily_stock, rules, sku, today, clusters=None, by_
         qd[to][d] = qd[to].get(d, 0.0) + q
     cst = cluster_stock(by_cluster, clusters) if clusters and by_cluster else {}
     thr_k = float(rules["partial_day_pct"]) / 100
-    dem, partial, low_own = {}, {}, {}
+    dem, partial, low_own, few = {}, {}, {}, {}
     for to, per in qd.items():
         days_to = dict(use)
         if cst and use:
@@ -444,18 +533,21 @@ def demand_by_cluster(orders, daily_stock, rules, sku, today, clusters=None, by_
             avg = sum(use[d] * per.get(d, 0.0) for d in full) / ws if ws else 0.0
             if serve and avg > 0:
                 drop = [d for d in use if left(d) is not None and (left(d) < thr_k * avg or ran_out(d))]
-                if drop and len(use) - len(drop) >= max(7, len(use) // 4):
+                if drop and len(use) - len(drop) >= 7:
                     for d in drop:
                         days_to.pop(d)
                     partial[to] = len(drop)
+                    if len(use) - len(drop) < max(7, len(use) // 4):
+                        low_own[to] = len(drop)    # посчитано по немногим полным дням — с пометкой
                 elif drop:
                     low_own[to] = len(drop)
+                    few[to] = len(use) - len(drop)
         wsum = sum(days_to.values())
         if wsum > 0:
             dem[to] = sum(w * per.get(d, 0.0) for d, w in days_to.items()) / wsum
     first = min(daily_stock) if known else None
     no_snap = sorted(d for d in use if first is None or d < first)
-    return dem, canc, src, len(use), no_stock, partial, low_own, no_snap
+    return dem, canc, src, len(use), no_stock, partial, low_own, no_snap, few
 
 
 def serve_of(to, src, rules, clusters, warnings):
@@ -683,12 +775,79 @@ def allocate(prod, sup, at_arrival, rules, clusters, skip=()):
     return L, send, layouts
 
 
-def plan_sku(prod, clusters, rules, orders, daily_stock, stock_rows, today, warnings, skip=(), by_cluster=None):
-    """Расчёт одного товара. prod: {sku, qty, box_size, multiple, name}. skip — id кластеров, куда не везём."""
+def _ru(d):
+    return ".".join(reversed(d.split("-")))[:5]
+
+
+def _spans_txt(days):
+    """['2026-11-11', '2026-11-27', …, '2026-11-30'] → «11.11, 27–30.11»."""
+    out, run = [], []
+    for d in sorted(days):
+        if run and date.fromisoformat(d) - date.fromisoformat(run[-1]) == timedelta(days=1):
+            run.append(d)
+            continue
+        if run:
+            out.append(run)
+        run = [d]
+    if run:
+        out.append(run)
+    return ", ".join(_ru(r[0]) if len(r) == 1 else
+                     (f"{r[0][8:]}–{_ru(r[-1])}" if r[0][5:7] == r[-1][5:7] else f"{_ru(r[0])}–{_ru(r[-1])}")
+                     for r in out)
+
+
+def _num(v):
+    return f"{v:g}".replace(".", ",")
+
+
+def plan_sku(prod, clusters, rules, orders, daily_stock, stock_rows, today, warnings, skip=(), by_cluster=None,
+             prices=None, est=None):
+    """Расчёт одного товара. prod: {sku, qty, box_size, multiple, name, full_name, returns_factor}.
+    skip — id кластеров, куда не везём; prices {дата: цена для покупателя}; est — оценка надбавки кластеров."""
     sku, qty = str(prod["sku"]), int(prod.get("qty") or 0)
     label = prod.get("name") or sku
-    dem, canc, src, ndays, no_stock, partial, low_own, no_snap = demand_by_cluster(
-        orders, daily_stock, rules, sku, today, clusters, by_cluster)
+    # начало продаж: раньше первого заказа и первого дня с остатком товара ещё не было — эти дни не нули
+    sold = sorted(d for d, *_r, q in orders if float(q or 0) > 0)
+    had = sorted(d for d, v in (daily_stock or {}).items() if (v or 0) > 0)
+    start = min(sold[:1] + had[:1]) if sold or had else None
+    W = int(rules["demand_window_days"])
+    first_day = (today - timedelta(days=W)).isoformat()
+    before = start if start and start > first_day else None
+    if before:
+        warnings.append(f"{label}: в продаже с {'.'.join(reversed(before.split('-')))} — дни до этого не учитывались")
+    # цена для покупателя: не для товаров партиями (карты памяти, флешки)
+    mult, pinfo = {}, None
+    if prices and not is_batch_kind(prod.get("full_name") or prod.get("name") or ""):
+        mult, pinfo = price_weights({d: v for d, v in prices.items() if not before or d >= before}, orders, rules)
+        if pinfo and pinfo.get("applied") is False:
+            warnings.append(f"{label}: цена для покупателя недавно менялась на {pinfo['change_pct']:+d}% "
+                            f"(сейчас {pinfo['now']:,} ₽, с такой ценой {pinfo['in_band']} дн.) — спрос по старой "
+                            "цене, проверьте".replace(",", " "))
+    dem, canc, src, ndays, no_stock, partial, low_own, no_snap, few = demand_by_cluster(
+        orders, daily_stock, rules, sku, today, clusters, by_cluster, mult, before)
+    win = [(today - timedelta(days=i)).isoformat() for i in range(1, W + 1)]
+    sales = sorted(d for d in win if (not before or d >= before) and sale_days(rules, d))
+    if sales and float(rules["sale_day_weight"]) < 1:
+        warnings.append(f"{label}: распродажи Озона учтены с весом {_num(float(rules['sale_day_weight']))}: "
+                        + _spans_txt(sales))
+    # кластер почти без своего товара (полных дней < 7): × оценка надбавки кластера или × low_own_uplift
+    low_k, low_fixed = {}, set()
+    own_up = {match_cluster(n, clusters)["id"] for n in rules["local_uplift"] if match_cluster(n, clusters)}
+    no_up = {match_cluster(n, clusters)["id"] for n in rules["no_uplift"] if match_cluster(n, clusters)}
+    for to in few:
+        cl = match_cluster(to, clusters) if to else None
+        if cl and cl["id"] in no_up:
+            continue
+        if cl and cl["id"] in own_up:            # своя надбавка из local_uplift — её и применит apply_rules
+            low_k[to] = None
+            continue
+        e = (est or {}).get(cl["name"], {}).get("estimate") if cl else None
+        k = float(e) if e else float(rules["low_own_uplift"])
+        if to in dem:
+            dem[to] *= k
+        low_k[to] = round(k, 2)
+        if cl:
+            low_fixed.add(cl["id"])
     if no_snap and orders:
         first = min(daily_stock) if daily_stock else None
         warnings.append(f"{label}: {len(no_snap)} дн. из {ndays} — до первых снимков остатков"
@@ -700,10 +859,16 @@ def plan_sku(prod, clusters, rules, orders, daily_stock, stock_rows, today, warn
         top = sorted(partial.items(), key=lambda x: -x[1])[:4]
         warnings.append(f"{label}: неполные дни (мало товара в кластере) не учитывались: "
                         + ", ".join(f"{to or 'не указан'} {n} дн." for to, n in top) + (" …" if len(partial) > 4 else ""))
-    if low_own:
-        warnings.append(f"{label}: в кластере почти не было своего товара — спрос, скорее всего, занижен: "
-                        + ", ".join(f"{to or 'не указан'} ({n} дн. без товара)" for to, n in
-                                    sorted(low_own.items(), key=lambda x: -x[1])))
+    thin = {to: n for to, n in low_own.items() if to in partial}
+    if thin:
+        warnings.append(f"{label}: спрос посчитан по немногим дням со своим товаром: "
+                        + ", ".join(f"{to or 'не указан'} — по {ndays - n} дн." for to, n in
+                                    sorted(thin.items(), key=lambda x: -x[1])))
+    if few:
+        warnings.append(f"{label}: в кластере почти не было своего товара (полных дней меньше 7) — спрос умножен "
+                        "на надбавку: " + ", ".join(
+                            f"{to or 'не указан'} × " + (_num(low_k[to]) if low_k.get(to) else "local_uplift")
+                            + f" ({few[to]} полн. дн.)" for to in sorted(few, key=lambda x: few[x]) if to in low_k))
     if no_stock:
         warnings.append(f"{label}: {no_stock} дн. товара не было в наличии — эти дни не учитывались")
     tot_c = sum(t for _, t in canc.values())
@@ -715,10 +880,11 @@ def plan_sku(prod, clusters, rules, orders, daily_stock, stock_rows, today, warn
                                 f"больше среднего по товару ({avg_c:.0f}%)")
     sup = to_supply(dem, src, rules, clusters, warnings)
     cst = cluster_stock(by_cluster, clusters)
-    W = int(rules["demand_window_days"])
     snap_days = [d for d in ((today - timedelta(days=i)).isoformat() for i in range(1, W + 1)) if d in cst]
     own_out = {c["id"]: sum(1 for d in snap_days if cst[d].get(c["id"], 0) <= 0) / len(snap_days)
                for c in clusters} if snap_days else None
+    if low_fixed:                               # надбавка за «почти без своего товара» уже учтена — не второй раз
+        own_out = dict(own_out or {c["id"]: 1.0 for c in clusters}, **{k: 0.0 for k in low_fixed})
     sup, uplift = apply_rules(sup, rules, clusters, own_out)
     names = {c["id"]: c["name"] for c in clusters}
     stock, ozon = {}, {}
@@ -741,7 +907,10 @@ def plan_sku(prod, clusters, rules, orders, daily_stock, stock_rows, today, warn
     if not stock_rows:
         warnings.append(f"{label}: нет данных об остатках — запас считается нулевым")
     lead = float(rules["lead_time_days"])
-    rf = float(rules["returns_factor"])
+    try:                                        # свой коэффициент возвратов у товара (Настройки → Товары)
+        rf = min(1.0, max(0.0, float(prod["returns_factor"])))
+    except (KeyError, TypeError, ValueError):
+        rf = float(rules["returns_factor"])
     at_arrival = {k: max(0.0, v["now"] + v["way"] + v["ret"] * rf - sup.get(k, 0) * lead) for k, v in stock.items()}
     total_dem = sum(sup.values())
     ozon_total = sum(ozon.values())
@@ -778,6 +947,7 @@ def plan_sku(prod, clusters, rules, orders, daily_stock, stock_rows, today, warn
     return {"sku": sku, "qty": qty, "calc": calc, "send": send, "layouts": layouts, "rows": rows,
             "level_days": round(L, 1), "days_used": ndays,
             "uplift": uplift, "cancel_pct": cancel, "partial_days": partial, "low_own": low_own,
+            "low_own_k": low_k, "price": pinfo, "sales": sales, "start": before, "returns_factor": rf,
             "no_snap_days": len(no_snap), "no_snap_span": [no_snap[0], no_snap[-1]] if no_snap else None,
             "demand_total": round(total_dem, 2),
             "ozon_total": round(ozon_total, 2)}
@@ -800,18 +970,26 @@ def plan(profile, products, clusters, rules=None, today=None, path=None, skip=No
     warnings, out = [], []
     c = connect(path)
     try:
-        for p in products:
-            if not p.get("sku") or not str(p["sku"]).isdigit() or not (int(p.get("qty") or 0) or float(p.get("days") or 0) > 0):
-                continue
+        use = [p for p in products if p.get("sku") and str(p["sku"]).isdigit()
+               and (int(p.get("qty") or 0) or float(p.get("days") or 0) > 0)]
+        long_since = (today - timedelta(days=int(rules["uplift_window_days"]))).isoformat()
+        est = uplift_estimate(load_weeks(c, shop, [p["sku"] for p in use], long_since), clusters)
+        has_name = "name" in _columns(c, "hist_posting_item")
+        for p in use:
             orders, daily, last, stock, by_cl = load_sku(c, shop, p["sku"], since, until)
+            prices = load_prices(c, shop, p["sku"], since, until)
+            if has_name and not p.get("full_name"):
+                row = c.execute("SELECT MAX(name) FROM hist_posting_item WHERE shop = ? AND sku = ?",
+                                (shop, int(p["sku"]))).fetchone()
+                if row and row[0]:
+                    p = dict(p, full_name=row[0])
             w = []
-            res = plan_sku(p, clusters, rules, orders, daily, stock, today, w, skip | set(blocked), by_cl)
+            res = plan_sku(p, clusters, rules, orders, daily, stock, today, w, skip | set(blocked), by_cl,
+                           prices, est)
             res["stock_date"] = last
             res["warnings"] = w
             warnings += w
             out.append(res)
-        long_since = (today - timedelta(days=int(rules["uplift_window_days"]))).isoformat()
-        est = uplift_estimate(load_weeks(c, shop, [p["sku"] for p in out], long_since), clusters)
     except sqlite3.Error as e:
         raise DemandError(f"База «Статистики Ozon» не читается: {e}")
     finally:

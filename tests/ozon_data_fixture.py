@@ -157,3 +157,35 @@ def build_groups(folder, today, groups, shop="M1", client_id="123", seed=2, with
     with open(os.path.join(folder, "shops.json"), "w", encoding="utf-8") as f:
         json.dump({"shops": [{"code": shop, "name": "Тестовый", "client_id": client_id}]}, f, ensure_ascii=False)
     return path
+
+
+def build_rows(folder, orders, snaps=(), shop="M1", client_id="123", name="Тест"):
+    """База из готовых строк. orders: [(дата, кластер доставки, кластер отгрузки, шт, «платит» ₽ или None)],
+    snaps: [(дата, кластер, доступно)]."""
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, "ozon.db")
+    if os.path.exists(path):
+        os.remove(path)
+    c = sqlite3.connect(path)
+    c.executescript("""
+        CREATE TABLE hist_posting (shop TEXT, posting_number TEXT, scheme TEXT, date_msk TEXT, status TEXT,
+                                   cluster_from TEXT, cluster_to TEXT);
+        CREATE TABLE hist_posting_item (shop TEXT, scheme TEXT, posting_number TEXT, sku INTEGER, date_msk TEXT,
+                                        status TEXT, quantity REAL, name TEXT, customer_price REAL);
+        CREATE TABLE snap_stock_cluster (shop TEXT, date_msk TEXT, sku INTEGER, cluster_id INTEGER,
+            warehouse_id INTEGER, cluster_name TEXT, available INTEGER, valid INTEGER, transit INTEGER,
+            requested INTEGER, replenishment INTEGER, ads_cluster REAL, returns_in INTEGER);
+    """)
+    ids = dict((n, i) for i, n in CLUSTERS)
+    for n, (d, to, frm, q, cp) in enumerate(orders):
+        c.execute("INSERT INTO hist_posting VALUES (?,?,?,?,?,?,?)", (shop, f"P{n}", "FBO", d, "delivered", frm, to))
+        c.execute("INSERT INTO hist_posting_item VALUES (?,?,?,?,?,?,?,?,?)",
+                  (shop, "FBO", f"P{n}", 1000000064, d, "delivered", q, name, cp))
+    for d, cl, v in snaps:
+        c.execute("INSERT INTO snap_stock_cluster VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                  (shop, d, 1000000064, int(ids.get(cl, 0)), 1, cl, v, 0, 0, 0, 0, 0, 0))
+    c.commit()
+    c.close()
+    with open(os.path.join(folder, "shops.json"), "w", encoding="utf-8") as f:
+        json.dump({"shops": [{"code": shop, "name": "Тестовый", "client_id": client_id}]}, f, ensure_ascii=False)
+    return path

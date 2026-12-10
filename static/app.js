@@ -1382,8 +1382,8 @@ function renderSettings() {
   const ts = P.timeslot || {};
   $("#tMode").value = ts.mode || "auto"; $("#tDays1").value = ts.days_from ?? 2; $("#tT1").value = ts.time_from || "10:00";
   const prods = Object.entries(P.products || {});
-  $("#sProducts").innerHTML = prods.length ? `<thead><tr><th>SKU</th><th>Артикул</th><th>Название</th><th>Коротко</th><th class="r">В коробке</th><th class="c">Кратно</th><th class="r" title="«По спросу» на N дней и «Новая партия» округляют количество закупки до кратного. Пусто — как в «Расчёт по спросу» (purchase_step)">Кратность закупки</th><th></th></tr></thead><tbody>` +
-    prods.map(([sku, p]) => `<tr data-sku="${esc(sku)}"><td data-l="SKU">${esc(sku)}</td><td class="small" data-l="Артикул">${esc(p.offer_id || "—")}</td><td class="pname full">${esc(p.name || "")}</td><td data-l="Коротко"><input class="sp-short" value="${esc(p.short || "")}"></td><td data-l="В коробке"><input class="sp-box" type="number" min="0" value="${p.box_size || ""}" style="width:80px"></td><td class="c" data-l="Кратно"><input type="checkbox" class="sp-mult" ${p.multiple ? "checked" : ""}></td><td data-l="Кратность закупки"><input class="sp-step" type="number" min="1" value="${p.buy_step || ""}" placeholder="${(APP.profile.calc_rules || {}).purchase_step || 1}" style="width:80px"></td><td><button class="x">×</button></td></tr>`).join("") + "</tbody>"
+  $("#sProducts").innerHTML = prods.length ? `<thead><tr><th>SKU</th><th>Артикул</th><th>Название</th><th>Коротко</th><th class="r">В коробке</th><th class="c">Кратно</th><th class="r" title="«По спросу» на N дней и «Новая партия» округляют количество закупки до кратного. Пусто — как в «Расчёт по спросу» (purchase_step)">Кратность закупки</th><th class="r" title="«По спросу»: какая доля «возвращаются от покупателей» вернётся в продажу (0,88 = 88%) — идёт в запас к приезду поставки. Брать из оборотной ведомости: (вернулось − утилизировано) / вернулось. Пусто — как в «Расчёт по спросу» (returns_factor)">Возвраты в продажу</th><th></th></tr></thead><tbody>` +
+    prods.map(([sku, p]) => `<tr data-sku="${esc(sku)}"><td data-l="SKU">${esc(sku)}</td><td class="small" data-l="Артикул">${esc(p.offer_id || "—")}</td><td class="pname full">${esc(p.name || "")}</td><td data-l="Коротко"><input class="sp-short" value="${esc(p.short || "")}"></td><td data-l="В коробке"><input class="sp-box" type="number" min="0" value="${p.box_size || ""}" style="width:80px"></td><td class="c" data-l="Кратно"><input type="checkbox" class="sp-mult" ${p.multiple ? "checked" : ""}></td><td data-l="Кратность закупки"><input class="sp-step" type="number" min="1" value="${p.buy_step || ""}" placeholder="${(APP.profile.calc_rules || {}).purchase_step || 1}" style="width:80px"></td><td data-l="Возвраты в продажу"><input class="sp-ret" type="number" min="0" max="1" step="0.01" value="${p.returns_factor ?? ""}" placeholder="${(APP.profile.calc_rules || {}).returns_factor ?? 0.45}" style="width:80px"></td><td><button class="x">×</button></td></tr>`).join("") + "</tbody>"
     : `<tr class="empty"><td>Товары появятся здесь после первого ввода SKU.</td></tr>`;
   renderLogs();
   renderDemandSettings();
@@ -1449,6 +1449,15 @@ $("#dmReset").onclick = () => { if (DM) $("#dmRules").value = JSON.stringify(DM.
 let DMR = null;  // последний расчёт «По спросу» (окно открыто)
 // «Закуплено», вписанное руками, — дано; посчитанное прошлым «По спросу» на N дней (D.dm_qty) — считается заново
 const dmGiven = (p) => (p.qty > 0 && (D.dm_qty || {})[p.sku] !== p.qty ? p.qty : 0);
+// «По спросу»: строка о цене для покупателя у товара
+function dmPriceTxt(p) {
+  const c = p.price;
+  if (!c) return "";
+  const rub = (v) => `${Math.round(v).toLocaleString("ru-RU")} ₽`;
+  if (c.applied === false) return `цена покупателя сейчас ${rub(c.now)}; с ней только ${c.in_band} дн. — дни не взвешены`;
+  if (!c.off) return `цена покупателя сейчас ${rub(c.now)}; все дни в коридоре ±${c.band_pct}%`;
+  return `цена покупателя сейчас ${rub(c.now)}; дни с другой ценой — с весом ${String(c.weight).replace(".", ",")} (${c.off} дн.)`;
+}
 // st — что задано в окне: дни закупки и «Закуплено» по товарам (пусто — купить на st.days дней)
 async function fetchDemand(prods, skip, st = null) {
   return api("/api/demand/plan", {
@@ -1458,6 +1467,7 @@ async function fetchDemand(prods, skip, st = null) {
       const s = APP.profile.products[p.sku] || {};
       const q = st && st.qty && p.sku in st.qty ? st.qty[p.sku] : st ? dmGiven(p) : p.qty;
       return { sku: p.sku, qty: q || 0, days: st ? st.days : null, buy_step: s.buy_step || null, name: shortLabel(p),
+        full_name: p.name || s.name || "", returns_factor: s.returns_factor ?? null,
         boxes: q === p.qty ? buyBoxes(p) : null, box_size: p.box_size || s.box_size || null, multiple: !!(p.multiple ?? s.multiple) };
     }),
   });
@@ -1668,7 +1678,7 @@ function demandHtml(r) {
   const daysAfter = (id) => { const d = sum(id, "demand"); if (!d) return "—"; const v = P.reduce((a, p) => a + ((p.rows[id] || {}).days_after || 0) * ((p.rows[id] || {}).demand || 0), 0) / d; return f1(v); };
   const rows = ids.filter((id) => !skipped.has(id) && (sum(id, "demand") > 0 || sum(id, "now") + sum(id, "way") + sum(id, "send") > 0)).map((id) => `<tr>
     <td class="full ttl"><b>${esc(name(id))}</b></td><td class="r" data-l="Спрос, шт/день">${f1(sum(id, "demand"))}</td>${r.mode === "new" ? "" : `<td class="r muted" data-l="Озон по складам, шт/день">${f1(sum(id, "ozon"))}</td>
-    <td class="r" data-l="Запас">${fmt(sum(id, "now"))}</td><td class="r" data-l="В пути">${fmt(sum(id, "way"))}${sum(id, "ret") ? `<div class="muted small" title="Возвращаются от покупателей: в запас идёт ${Math.round((r.rules.returns_factor ?? 0.6) * 100)}%">+${fmt(sum(id, "ret"))} возвр.</div>` : ""}</td>`}
+    <td class="r" data-l="Запас">${fmt(sum(id, "now"))}</td><td class="r" data-l="В пути">${fmt(sum(id, "way"))}${sum(id, "ret") ? `<div class="muted small" title="Возвращаются от покупателей: в запас идёт ${P.length > 1 && P.some((p) => p.returns_factor !== r.rules.returns_factor) ? "по товарам " + P.map((p) => Math.round((p.returns_factor ?? r.rules.returns_factor) * 100) + "%").join(" / ") : Math.round(((P[0] || {}).returns_factor ?? r.rules.returns_factor ?? 0.45) * 100) + "%"}">+${fmt(sum(id, "ret"))} возвр.</div>` : ""}</td>`}
     ${P.map((p) => `<td class="r" data-l="${esc(lbl(p))}"${(p.layouts || {})[id] ? ` title="Коробки: ${esc(layoutText(p.layouts[id]))}"` : ""}><b>${fmt((p.rows[id] || {}).send || 0)}</b>${(p.layouts || {})[id] ? `<div class="muted small">${esc(layoutText(p.layouts[id]))}</div>` : ""}</td>`).join("")}${r.mode === "new" && r.prev ? `<td class="r" data-l="В черновике">${fmt(r.prev.cl[id] || 0)}${nbDiff(sum(id, "send") - (r.prev.cl[id] || 0))}</td>` : ""}<td class="r" data-l="Дней хватит">${daysAfter(id)}</td>
     <td class="r" data-l=""><button class="link" data-dmskip="${esc(id)}" title="Не везти в этот кластер — пересчитать без него">✕ убрать</button></td></tr>`).join("");
   const nm = (id) => { const c = (APP.clusters || []).find((x) => String(x.id) === id); return ids.includes(id) ? name(id) : c ? c.name : id; };
@@ -1721,8 +1731,8 @@ function demandHtml(r) {
       <label class="fld" style="max-width:220px">На сколько дней закупить<input type="number" class="dm-days" min="1" max="365" value="${r.st.days}" title="Для товаров с пустым «Закуплено»: столько, чтобы после прихода поставки в каждом кластере хватило на столько дней (с учётом того, что уже на Озоне и в пути). Enter — пересчитать" style="font-weight:600"></label>
       <div class="small muted" style="padding-bottom:6px">«Закуплено» вписано — распределяется оно; пусто — программа посчитает, сколько купить на эти дни (кратно закупке товара: Настройки → Товары)</div>
     </div>
-    <div class="scroll"><table class="grid"><thead><tr><th>Товар</th><th class="r">Закуплено, шт</th><th class="r">Купить, шт</th><th class="r">Хватит, дн.</th></tr></thead><tbody>${P.map((p) => { const g = r.st.qty && p.sku in r.st.qty ? r.st.qty[p.sku] : (r.prods.find((x) => String(x.sku) === String(p.sku)) ? dmGiven(r.prods.find((x) => String(x.sku) === String(p.sku))) : 0); return `<tr><td class="full ttl" title="${esc(full(p))}"><b>${esc(lbl(p))}</b></td><td class="r" data-l="Закуплено, шт"><input type="number" class="dm-qty" data-sku="${esc(p.sku)}" min="0" value="${g || ""}" placeholder="на ${r.st.days} дн." style="width:110px"></td><td class="r" data-l="Купить, шт"><b>${fmt(p.qty)}</b>${p.calc ? `<div class="muted small">нужно ${fmt(p.calc.need)}, кратно ${fmt(p.calc.step)}</div>` : '<div class="muted small">вписано</div>'}</td><td class="r" data-l="Хватит, дн.">${f1(p.level_days)}</td></tr>`; }).join("")}</tbody></table></div>` : ""}
-    <p class="muted small">Заказы FBO ${esc(dmy(r.window[0]))} – ${esc(dmy(r.window[1]))} (свежие весомее, полураспад ${R.half_life_days} дн.), остатки на ${esc(dmy(P[0].stock_date || ""))}; поставка доедет за ${R.lead_time_days} дн. Магазин «Статистики Ozon»: ${esc(r.shop)}.</p>
+    <div class="scroll"><table class="grid"><thead><tr><th>Товар</th><th class="r">Закуплено, шт</th><th class="r">Купить, шт</th><th class="r">Хватит, дн.</th></tr></thead><tbody>${P.map((p) => { const g = r.st.qty && p.sku in r.st.qty ? r.st.qty[p.sku] : (r.prods.find((x) => String(x.sku) === String(p.sku)) ? dmGiven(r.prods.find((x) => String(x.sku) === String(p.sku))) : 0); return `<tr><td class="full ttl" title="${esc(full(p))}"><b>${esc(lbl(p))}</b>${dmPriceTxt(p) ? `<div class="muted small">${esc(dmPriceTxt(p))}</div>` : ""}</td><td class="r" data-l="Закуплено, шт"><input type="number" class="dm-qty" data-sku="${esc(p.sku)}" min="0" value="${g || ""}" placeholder="на ${r.st.days} дн." style="width:110px"></td><td class="r" data-l="Купить, шт"><b>${fmt(p.qty)}</b>${p.calc ? `<div class="muted small">нужно ${fmt(p.calc.need)}, кратно ${fmt(p.calc.step)}</div>` : '<div class="muted small">вписано</div>'}</td><td class="r" data-l="Хватит, дн.">${f1(p.level_days)}</td></tr>`; }).join("")}</tbody></table></div>` : ""}
+    <p class="muted small">Заказы FBO ${esc(dmy(r.window[0]))} – ${esc(dmy(r.window[1]))} (свежие весомее, полураспад ${R.half_life_days} дн.), остатки на ${esc(dmy(P[0].stock_date || ""))}; поставка доедет за ${R.lead_time_days} дн. Магазин «Статистики Ozon»: ${esc(r.shop)}.${r.st ? "" : P.filter(dmPriceTxt).map((p) => `<br>${esc(lbl(p))}: ${esc(dmPriceTxt(p))}`).join("")}</p>
     <div class="scroll"><table class="grid"><thead><tr><th>Кластер</th><th class="r" title="По кластеру покупателя (куда заказывали), переведённому в кластер отгрузки">Спрос, шт/день</th><th class="r" title="Среднесуточные продажи по данным Озона за 28 дней — по складу отгрузки, а не по кластеру покупателя, поэтому напрямую со «Спросом» не сравнима">Озон по складам, шт/день</th><th class="r">Запас</th><th class="r" title="В поставках, в заявках, в перемещении; ниже — возвращаются от покупателей">В пути</th>${P.map((p) => `<th class="r" title="${esc(full(p))}">${esc(lbl(p))}</th>`).join("")}<th class="r">Дней хватит</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
     ${backAll ? `<p class="small"><b>Не везём:</b> ${backAll}</p>` : ""}
     <p class="small">${P.map((p) => `<b title="${esc(full(p))}">${esc(lbl(p))}</b>: ${fmt(Object.values(p.send).reduce((a, v) => a + v, 0))} шт${Object.keys(p.layouts || {}).length ? " целыми коробками закупки" : ""}, уровень ≈ ${f1(p.level_days)} дн. запаса${minDays(p)}${Object.keys(p.cancel_pct).length ? `; отмены: ${Object.entries(p.cancel_pct).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([k, v]) => `${esc(k)} ${f1(v)}%`).join(", ")}` : ""}`).join("<br>")}</p>
@@ -1822,6 +1832,7 @@ $("#sProducts").addEventListener("change", async (e) => {
   if (e.target.classList.contains("sp-box")) p.box_size = num(e.target.value) || null;
   if (e.target.classList.contains("sp-mult")) p.multiple = e.target.checked;
   if (e.target.classList.contains("sp-step")) { const v = num(e.target.value); if (v > 0) p.buy_step = v; else delete p.buy_step; }
+  if (e.target.classList.contains("sp-ret")) { const v = parseFloat(String(e.target.value).replace(",", ".")); if (v >= 0 && v <= 1) p.returns_factor = v; else { delete p.returns_factor; e.target.value = ""; } }
   await saveProfile({ products: prods });
   if (D) for (const d of D.products) if (d.sku === tr.dataset.sku) { d.short = p.short; d.box_size = p.box_size; d.multiple = p.multiple; }
 });
