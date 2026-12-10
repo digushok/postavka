@@ -34,20 +34,29 @@ import demand as DM
 VOL = re.compile(r"(\d+(?:[.,]\d+)?)\s?(гб|тб|gb|tb)\b", re.I)
 
 
-def variant(name):
-    """«Флешка 64 ГБ» → «64 ГБ»; без объёма — None."""
+def vol_gb(name):
+    """Ёмкость в ГБ — единый числовой ключ объёма: «1 ТБ», «1024 ГБ», «1024 ГБ 1 ТБ», «2048GB» → 1024 / 2048.
+    Берётся первое упоминание объёма в строке («1024 ГБ 1 ТБ» — один объём, не два). Без объёма — None."""
     m = VOL.search(str(name or ""))
     if not m:
         return None
-    return f"{m.group(1).replace(',', '.')} {'ТБ' if m.group(2).lower() in ('тб', 'tb') else 'ГБ'}"
+    x = float(m.group(1).replace(",", "."))
+    return x * 1024 if m.group(2).lower() in ("тб", "tb") else x
+
+
+def variant(name):
+    """«Флешка 64 ГБ» → «64 ГБ»; одна подпись на ёмкость: «1024 ГБ», «1 ТБ», «1024 ГБ 1 ТБ» → «1 ТБ»
+    (от 1024 ГБ — в ТБ), так образцы и новые карточки с разными обозначениями — один объём. Без объёма — None."""
+    gb = vol_gb(name)
+    if gb is None:
+        return None
+    return f"{gb / 1024:g} ТБ" if gb >= 1024 else f"{gb:g} ГБ"
 
 
 def vol_key(v):
     """Порядок объёмов: «64 ГБ» < «1 ТБ»; не объём (SKU без объёма в названии) — в конце."""
-    m = re.fullmatch(r"(\d+(?:\.\d+)?) (ГБ|ТБ)", str(v or ""))
-    if not m:
-        return 1e18
-    return float(m.group(1)) * (1024 if m.group(2) == "ТБ" else 1)
+    gb = vol_gb(v)
+    return 1e18 if gb is None else gb
 
 
 def _has_table(c, name):
@@ -329,6 +338,7 @@ def shares_window(G, rules, key, days, var, vars_, s0, warnings, next_start=None
     pr = {v: {} for v in vars_}
     cut_at = {}                                                  # день → причина исключения (первая)
     part = {}
+    n_canc = {}                                                  # отменённых штук (объём, день) — в спросе
     for sku, d, created, price, qty, name, cancelled, to, frm in G["orders"]:
         s = str(sku)
         if d not in dset or s not in var:
@@ -340,6 +350,8 @@ def shares_window(G, rules, key, days, var, vars_, s0, warnings, next_start=None
         if cancelled and not rules["count_cancelled"]:
             continue
         q[var[s]][d] += float(qty or 0)
+        if cancelled:
+            n_canc[(var[s], d)] = n_canc.get((var[s], d), 0.0) + float(qty or 0)
         if price and not cancelled:
             pr[var[s]].setdefault(d, []).append(float(price))
     tot = {d: sum(q[v][d] for v in vars_) for d in days}
@@ -537,6 +549,25 @@ def shares_window(G, rules, key, days, var, vars_, s0, warnings, next_start=None
             note(None, v, "нет заказов в окне — доля только из других образцов")
     cells = {(v, d): q[v][d] for v in vars_ for d in win if v not in cut or d < cut[v][0]}
     shares = _em_shares(cells, vars_)
+    # окно долей словами: с какого по какое время, сколько штук (с отменами) по объёмам — чтобы сверить с ручным
+    # подсчётом по выгрузке заказов; доли считаются по этим штукам (с отсечёнными днями — с поправкой, _em_shares)
+    used = [d for d in win if any(cells.get((v, d)) for v in vars_)]
+    window = None
+    if used:
+        def part_from(d):                                        # с какого времени день в исключении
+            ts = [a for sk in G["skus"] for a, _, aff, _ in _spans(rules, key, sk, int(d[:4]))
+                  if _aff(aff, "shares") and d + " 00:00" < a <= d + " 23:59"]
+            return min(ts) if ts else None
+        a, b = used[0], used[-1]
+        pb = part_from(b) if b in part else None
+        window = {"from": a + " 00:00",
+                  "to": (datetime.strptime(pb, "%Y-%m-%d %H:%M") - timedelta(minutes=1)).strftime("%Y-%m-%d %H:%M")
+                  if pb else b + " 23:59",
+                  "days": len(used), "orders": round(sum(cells.values())),
+                  "cancelled": round(sum(x for (v, d), x in n_canc.items() if (v, d) in cells)),
+                  "units": {v: round(sum(x for (u, _), x in cells.items() if u == v)) for v in vars_},
+                  "partial": [{"date": d, "from": part_from(d), "why": part[d]} for d in used if d in part],
+                  "cut": {v: dn(c[0]) for v, c in cut.items()}, "em": bool(cut)}
     shares = {v: shares.get(v, 0.0) for v in vars_}
     first_out = min(out_day, key=lambda v: out_day[v]) if out_day else None
     if first_out and len(vars_) > 1:
@@ -583,7 +614,7 @@ def shares_window(G, rules, key, days, var, vars_, s0, warnings, next_start=None
         x.pop("to", None)
     return {"shares": shares, "share_days_n": len(win), "out_day": out_day, "first_out": first_out,
             "daily": daily, "info": info, "log": log, "cut": dn(group_end[0]) if group_end else None,
-            "cut_why": group_end[1] if group_end else None, "batch_sale": batch_sale}
+            "cut_why": group_end[1] if group_end else None, "batch_sale": batch_sale, "window": window}
 
 
 def _dmy(d):
@@ -828,7 +859,7 @@ def profile_of(G, rules, key, today, warnings, c=None, shop=None, evs=None):
     start_p = {v: x["start_price"] for v, x in sw["info"].items() if x["start_price"]}
     return {"key": key, "name": rules["_gname"], "start": start, "start_how": how, "peak": round(peak, 1),
             "ramp": ramp, "days": len(good), "sold": round(sold), "shares": sw["shares"],
-            "share_days": sw["share_days_n"], "share_days_n": sw["share_days_n"], "first_out": sw["first_out"],
+            "share_days": sw["share_days_n"], "window": sw["window"], "share_days_n": sw["share_days_n"], "first_out": sw["first_out"],
             "variants": sw["info"], "daily": sw["daily"], "log": sw["log"], "cut": sw["cut"],
             "cut_why": sw["cut_why"], "curve": curve, "filled": filled, "soldout": so[0] if so else None,
             "soldout_why": so[1] if so else None,
@@ -929,7 +960,8 @@ def bind_group(variants, items):
     Возвращает {"pick": {объём: sku}, "missing": [объёмы без карточки], "extra": [карточки без объёма в черновике]}."""
     pick, used = {}, set()
     for v in variants:
-        xs = [x for x in items if x.get("variant") == v and x["sku"] not in used]
+        k = variant(v) or v                           # «2048 ГБ» черновика = «2 ТБ» карточки
+        xs = [x for x in items if (variant(x.get("variant")) or x.get("variant")) == k and x["sku"] not in used]
         if len(xs) == 1 or xs:
             pick[v] = xs[0]["sku"]
             used.add(xs[0]["sku"])
@@ -1223,18 +1255,24 @@ def plan(profile, products, clusters, refs, rules=None, today=None, path=None, s
     for p in products:
         p["variant"] = variant(p.get("full_name") or p.get("name")) or variant(p.get("name"))
     new_vars = [p["variant"] for p in products]
-    vshare = {}
+    vshare, no_share = {}, set()
+    for p in products:
+        if not p["variant"]:
+            warnings.append(f"«{p.get('full_name') or p.get('name') or p['sku']}»: объём не распознан по названию "
+                            f"(нужно «64 ГБ», «1 ТБ», «1024 ГБ») — доля не посчитана, задайте количество вручную")
     for v in new_vars:
         xs = shares.get(v)
         if not xs and v and any(v in p["variants"] for p in profs):
             warnings.append(f"{v}: доля не посчитана — во всех образцах его дни отсечены (цены, распродажа). "
                             f"Задайте количество вручную")
             vshare[v] = 0.0
+            no_share.add(v)
             continue
         if not xs:
-            warnings.append(f"Объёма {v or '(не понятен по названию)'} нет в образцах — его доля не посчитана, "
-                            f"задайте количество вручную")
+            if v:
+                warnings.append(f"Объёма {v} нет в образцах — его доля не посчитана, задайте количество вручную")
             vshare[v] = 0.0
+            no_share.add(v)
             continue
         # среднее по образцам, где этот объём был; доли нормируются на объёмы новой партии
         vshare[v] = sum(a * b for a, b in xs) / sum(b for _, b in xs)
@@ -1242,7 +1280,14 @@ def plan(profile, products, clusters, refs, rules=None, today=None, path=None, s
     if sv <= 0 and len(products) == 1:
         vshare = {new_vars[0]: 1.0}
         sv = 1.0
-    vshare = {k: v / sv for k, v in vshare.items()} if sv else vshare
+    if no_share and sv:
+        # у части объёмов доли нет — остальные не раздуваем до 100% (иначе потеря незаметна: всё уходит в другие
+        # объёмы), они получают свою долю образцов; недостающее — в предупреждении
+        warnings.append(f"Не распределено {round((1 - sv) * 100)}% партии — доля у "
+                        f"{', '.join(v or 'объёма без названия' for v in sorted(no_share, key=lambda x: vol_key(x)))} "
+                        f"не посчитана; остальные объёмы — со своими долями образцов")
+    elif sv:
+        vshare = {k: v / sv for k, v in vshare.items()}
     # кривая новой партии: средние продажи образцов по дням от старта (вес — свежесть образца)
     T = int(rules["target_days"])
     D = max(len(p["curve"]) for p in zprofs)
@@ -1334,6 +1379,7 @@ def plan(profile, products, clusters, refs, rules=None, today=None, path=None, s
                        "send": send.get(k, 0), "days_after": round(send.get(k, 0) / d, 1) if d > 0 else None,
                        "skip": k in skip}
         out.append({"sku": p["sku"], "variant": p["variant"], "share": round(vs * 100, 1), "qty": p["qty"],
+                    "no_share": p["variant"] in no_share,
                     "step": p["step"],
                     "given": p["given"], "recommended": rec[p["sku"]], "send": send, "layouts": layouts,
                     "rows": rows, "level_days": 0, "cancel_pct": {}, "stock_date": None})
@@ -1341,7 +1387,7 @@ def plan(profile, products, clusters, refs, rules=None, today=None, path=None, s
     sw_sum = sum(w[p["key"]] * p["share_k"] for p in profs) or 1
     refs_out = [{k: p[k] for k in ("key", "start", "start_how", "peak", "ramp", "days", "sold", "share_days",
                                    "first_out", "gaps", "variants", "daily", "cut", "soldout", "filled", "soldout_why",
-                                   "next_batch", "cut_why", "log", "name", "use_shares", "use_size")}
+                                   "next_batch", "cut_why", "log", "name", "use_shares", "use_size", "window")}
                 | {"share_k": round(p.get("share_k", 1.0), 2), "share_why": p.get("share_why", ""),
                    "gap_bad": p.get("gap_bad", []), "curve": [round(x, 1) for x in p["curve"]],
                    "shares": {v: round(x * 100, 1) for v, x in p["shares"].items()},

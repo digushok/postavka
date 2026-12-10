@@ -394,7 +394,8 @@ def demand_by_cluster(orders, daily_stock, rules, sku, today, clusters=None, by_
     clusters + by_cluster (остатки по дням и кластерам) — чтобы не учитывать неполные дни кластера.
     Возвращает (спрос {кластер_доставки: шт/день}, отмены {кластер: (отменено, всего)},
     откуда {кластер_доставки: {кластер_отгрузки: шт}}, дней в расчёте, дней без наличия,
-    неполные {кластер_доставки: дней не учтено}, почти без своего товара {кластер_доставки: дней без товара})."""
+    неполные {кластер_доставки: дней не учтено}, почти без своего товара {кластер_доставки: дней без товара},
+    дни в расчёте до первого снимка остатков — дефицит в них не проверен (пропущенный снимок — «нет данных», не 0))."""
     W = int(rules["demand_window_days"])
     hl = float(rules["half_life_days"]) or 1e9
     days = [(today - timedelta(days=i)).isoformat() for i in range(1, W + 1)]
@@ -452,7 +453,9 @@ def demand_by_cluster(orders, daily_stock, rules, sku, today, clusters=None, by_
         wsum = sum(days_to.values())
         if wsum > 0:
             dem[to] = sum(w * per.get(d, 0.0) for d, w in days_to.items()) / wsum
-    return dem, canc, src, len(use), no_stock, partial, low_own
+    first = min(daily_stock) if known else None
+    no_snap = sorted(d for d in use if first is None or d < first)
+    return dem, canc, src, len(use), no_stock, partial, low_own, no_snap
 
 
 def serve_of(to, src, rules, clusters, warnings):
@@ -668,8 +671,13 @@ def plan_sku(prod, clusters, rules, orders, daily_stock, stock_rows, today, warn
     """Расчёт одного товара. prod: {sku, qty, box_size, multiple, name}. skip — id кластеров, куда не везём."""
     sku, qty = str(prod["sku"]), int(prod.get("qty") or 0)
     label = prod.get("name") or sku
-    dem, canc, src, ndays, no_stock, partial, low_own = demand_by_cluster(orders, daily_stock, rules, sku, today,
-                                                                          clusters, by_cluster)
+    dem, canc, src, ndays, no_stock, partial, low_own, no_snap = demand_by_cluster(
+        orders, daily_stock, rules, sku, today, clusters, by_cluster)
+    if no_snap and orders:
+        first = min(daily_stock) if daily_stock else None
+        warnings.append(f"{label}: {len(no_snap)} дн. из {ndays} — до первых снимков остатков"
+                        + (f" (снимки с {'.'.join(reversed(first.split('-')))})" if first else " (снимков нет)")
+                        + ": дефицит в эти дни не проверен, спрос в них может быть занижен")
     if not orders:
         warnings.append(f"{label}: в «Статистике Ozon» нет заказов FBO за {rules['demand_window_days']} дней")
     if partial:
@@ -743,6 +751,7 @@ def plan_sku(prod, clusters, rules, orders, daily_stock, stock_rows, today, warn
     cancel = {to: round(100 * c / t, 1) for to, (c, t) in canc.items() if t >= 5}
     return {"sku": sku, "send": send, "layouts": layouts, "rows": rows, "level_days": round(L, 1), "days_used": ndays,
             "uplift": uplift, "cancel_pct": cancel, "partial_days": partial, "low_own": low_own,
+            "no_snap_days": len(no_snap), "no_snap_span": [no_snap[0], no_snap[-1]] if no_snap else None,
             "demand_total": round(total_dem, 2),
             "ozon_total": round(ozon_total, 2)}
 
