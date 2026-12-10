@@ -562,3 +562,11 @@ body.drop-on .drop-zone { display: flex; }
 .nb-daily { margin: 8px 0; }
 .nb-daily summary { cursor: pointer; color: var(--ink2); }
 .nb-daily tr.muted td { opacity: .55; }
+
+/* подсказка SKU в шаге 1 */
+.sku-pop { position: absolute; z-index: 60; width: min(520px, calc(100vw - 24px)); max-height: 340px; overflow: auto;
+  background: var(--card, #fff); border: 1px solid var(--line, #e5e7eb); border-radius: 12px; box-shadow: 0 12px 32px rgba(15, 23, 42, .16); padding: 6px; }
+.sku-pop-h { padding: 4px 8px 6px; }
+.sku-it { display: flex; gap: 10px; align-items: baseline; padding: 7px 8px; border-radius: 8px; cursor: pointer; }
+.sku-it .nm { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sku-it:hover, .sku-it.on { background: var(--soft, #eef2ff); }

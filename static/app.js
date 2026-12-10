@@ -1937,3 +1937,59 @@ if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catc
   m.addEventListener("click", (e) => { if (e.target === m && downOnBack) closeModal(); downOnBack = false; });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeModal(); });
 })();
+
+/* ---- подсказка SKU в шаге 1: самые продаваемые за 30 дней (без карт памяти и флешек) ---- */
+const SKU_TOP = { items: null, at: 0, busy: null };
+async function skuTop() {
+  if (SKU_TOP.items && Date.now() - SKU_TOP.at < 10 * 60000) return SKU_TOP.items;
+  if (!SKU_TOP.busy) SKU_TOP.busy = api("/api/demand/top", {}).then((r) => { SKU_TOP.items = r.items || []; SKU_TOP.at = Date.now(); return SKU_TOP.items; })
+    .catch(() => []).finally(() => { SKU_TOP.busy = null; });
+  return SKU_TOP.busy;
+}
+let skuPop = null;
+function skuPopHide() { if (skuPop) { skuPop.remove(); skuPop = null; } }
+async function skuPopShow(inp) {
+  const all = await skuTop();
+  if (document.activeElement !== inp) return;
+  const used = new Set(D.products.map((p) => String(p.sku)));
+  const q = inp.value.trim().toLowerCase();
+  const xs = all.filter((x) => !used.has(x.sku) && (!q || x.sku.startsWith(q) || (x.name || "").toLowerCase().includes(q) || (x.offer_id || "").toLowerCase().includes(q))).slice(0, 15);
+  if (!xs.length) return skuPopHide();
+  if (!skuPop) { skuPop = document.createElement("div"); skuPop.className = "sku-pop"; document.body.appendChild(skuPop); }
+  skuPop.inp = inp; skuPop.sel = -1;
+  skuPop.innerHTML = `<div class="sku-pop-h muted small">Чаще всего продавались за 30 дней (без карт памяти и флешек)</div>` + xs.map((x, i) => `<div class="sku-it" data-i="${i}" data-sku="${esc(x.sku)}"><b>${esc(x.sku)}</b> <span class="nm">${esc(x.name || x.offer_id || "")}</span><span class="muted small">${fmt(x.units)} шт</span></div>`).join("");
+  const r = inp.getBoundingClientRect();
+  skuPop.style.left = `${r.left + window.scrollX}px`; skuPop.style.top = `${r.bottom + window.scrollY + 4}px`;
+}
+function skuPick(sku) {
+  const inp = skuPop && skuPop.inp; skuPopHide();
+  if (!inp) return;
+  // если в поле что-то печатали, уход фокуса сам даёт «change»; иначе — свой (два «change» — двойная перерисовка)
+  let fired = false;
+  const mark = () => { fired = true; };
+  inp.addEventListener("change", mark, { once: true });
+  inp.value = sku;
+  if (document.activeElement === inp) inp.blur();
+  inp.removeEventListener("change", mark);
+  if (!fired) inp.dispatchEvent(new Event("change", { bubbles: true }));
+}
+$("#prodTable").addEventListener("focusin", (e) => { if (e.target.classList.contains("p-sku")) skuPopShow(e.target); });
+$("#prodTable").addEventListener("input", (e) => { if (e.target.classList.contains("p-sku")) skuPopShow(e.target); });
+$("#prodTable").addEventListener("focusout", (e) => { if (e.target.classList.contains("p-sku")) setTimeout(() => { if (skuPop && document.activeElement !== skuPop.inp) skuPopHide(); }, 150); });
+$("#prodTable").addEventListener("keydown", (e) => {
+  if (!skuPop || e.target !== skuPop.inp) return;
+  const its = $$(".sku-it", skuPop);
+  if (e.key === "Escape") return skuPopHide();
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    e.preventDefault();
+    skuPop.sel = (skuPop.sel + (e.key === "ArrowDown" ? 1 : -1) + its.length) % its.length;
+    its.forEach((x, i) => x.classList.toggle("on", i === skuPop.sel));
+    its[skuPop.sel].scrollIntoView({ block: "nearest" });
+  } else if (e.key === "Enter" && skuPop.sel >= 0) { e.preventDefault(); skuPick(its[skuPop.sel].dataset.sku); }
+});
+document.addEventListener("mousedown", (e) => {
+  const it = e.target.closest && e.target.closest(".sku-it");
+  if (it) { e.preventDefault(); skuPick(it.dataset.sku); }
+  else if (skuPop && !e.target.closest(".sku-pop") && e.target !== skuPop.inp) skuPopHide();
+});
+window.addEventListener("resize", skuPopHide);

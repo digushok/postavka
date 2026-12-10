@@ -765,3 +765,23 @@ def test_dirty_hours_only_by_rules_next_day_kept():
     w = _ref(r, "5сд")["window"]
     assert w["units"] == {v: SD5_CTRL[v] + 10 + day[v] for v in RB.V7}
     assert w["partial"][0]["date"] == "2026-11-25" and w["partial"][0]["from"] == "2026-11-25 15:00"
+
+
+def test_top_skus_without_cards_and_flash():
+    """Подсказка SKU в шаге 1: самые продаваемые за 30 дней, без карт памяти и флешек; по убыванию продаж."""
+    with tempfile.TemporaryDirectory() as d:
+        path = RB.build(d, [RB.SD6])                                   # карты памяти — не в подсказке
+        c = sqlite3.connect(path)
+        for n, (sku, name, k) in enumerate([(5001, "Фен черный 2000 Вт", 40), (5002, "Фен синий", 15),
+                                            (5003, "Флешка USB 64 ГБ", 99)]):
+            for i in range(k):
+                c.execute("INSERT INTO hist_posting_item VALUES (?,?,?,?,?,?,?,?,?,?)",
+                          ("birshop", "FBO", f"F{n}-{i}", sku, "2026-12-01", "delivered", 1, 1000, name,
+                           "2026-12-01T10:00:00Z"))
+        c.execute("INSERT INTO hist_posting_item VALUES (?,?,?,?,?,?,?,?,?,?)",          # старый — не в окне
+                  ("birshop", "FBO", "OLD", 5004, "2026-09-01", "delivered", 500, 1000, "Фен старый", ""))
+        c.commit()
+        c.close()
+        r = NB.top_skus({"client_id": "123"}, path=path, today=TODAY_R)
+    assert [x["sku"] for x in r["items"]] == ["5001", "5002"]
+    assert r["items"][0]["units"] == 40 and r["items"][0]["name"] == "Фен черный 2000 Вт"

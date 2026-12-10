@@ -969,6 +969,38 @@ def bind_group(variants, items):
             "extra": [x for x in items if x["sku"] not in used]}
 
 
+def top_skus(profile, path=None, days=30, limit=40, today=None, skip_kinds=("card", "flash")):
+    """Самые продаваемые SKU магазина за последние days дней (заказы FBO с отменами), без карт памяти и флешек —
+    подсказка при вписывании SKU в шаг 1: [{sku, name, offer_id, units, last}]."""
+    path = path or DM.db_path(profile)
+    shop, _ = DM.pick_shop(path, profile)
+    today = today or date.today()
+    since = (today - timedelta(days=days)).isoformat()
+    c = DM.connect(path)
+    try:
+        has_name = "name" in DM._columns(c, "hist_posting_item")
+        rows = c.execute(
+            f"SELECT sku, SUM(quantity), MAX(date_msk){', MAX(name)' if has_name else ', NULL'} FROM hist_posting_item "
+            "WHERE shop = ? AND scheme = 'FBO' AND date_msk >= ? GROUP BY sku ORDER BY 2 DESC", (shop, since)).fetchall()
+        offers = dict(c.execute("SELECT sku, offer_id FROM sku_groups WHERE shop = ?", (shop,)).fetchall()) \
+            if _has_table(c, "sku_groups") else {}
+    except sqlite3.Error as e:
+        raise DM.DemandError(f"База «Статистики Ozon» не читается: {e}")
+    finally:
+        c.close()
+    known = (profile or {}).get("products") or {}
+    out = []
+    for sku, q, last, name in rows:
+        name = name or (known.get(str(sku)) or {}).get("name") or ""
+        if kind_of(name) in skip_kinds:
+            continue
+        out.append({"sku": str(sku), "name": name, "offer_id": offers.get(sku) or offers.get(str(sku)) or "",
+                    "units": round(q or 0), "last": last})
+        if len(out) >= limit:
+            break
+    return {"days": days, "items": out}
+
+
 def kind_of(name):
     """Вид товара по названию: «card» — карты памяти, «flash» — флешки, None — не понять."""
     n = str(name or "").lower().replace("ё", "е")
