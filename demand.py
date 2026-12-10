@@ -115,7 +115,7 @@ RULES_HELP = {
     "max_days": "Новая партия: сколько дней от старта смотреть у партий-образцов",
     "sell_through": "Новая партия: какая доля партии должна продаться к target_days (0.85 = 85%)",
     "ref_half_life_days": "Новая партия: через сколько дней вес образца уменьшается вдвое (свежие партии важнее)",
-    "purchase_step": "Кратность закупки, шт: «Новая партия» округляет количество каждого объёма до кратного (флешки и карты памяти — 10). У товара, который в настройках «Кратно» коробке, — кратно коробке",
+    "purchase_step": "Кратность закупки по умолчанию, шт: «Новая партия» и «По спросу» (закупка на N дней) округляют количество товара до кратного (флешки и карты памяти — 10). У товара своя — Настройки → Товары → «Кратность закупки»; товар «Кратно» коробке — ещё и кратно коробке",
     "variant_out_pct": "Новая партия: объём образца «кончился», когда его суммарный остаток меньше стольких % наибольшего (или в большинстве кластеров меньше variant_low_units шт / дня спроса) — с этого дня объём в доли не берётся",
     "share_price_pct": "Новая партия: своя цена объёма ушла от стартовой больше чем на столько % — только пометка «цена менялась: X → Y с дN» (отсекают лишь «перевёрнутые» цены: объём не дешевле следующего большего или не дороже меньшего); тот же порог — цена объёма против других образцов и новой партии",
     "tail_sale_pct": "Новая партия: распродажа — цена объёма не выше стольких % его стартовой (70 — падение на 30%+, считается только после старта): объём дальше не берётся в доли; так у половины объёмов и больше — «распродажа партии», окно образца кончается для всех",
@@ -562,6 +562,22 @@ def apply_rules(sup, rules, clusters, own_out=None):
     return out, {names[k]: round(v, 3) for k, v in up.items()}
 
 
+def buy_step(prod, rules):
+    """Кратность закупки товара: своя (Настройки → Товары, buy_step) или purchase_step; товар «Кратно» коробке —
+    ещё и кратно коробке (наименьшее общее кратное)."""
+    bs = int(prod.get("buy_step") or 0)
+    box = int(prod.get("box_size") or 0) if prod.get("multiple") else 0
+    if bs and box:
+        return bs * box // math.gcd(bs, box)
+    return box or bs or int(rules["purchase_step"])
+
+
+def need_for_days(sup, at_arrival, days, skip=()):
+    """Сколько купить, чтобы после прихода поставки в каждом кластере было на days дней спроса (обратный «долив
+    до уровня»): Σ max(0, спрос × дни − запас к приезду), без кластеров, куда не везём."""
+    return sum(max(0.0, d * days - at_arrival.get(k, 0.0)) for k, d in sup.items() if d > 0 and k not in skip)
+
+
 def fill_level(demand, stock, qty):
     """Уровень L дней: Σ max(0, спрос × L − запас) = qty. Возвращает (L, {кластер: идеальное шт})."""
     ids = [k for k, v in demand.items() if v > 0]
@@ -732,6 +748,16 @@ def plan_sku(prod, clusters, rules, orders, daily_stock, stock_rows, today, warn
     if total_dem and ozon_total and abs(total_dem - ozon_total) / max(total_dem, ozon_total) > 0.3:
         warnings.append(f"{label}: спрос по заказам {total_dem:.1f} шт/день, а по данным Озона "
                         f"(среднесуточные за 28 дней) {ozon_total:.1f} — расходятся больше чем на 30%")
+    days = float(prod.get("days") or 0)
+    calc = None
+    if not qty and days > 0:                    # «Закуплено» пусто — сколько купить на days дней
+        need = need_for_days(sup, at_arrival, days, skip)
+        step = buy_step(prod, rules)
+        qty = int(math.ceil(need / step - 1e-9)) * step if need > 0 else 0
+        calc = {"days": days, "need": round(need), "step": step}
+        prod = dict(prod, qty=qty, boxes=None)
+        if not qty:
+            warnings.append(f"{label}: на {days:g} дн. хватает того, что уже на Озоне и в пути — закупать не нужно")
     L, send, layouts = allocate(prod, sup, at_arrival, rules, clusters, skip)
     if qty and not send:
         warnings.append(f"{label}: спроса нет ни в одном кластере — распределить {qty} шт не из чего")
@@ -749,7 +775,8 @@ def plan_sku(prod, clusters, rules, orders, daily_stock, stock_rows, today, warn
                    "days_after": round(after / d, 1) if d > 0 else None,
                    "days_total": round(have / d, 1) if d > 0 else None, "skip": k in skip}
     cancel = {to: round(100 * c / t, 1) for to, (c, t) in canc.items() if t >= 5}
-    return {"sku": sku, "send": send, "layouts": layouts, "rows": rows, "level_days": round(L, 1), "days_used": ndays,
+    return {"sku": sku, "qty": qty, "calc": calc, "send": send, "layouts": layouts, "rows": rows,
+            "level_days": round(L, 1), "days_used": ndays,
             "uplift": uplift, "cancel_pct": cancel, "partial_days": partial, "low_own": low_own,
             "no_snap_days": len(no_snap), "no_snap_span": [no_snap[0], no_snap[-1]] if no_snap else None,
             "demand_total": round(total_dem, 2),
@@ -774,7 +801,7 @@ def plan(profile, products, clusters, rules=None, today=None, path=None, skip=No
     c = connect(path)
     try:
         for p in products:
-            if not p.get("sku") or not int(p.get("qty") or 0) or not str(p["sku"]).isdigit():
+            if not p.get("sku") or not str(p["sku"]).isdigit() or not (int(p.get("qty") or 0) or float(p.get("days") or 0) > 0):
                 continue
             orders, daily, last, stock, by_cl = load_sku(c, shop, p["sku"], since, until)
             w = []
@@ -790,7 +817,7 @@ def plan(profile, products, clusters, rules=None, today=None, path=None, skip=No
     finally:
         c.close()
     if not out:
-        raise DemandError("Укажите товары и сколько штук отправить (шаг 1)")
+        raise DemandError("Укажите товары и сколько штук отправить (шаг 1) или на сколько дней закупить")
     applied = {}
     for name, k in rules["local_uplift"].items():
         cl = match_cluster(name, clusters)

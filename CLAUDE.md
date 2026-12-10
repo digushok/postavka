@@ -28,6 +28,8 @@
   `/ozon_data/ozon.db`; репозиторий digushok/ozon_data, таблицы `hist_posting(_item)`, `snap_stock_cluster`).
   Правила — `DEFAULT_RULES`, у магазина `calc_rules` + журнал `calc_rules_log`. Тестовая база — `tests/ozon_data_fixture.py`.
   Коробки закупки («Закуплено» = 3×24+42+9×16) раздаются целиком (`assign_boxes`).
+  «Закуплено» пусто — купить на N дней (`need_for_days`, `products[].days`, окно `.dm-days`/`.dm-qty`, `D.dm_qty` — посчитанное),
+  кратность закупки товара — `buy_step` (Настройки → Товары), `DM.buy_step` (и в «Новой партии»).
 - `newbatch.py` — кнопка «Новая партия»: образцы — группы `sku_groups` ozon_data (одна группа = одна партия);
   старт = первый день, когда цена продавца ниже цены первой продажи на `promo_drop_pct`% (или `launch_dates`);
   кривая партии = реальные продажи образцов по дням от старта (пропуски — `fill_gaps`, индексы дней не сдвигаются),
