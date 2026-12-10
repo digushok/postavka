@@ -84,6 +84,7 @@ function showTab(name) {
   lsSet("tab", name);
   if (name === "batches") { if (openBatch) showBatch(openBatch); else loadBatches(); }
   if (name === "settings") renderSettings();
+  if (name === "plan") loadPlan();
 }
 $$(".tabs button").forEach((b) => (b.onclick = () => { if (b.dataset.tab === "batches") closeBatch(); showTab(b.dataset.tab); }));
 
@@ -1405,6 +1406,7 @@ async function renderDemandSettings() {
   $("#dmRules").value = JSON.stringify(DM.rules, null, 2);
   $("#dmMinUnits").value = DM.rules.min_units_per_cluster ?? 0;
   $("#dmStep").value = DM.rules.purchase_step ?? 1;
+  renderPlanSettings();
   renderSkipClusters();
   $("#dmHelp").innerHTML = Object.entries(DM.help).map(([k, v]) => `<div><code>${esc(k)}</code> — ${esc(v)}</div>`).join("");
   $("#dmLog").innerHTML = DM.log.length ? `<h4 style="margin:14px 0 6px">Журнал правил</h4>` + DM.log.map((l) => `<div class="small" style="margin-bottom:6px"><b>${esc(l.at)}</b> · ${esc(l.keys.join(", "))}${l.why ? ` — ${esc(l.why)}` : ""}<div class="muted">${l.keys.map((k) => `${esc(k)}: ${esc(JSON.stringify(l.before[k]))} → ${esc(JSON.stringify(l.after[k]))}`).join("<br>")}</div></div>`).join("") : "";
@@ -2004,3 +2006,189 @@ document.addEventListener("mousedown", (e) => {
   else if (skuPop && !e.target.closest(".sku-pop") && e.target !== skuPop.inp) skuPopHide();
 });
 window.addEventListener("resize", skuPopHide);
+
+/* ---------------- Планирование ---------------- */
+let PLN = null;                                   // последний расчёт «Планирования»
+const PL_ST = { red: "🔴", yellow: "🟡", green: "🟢" };
+const plD = (d) => (d ? dmy(d).slice(0, 5) : "—");
+const plN = (v, k = 1) => (v == null ? "—" : String(Math.round(v * 10 ** k) / 10 ** k).replace(".", ","));
+const plDiff = (a, b) => Math.round((new Date(b) - new Date(a)) / 864e5);
+async function loadPlan(force) {
+  if (PLN && !force) return renderPlan();
+  $("#plTable").innerHTML = '<p class="muted">Считаю по «Статистике Ozon»…</p>';
+  try {
+    if (!(APP.clusters || []).length) { try { await loadClusters(); } catch (e) { /* без Озона — кластеры из базы */ } }
+    PLN = await api("/api/plan/overview", { profile: "all", clusters: (APP.clusters || []).map((c) => ({ id: c.id, name: c.name })) });
+  } catch (e) { $("#plTable").innerHTML = `<div class="banner err">${esc(e.message)}</div>`; return; }
+  const sel = $("#plShop"), was = sel.value || lsGet("plShop") || "all";
+  sel.innerHTML = `<option value="all">Все магазины</option>` + PLN.shops.map((s) => `<option value="${esc(s.profile_id)}">${esc(s.profile)}</option>`).join("");
+  sel.value = [...sel.options].some((o) => o.value === was) ? was : "all";
+  renderPlan();
+}
+$("#plRefresh").onclick = () => loadPlan(true);
+$("#plShop").onchange = () => { lsSet("plShop", $("#plShop").value); renderPlan(); };
+function plItems() {
+  const f = $("#plShop").value;
+  const out = [];
+  for (const s of PLN.shops) if (f === "all" || s.profile_id === f) for (const it of s.items) out.push([it, s]);
+  out.sort((a, b) => (a[0].order_by || "9999").localeCompare(b[0].order_by || "9999") || ({ red: 0, yellow: 1, green: 2 }[a[0].status] - { red: 0, yellow: 1, green: 2 }[b[0].status]));
+  return out;
+}
+function plInbTxt(x) {
+  if (x.src === "ozon") return `заявка ${esc(x.number || "")} · ${esc(x.what || "")}: приезд ${x.date ? plD(x.date) : "дата неизвестна"}, ${fmt(x.qty)} шт`;
+  if (x.src === "app") return `заявка этой программы${x.what ? ` · ${esc(x.what)}` : ""}: сдача ${plD(x.date)}, ${fmt(x.qty)} шт`;
+  return `в пути / в заявках${x.what ? ` · ${esc(x.what)}` : ""}: ${fmt(x.qty)} шт, дата неизвестна`;
+}
+function plNextTxt(it, short = true) {
+  const a = [];
+  if (it.next) a.push(`<div><b>${it.kind === "batch" ? "след. партия" : "след. поставка"}</b> ${plD(it.next.date)}${it.next.qty ? `, ${fmt(it.next.qty)} шт` : ""}${it.next.note ? ` <span class="muted">${esc(it.next.note)}</span>` : ""}${it.next.in_ozon ? ` <span class="chip ok" title="Заявка ${esc(it.next.in_ozon.number)}: ${fmt(it.next.in_ozon.qty)} шт, приезд ${plD(it.next.in_ozon.date)} — второй раз не считается">появилась в Озоне</span>` : ""}</div>`);
+  const inb = it.inbound || [];
+  const show = short ? inb.slice(0, 3) : inb;
+  for (const x of show) a.push(`<div class="small ${x.src === "snapshot" ? "muted" : ""}">${plInbTxt(x)}</div>`);
+  if (short && inb.length > 3) a.push(`<div class="small muted">… ещё ${inb.length - 3}</div>`);
+  return a.join("") || '<span class="muted">—</span>';
+}
+function renderPlan() {
+  if (!PLN) return;
+  const f = $("#plShop").value;
+  const shops = PLN.shops.filter((s) => f === "all" || s.profile_id === f);
+  const noSup = shops.filter((s) => !s.error && s.supply_orders === false);
+  $("#plInfo").innerHTML = (noSup.length ? `<div class="banner" style="margin:0 0 8px">Обновите «Статистику Ozon» до 1.9 — будут даты прибытия поставок и срок доставки по кластерам (сейчас «в пути» — без даты, срок — ${esc((noSup[0].rules || {}).lead_time_days ?? 7)} дн. из настроек)${shops.length > 1 ? `: ${noSup.map((s) => esc(s.profile)).join(", ")}` : ""}.</div>` : "") + shops.map((s) => s.error ? `<div class="banner warn" style="margin:0 0 8px">${esc(s.profile)}: ${esc(s.error)}</div>`
+    : `<div>${esc(s.profile)} («Статистика Ozon»: ${esc(s.shop)}): остатки на ${esc(dmy(s.stock_date) || "—")}${(s.warnings || []).map((w) => ` · <span class="warn-text">${esc(w)}</span>`).join("")}</div>`).join("");
+  const todo = (PLN.todo || []).filter((t) => f === "all" || t.profile_id === f);
+  $("#plTodo").innerHTML = todo.length ? `<div class="banner ${todo.some((t) => t.status === "red") ? "err" : "warn"}" style="margin:12px 0"><b>Что сделать сегодня</b><ul style="margin:6px 0 0">${todo.map((t) => `<li>${PL_ST[t.status]} <a class="link" data-plk="${esc(t.key)}" data-plp="${esc(t.profile_id)}">${esc(t.title)}</a>${PLN.shops.length > 1 ? ` <span class="muted small">${esc(t.shop)}</span>` : ""}: ${esc(t.text)}</li>`).join("")}</ul></div>`
+    : `<div class="banner" style="margin:12px 0">🟢 Срочного ничего: у всех товаров «Отправить до» дальше чем через ${esc((shops[0] && shops[0].rules || {}).plan_warn_days ?? 7)} дн.</div>`;
+  const rows = plItems();
+  $("#plTable").innerHTML = rows.length ? `<div class="scroll"><table class="grid pl-grid"><thead><tr><th></th><th>Товар</th><th class="r">Остаток, шт</th><th class="r" title="Факт за 3 и 7 дней и расчётный (как в «По спросу» / по кривой партии)">Продаётся, шт/д</th><th class="r">Хватит</th><th>Первым кончится</th><th>Партия</th><th>Что едет</th><th>Отправить до</th></tr></thead><tbody>${rows.map(([it, s]) => {
+    const b = it.kind === "batch";
+    return `<tr class="pl-row pl-${it.status}" data-plk="${esc(it.key)}" data-plp="${esc(s.profile_id)}" title="${esc(it.why || "")}">
+      <td data-l="Статус">${PL_ST[it.status]}</td>
+      <td class="full ttl"><b>${esc(it.title)}</b> <span class="chip plain">${b ? `партия · д${it.day}` : "товар"}</span>${PLN.shops.length > 1 ? ` <span class="muted small">${esc(s.profile)}</span>` : ""}<div class="muted small">${esc(it.name !== it.title ? it.name : "")}</div></td>
+      <td class="r" data-l="Остаток, шт"><b>${fmt(it.stock.now)}</b><div class="muted small">${it.stock.way ? `+${fmt(it.stock.way)} в пути` : ""}${it.stock.ret ? ` +${fmt(it.stock.ret)} возвр.` : ""}</div></td>
+      <td class="r" data-l="Продаётся, шт/д"><b>${plN(it.sales.calc, 0)}</b><div class="muted small">3 дн. ${plN(it.sales.d3, 0)} · 7 дн. ${plN(it.sales.d7, 0)}</div></td>
+      <td class="r" data-l="Хватит"><b>${it.days_left == null ? "—" : plN(it.days_left) + " дн."}</b><div class="muted small">до ${plD(it.runout)}</div></td>
+      <td data-l="Первым кончится">${it.first ? `${esc(it.first.what)} <span class="muted small">${plD(it.first.date)}</span>` : "—"}</td>
+      <td data-l="Партия">${b ? `продано ${plN(it.sold_pct, 0)}%<div class="muted small">${[70, 80, 90].map((p) => `${p}% ${it.pct_dates[p] ? plD(it.pct_dates[p]) : "✓"}`).join(" · ")}</div>` : '<span class="muted">—</span>'}</td>
+      <td data-l="Что едет">${plNextTxt(it)}${it.gap ? `<div class="err-text small"><b>разрыв ${it.gap} дн.</b>${it.lost ? ` ≈ ${fmt(it.lost.units)} шт${it.lost.rub ? ` / ${fmt(it.lost.rub)} ₽` : ""}` : ""}</div>` : ""}</td>
+      <td data-l="Отправить до"><b>${plD(it.order_by)}</b> <span class="muted small" title="Срок поставки: медиана дней от создания заявки до приёмки за 60 дн. (≥ 3 заявки в кластер), иначе lead_time_days">${it.lead ? `срок ${plN(it.lead.days)} дн. (${esc(it.lead.src)})` : ""}</span><div class="small ${it.status === "red" ? "err-text" : it.status === "yellow" ? "warn-text" : "muted"}">${esc(it.why || "")}</div>${it.suggest && it.suggest.qty ? `<div class="muted small" title="${b ? "Размер следующей партии по образцам («Новая партия»)" : "Чтобы после прихода в каждом кластере хватило на столько дней («По спросу»)"}">≈ ${fmt(it.suggest.qty)} шт на ${it.suggest.days} дн.</div>` : ""}</td></tr>`;
+  }).join("")}</tbody></table></div><p class="muted small">Нажмите на строку — график, кластеры / объёмы, ручной ввод следующей поставки.</p>`
+    : (shops.some((s) => s.error) ? "" : '<p class="muted">Нет товаров с остатком или продажами за 14 дней.</p>');
+  renderPlanCal(rows);
+}
+// календарь на 6 недель
+function renderPlanCal(rows) {
+  const N = 42, t0 = PLN.today;
+  const days = [...Array(N)].map((_, i) => { const d = new Date(t0); d.setDate(d.getDate() + i); return ymd(d); });
+  const idx = (d) => (d ? plDiff(t0, d) : null);
+  const head = days.map((d, i) => `<th class="${new Date(d).getDay() % 6 === 0 ? "we" : ""}" title="${dmy(d)}">${i === 0 || d.endsWith("-01") ? `<b>${d.slice(8)}.${d.slice(5, 7)}</b>` : d.slice(8)}</th>`).join("");
+  const body = rows.map(([it, s]) => {
+    const out = idx(it.runout), nxt = it.next ? idx(it.next.date) : null, ob = idx(it.order_by);
+    const st = it.kind === "batch" ? idx(it.pct_dates[(s.rules || {}).plan_next_batch_pct || 75]) : null;
+    const arr = new Set((it.inbound || []).filter((x) => x.date).map((x) => idx(x.date)));
+    const cells = days.map((d, i) => {
+      let cls = "", mk = "", tip = [];
+      const have = out == null ? it.stock.total > 0 : i < out || (i === out && it.days_left % 1 > 0);
+      if (have) cls = "on " + it.status;
+      if (it.gap && out != null && nxt != null && i >= out && i < nxt) { cls = "gap"; tip.push("разрыв"); }
+      if (!have && it.next && nxt != null && i >= nxt && !it.gap) cls = "on green";
+      if (i === ob) { mk += "◆"; tip.push("отправить до"); }
+      if (it.next && i === nxt) { mk += "▲"; tip.push(`приезд ${it.kind === "batch" ? "партии" : "поставки"}${it.next.qty ? " " + fmt(it.next.qty) + " шт" : ""}`); }
+      if (arr.has(i)) { mk += "▲"; tip.push((it.inbound || []).filter((x) => x.date && idx(x.date) === i).map((x) => x.src === "app" ? `сдача заявки этой программы, ${fmt(x.qty)} шт` : `приезд заявки ${x.number || ""}, ${fmt(x.qty)} шт`).join("; ")); }
+      if (st != null && i === st) { mk += "★"; tip.push(`старт следующей партии при ${(s.rules || {}).plan_next_batch_pct || 75}%`); }
+      if (i === out) tip.push("кончится");
+      return `<td class="${cls}" title="${esc(dmy(d) + (tip.length ? ": " + tip.join(", ") : ""))}">${mk}</td>`;
+    }).join("");
+    return `<tr><td class="pl-cal-t" data-plk="${esc(it.key)}" data-plp="${esc(s.profile_id)}">${PL_ST[it.status]} ${esc(it.title)}</td>${cells}</tr>`;
+  }).join("");
+  // где всё набегает на один день: сколько «отправить до» и приездов в день
+  const load = days.map((d, i) => rows.filter(([it]) => idx(it.order_by) === i || (it.next && idx(it.next.date) === i) || (it.inbound || []).some((x) => idx(x.date) === i)).length);
+  $("#plCal").innerHTML = rows.length ? `<div class="scroll"><table class="pl-cal"><thead><tr><th></th>${head}</tr></thead><tbody>${body}
+    <tr class="pl-load"><td class="pl-cal-t muted small" title="Сколько «отправить до» и приездов приходится на день">дел в день</td>${load.map((n) => `<td class="${n >= 3 ? "busy" : ""}">${n || ""}</td>`).join("")}</tr></tbody></table></div>` : "";
+}
+document.addEventListener("click", (e) => {
+  const el = e.target.closest("[data-plk]");
+  if (!el || !PLN || !el.closest("#tab-plan")) return;
+  const sp = PLN.shops.find((s) => s.profile_id === el.dataset.plp);
+  const it = sp && sp.items.find((x) => x.key === el.dataset.plk);
+  if (it) planCard(it, sp);
+});
+// SVG-график: series [{pts: [[x, y]], color, dash, bars}], vlines [{x, label, color}]
+function plChart(series, vlines = [], { w = 640, h = 190, xfmt = (x) => x } = {}) {
+  const xs = series.flatMap((s) => s.pts.map((p) => p[0])).concat(vlines.map((v) => v.x));
+  if (!xs.length) return "";
+  const x0 = Math.min(...xs), x1 = Math.max(...xs, x0 + 1);
+  const ymax = Math.max(1, ...series.flatMap((s) => s.pts.map((p) => p[1])));
+  const L = 44, R = 10, T = 14, B = 22;
+  const X = (x) => L + (x - x0) / (x1 - x0) * (w - L - R), Y = (y) => h - B - y / ymax * (h - T - B);
+  const grid = [0, 0.5, 1].map((k) => `<line x1="${L}" x2="${w - R}" y1="${Y(ymax * k)}" y2="${Y(ymax * k)}" stroke="#eceef3"/><text x="${L - 4}" y="${Y(ymax * k) + 4}" text-anchor="end" font-size="10" fill="#8a8fa3">${fmt(Math.round(ymax * k))}</text>`).join("");
+  const step = Math.max(1, Math.ceil((x1 - x0) / 8));
+  const ticks = [];
+  for (let x = x0; x <= x1; x += step) ticks.push(`<text x="${X(x)}" y="${h - 6}" text-anchor="middle" font-size="10" fill="#8a8fa3">${esc(xfmt(x))}</text>`);
+  const bw = Math.max(2, (w - L - R) / (x1 - x0 + 1) * 0.6);
+  const ser = series.map((s) => s.bars ? s.pts.map((p) => `<rect x="${X(p[0]) - bw / 2}" y="${Y(p[1])}" width="${bw}" height="${h - B - Y(p[1])}" fill="${s.color}" opacity=".55"/>`).join("")
+    : `<polyline fill="none" stroke="${s.color}" stroke-width="2" ${s.dash ? 'stroke-dasharray="5 4"' : ""} points="${s.pts.map((p) => `${X(p[0])},${Y(p[1])}`).join(" ")}"/>`).join("");
+  const vl = vlines.map((v) => `<line x1="${X(v.x)}" x2="${X(v.x)}" y1="${T}" y2="${h - B}" stroke="${v.color}" stroke-dasharray="3 3"/><text x="${X(v.x) + 3}" y="${T + 8}" font-size="10" fill="${v.color}">${esc(v.label)}</text>`).join("");
+  return `<svg viewBox="0 0 ${w} ${h}" class="pl-chart" preserveAspectRatio="none">${grid}${ticks.join("")}${ser}${vl}</svg>`;
+}
+function planCard(it, sp) {
+  const b = it.kind === "batch", t0 = PLN.today;
+  const dx = (d) => plDiff(t0, d), xd = (x) => { const d = new Date(t0); d.setDate(d.getDate() + x); return dmy(ymd(d)).slice(0, 5); };
+  const vl = [{ x: 0, label: "сегодня", color: "#5b5bd6" }];
+  if (it.order_by) vl.push({ x: dx(it.order_by), label: "отправить до", color: it.status === "green" ? "#138a52" : "#d43b30" });
+  if (it.next) vl.push({ x: dx(it.next.date), label: b ? "партия" : "поставка", color: "#b26a00" });
+  const chart = plChart([{ pts: (it.history || []).map(([d, v]) => [dx(d), v]), color: "#138a52" }, { pts: (it.forecast || []).map(([d, v]) => [dx(d), v]), color: "#5b5bd6", dash: true }], vl, { xfmt: xd });
+  const curve = b && it.curve.length ? plChart([{ pts: it.actual.map((v, i) => [i, v]), color: "#138a52", bars: true }, { pts: it.curve.map((v, i) => [i, v]), color: "#5b5bd6", dash: true }],
+    [{ x: it.day, label: "сегодня", color: "#5b5bd6" }], { h: 160, xfmt: (x) => "д" + x }) : "";
+  const cl = !b ? `<h3>По кластерам</h3><div class="scroll"><table class="grid small"><thead><tr><th>Кластер</th><th class="r">Спрос, шт/д</th><th class="r">Есть, шт</th><th class="r">Хватит</th><th class="r">Срок поставки</th><th class="r">Отправить до</th><th>Что там</th></tr></thead><tbody>${it.clusters.filter((x) => x.demand > 0 || x.have > 0).map((x) => `<tr><td class="full">${esc(x.name)} <span class="muted small">${plN(x.share, 0)}%</span></td><td class="r" data-l="Спрос, шт/д">${plN(x.demand)}</td><td class="r" data-l="Есть, шт">${fmt(x.now)}${x.way ? ` <span class="muted">+${fmt(x.way)}</span>` : ""}</td><td class="r" data-l="Хватит">${x.days == null ? "—" : plN(x.days) + " дн. · " + plD(x.runout)}</td><td class="r" data-l="Срок поставки">${plN(x.lead)} дн. <span class="muted small">${esc(x.lead_src)}</span></td><td class="r" data-l="Отправить до">${x.order_by && x.status !== "frozen" ? `<span class="${x.order_by < PLN.today ? "err-text" : ""}">${plD(x.order_by)}</span>` : "—"}</td><td data-l="Что там">${{ none: `<span class="err-text">своего товара нет${x.own_off >= 2 ? ` ${x.own_off} дн.` : ""}</span>`, frozen: '<span class="muted">❄ заморожено — можно не возить</span>', low: '<span class="warn-text">кончится раньше, чем доедет поставка</span>', ok: "" }[x.status]}</td></tr>`).join("")}</tbody></table></div>`
+    : `<h3>По объёмам</h3><p class="muted small">Доли — ${esc(it.share_src)}; кривая — образцы ${esc((it.refs || []).join(", ") || "—")}${it.k ? `, партия идёт ×${plN(it.k, 2)} к ним` : ""}. Старт ${plD(it.start)} (${esc(it.start_how || "")}).</p><div class="scroll"><table class="grid small"><thead><tr><th>Объём</th><th class="r">Остаток, шт</th><th class="r">Доля</th><th class="r">Продаётся, шт/д</th><th class="r">Кончится</th><th class="r">&lt; ${esc(sp.rules.plan_low_units)} шт</th></tr></thead><tbody>${it.volumes.map((v) => `<tr><td class="full"><b>${esc(v.variant)}</b>${v.sinks ? ' <span class="warn-text small">проседает в поиске</span>' : ""}</td><td class="r" data-l="Остаток, шт">${fmt(v.now)}${v.way ? ` <span class="muted">+${fmt(v.way)}</span>` : ""}${v.ret ? ` <span class="muted">+${fmt(v.ret)} возвр.</span>` : ""}</td><td class="r" data-l="Доля">${plN(v.share, 0)}%</td><td class="r" data-l="Продаётся, шт/д">${plN(v.rate, 0)}</td><td class="r" data-l="Кончится">${v.days == null ? "—" : `${plD(v.runout)} <span class="muted">(${plN(v.days)} дн.)</span>`}</td><td class="r" data-l="Меньше порога">${plD(v.low)}</td></tr>`).join("")}</tbody></table></div>`;
+  const warns = [...(it.warnings || []), ...(it.demand_warnings || []).filter((w) => !/распродажи Озона|в продаже с/.test(w))];
+  const m = it.next || {};
+  confirmBox(`<h3 class="dm-wide">${PL_ST[it.status]} ${esc(it.title)} <span class="muted small">${esc(sp.profile)}${b ? ` · партия, д${it.day}, продано ${plN(it.sold_pct, 0)}%` : ""}</span></h3>
+    <p class="small">${it.days_left == null ? "Продаж нет" : `Хватит на <b>${plN(it.days_left)} дн.</b> — до <b>${plD(it.runout)}</b>`}; отправить до <b>${plD(it.order_by)}</b>${it.why ? ` — ${esc(it.why)}` : ""}.${it.lost ? ` Упущено за разрыв ≈ <b>${fmt(it.lost.units)} шт</b>${it.lost.rub ? ` / ${fmt(it.lost.rub)} ₽` : ""}.` : ""}</p>
+    <div class="small muted">Остаток по дням (зелёный — факт по снимкам, «доступно»; пунктир — прогноз${b ? " по кривой образцов" : " по спросу"})</div>${chart}
+    ${curve ? `<div class="small muted">Продажи партии по дням от старта: столбики — факт, пунктир — кривая образцов × ${plN(it.k, 2)}</div>${curve}` : ""}
+    ${cl}
+    ${warns.length ? `<div class="banner warn" style="margin:10px 0"><ul style="margin:0">${warns.map((w) => `<li>${esc(w)}</li>`).join("")}</ul></div>` : ""}
+    <h3>Что едет</h3><div class="small">${plNextTxt(it, false)}</div>
+    ${(it.hints || []).length ? `<div class="small"><b>Подсказки</b><ul style="margin:4px 0">${it.hints.map((h) => `<li>${esc(h)}</li>`).join("")}</ul></div>` : ""}
+    <h3>Следующая ${b ? "партия" : "поставка"} — вручную</h3>
+    <p class="muted small">${b ? "Закупленная, но ещё не созданная в Озоне партия (или черновик «Новой партии»): дата прибытия / старта и сколько штук." : "Если её ещё нет в «Статистике Ozon» как заявки: дата прибытия и сколько штук. Когда такая заявка появится в Озоне (тот же товар и кластер, ±20% штук, ±3 дня), запись будет помечена «появилась в Озоне» и второй раз не посчитается."} Учитывается в прогнозе, таблице и календаре.</p>
+    <div class="row" style="flex-wrap:wrap;align-items:flex-end"><label class="fld" style="max-width:170px">Дата<input type="date" id="plmDate" value="${esc(m.date || "")}"></label><label class="fld" style="max-width:120px">Штук<input type="number" id="plmQty" min="0" value="${m.qty || ""}"></label>${b ? "" : `<label class="fld" style="max-width:220px">Кластер<select id="plmCl"><option value="">— любой —</option>${it.clusters.map((x) => `<option value="${esc(x.id)}" ${String(m.cluster || "") === String(x.id) ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select></label>`}<label class="fld grow">Заметка<input id="plmNote" value="${esc(m.note || "")}" placeholder="${b ? "например, 7сд" : ""}"></label>
+      <button class="btn soft" id="plmSave">Сохранить</button>${it.next ? '<button class="btn ghost" id="plmDel">Убрать</button>' : ""}</div>
+    <div class="row" style="margin-top:12px"><button class="btn primary" id="plmMake">${b ? "Новая партия…" : "Создать поставку — «По спросу»"}</button></div>`, "Закрыть", true);
+  const save = async (del) => {
+    try { await api("/api/plan/manual", { profile_id: sp.profile_id, key: it.key, date: del ? "" : $("#plmDate").value, qty: $("#plmQty").value, note: $("#plmNote").value, cluster: $("#plmCl") ? $("#plmCl").value : "" }); }
+    catch (e) { return toast(e.message, true); }
+    $("#modal").classList.add("hidden"); toast(del ? "Убрано" : "Сохранено"); await loadState(); loadPlan(true);
+  };
+  $("#plmSave").onclick = () => ($("#plmDate").value ? save(false) : toast("Укажите дату", true));
+  if ($("#plmDel")) $("#plmDel").onclick = () => save(true);
+  $("#plmMake").onclick = () => planMake(it, sp);
+}
+// «Создать поставку»: «По спросу» с этим товаром / черновик «Новой партии»
+async function planMake(it, sp) {
+  $("#modal").classList.add("hidden");
+  if (sp.profile_id !== APP.profile.id) { await api("/api/profile/select", { id: sp.profile_id }); APP.clusters = null; PLN = null; await init(); }
+  showTab("new");
+  if (it.kind === "batch") { nbNewDraft(); return; }
+  const sku = it.skus[0];
+  if (!D.products.some((p) => String(p.sku) === String(sku))) {
+    D.products.push({ sku, qty: 0, short: (APP.profile.products[sku] || {}).short || "" });
+    saveDraft(); renderNew(); lookup(D.products.filter((p) => !p.name)); replan();
+  }
+  setTimeout(() => $("#calcDemand").click(), 400);
+}
+// Настройки → «Планирование»
+function renderPlanSettings() {
+  const R = (DM && DM.rules) || {};
+  $("#plB").value = R.plan_buffer_days ?? 2; $("#plW").value = R.plan_warn_days ?? 7; $("#plF").value = R.plan_frozen_days ?? 45;
+  $("#plL").value = R.plan_low_units ?? 200; $("#plP").value = R.plan_next_batch_pct ?? 75;
+}
+$("#plSave").onclick = () => {
+  if (!DM) return;
+  const v = (id) => parseInt($(id).value, 10);
+  const r = { plan_buffer_days: v("#plB"), plan_warn_days: v("#plW"), plan_frozen_days: v("#plF"), plan_low_units: v("#plL"), plan_next_batch_pct: v("#plP") };
+  if (Object.values(r).some((x) => !(x >= 0)) || !(r.plan_next_batch_pct >= 1 && r.plan_next_batch_pct <= 100)) return toast("Нужны целые числа не меньше 0 (процент — от 1 до 100)", true);
+  PLN = null;
+  saveDemand({ rules: { ...DM.rules, ...r }, why: "Настройки → Планирование" });
+};

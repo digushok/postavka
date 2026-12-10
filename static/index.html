@@ -21,6 +21,7 @@
     <nav class="tabs">
       <button data-tab="new" class="on">Новая поставка</button>
       <button data-tab="batches">Партии</button>
+      <button data-tab="plan">Планирование</button>
       <button data-tab="settings">Настройки</button>
     </nav>
     <div class="shop">
@@ -146,6 +147,21 @@
     <div id="batchView" class="hidden"></div>
   </section>
 
+  <!-- ======================= ПЛАНИРОВАНИЕ ======================= -->
+  <section id="tab-plan" class="tab hidden">
+    <div class="card">
+      <div class="card-h"><div><h2>Планирование</h2><p class="sub">Когда кончится товар и когда отправлять следующую поставку — по данным «Статистики Ozon», по всем магазинам</p></div>
+        <div class="row" style="margin:0"><select id="plShop"><option value="all">Все магазины</option></select><button class="btn soft" id="plRefresh">Обновить</button></div></div>
+      <div id="plInfo" class="muted small"></div>
+      <div id="plTodo"></div>
+      <div id="plTable"></div>
+    </div>
+    <div class="card">
+      <div class="card-h"><div><h2>Календарь</h2><p class="sub">Полоса — товар есть; ◆ — отправить до; ▲ — приезд поставки (вручную или заявка этой программы); ★ — старт следующей партии (при % проданного из настроек); красное — разрыв</p></div></div>
+      <div id="plCal"></div>
+    </div>
+  </section>
+
   <!-- ======================= НАСТРОЙКИ ======================= -->
   <section id="tab-settings" class="tab hidden">
     <div class="settings">
@@ -239,6 +255,19 @@
           <div id="dmHelp" class="muted small"></div>
           <div id="dmLog"></div>
         </details>
+      </div>
+
+      <div class="card">
+        <div class="card-h"><div><h2>Планирование</h2><p class="sub">Вкладка «Планирование»: когда кончится товар, когда отправлять следующую поставку. Срок доставки — «lead_time_days» в правилах расчёта</p></div></div>
+        <div class="form2">
+          <label class="fld">Запас дней в «Отправить до»<input id="plB" type="number" min="0" step="1"></label>
+          <label class="fld">Жёлтый статус — за сколько дней до «Отправить до»<input id="plW" type="number" min="0" step="1"></label>
+          <label class="fld">«Заморожено» — запас в кластере больше, дней<input id="plF" type="number" min="1" step="1"></label>
+          <label class="fld">Мало товара (объём партии проседает в поиске), шт<input id="plL" type="number" min="0" step="1"></label>
+          <label class="fld">Запускать следующую партию при % проданного<input id="plP" type="number" min="1" max="100" step="1"></label>
+        </div>
+        <p class="muted small" style="margin:4px 0 8px">«Отправить до» = день, когда товар кончится, − срок доставки − запас дней. Красный — уже поздно или следующая поставка приедет после того, как кончится текущая; жёлтый — до «Отправить до» осталось не больше указанного.</p>
+        <div class="row"><button class="btn soft" id="plSave">Сохранить</button></div>
       </div>
 
       <div class="card">

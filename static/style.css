@@ -398,6 +398,25 @@ body.server #bFolder, body.server #bLabelsFolder { display: none !important; }
 .acts > .btn { flex: 1 0 auto; text-align: center; }
 
 /* =================== ТЕЛЕФОН =================== */
+/* ---- Планирование ---- */
+.pl-grid .pl-row { cursor: pointer; }
+.pl-grid .pl-red td:first-child { box-shadow: inset 3px 0 0 var(--err); }
+.pl-grid .pl-yellow td:first-child { box-shadow: inset 3px 0 0 var(--warn); }
+.pl-grid .pl-green td:first-child { box-shadow: inset 3px 0 0 var(--ok); }
+.pl-cal { border-collapse: collapse; font-size: 11px; }
+.pl-cal th { font-weight: 400; color: var(--muted); padding: 0 0 4px; min-width: 18px; text-align: center; }
+.pl-cal th.we { color: var(--err); }
+.pl-cal td { height: 22px; min-width: 18px; padding: 0; text-align: center; border-left: 1px solid #fff; color: #1f2333; }
+.pl-cal td.on.green { background: #cdeedc; }
+.pl-cal td.on.yellow { background: #ffe3b0; }
+.pl-cal td.on.red { background: #f9c9c4; }
+.pl-cal td.gap { background: repeating-linear-gradient(45deg, #f4a7a0, #f4a7a0 3px, #fdeceb 3px, #fdeceb 6px); }
+.pl-cal .pl-cal-t { text-align: left; padding: 0 10px 0 0; white-space: nowrap; cursor: pointer; font-size: 12.5px; min-width: 150px; }
+.pl-cal tr + tr td { border-top: 2px solid #fff; }
+.pl-cal .pl-load td { color: var(--muted); }
+.pl-cal .pl-load td.busy { color: var(--err); font-weight: 600; }
+.pl-chart { width: 100%; height: auto; display: block; margin: 4px 0 10px; }
+
 @media (max-width: 700px) {
   html, body { font-size: 15px; }
   input, select, textarea { font-size: 16px; }             /* iPhone не увеличивает страницу при вводе */
