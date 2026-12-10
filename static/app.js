@@ -817,7 +817,18 @@ $("#dist").addEventListener("click", (e) => {
   free.forEach((r, i) => { r.share = sh[i]; });
   saveDraft(); replan();
 });
-$("#recalc").onclick = async () => { for (const r of D.rows) { if (r.fixed && r.share_before !== undefined) r.share = r.share_before; r.fixed = null; delete r.src; delete r.share_before; } saveDraft(); replan(); };
+// «Пересчитать всё по долям»: ручные и посчитанные («По спросу», «Новая партия», файл) количества — убрать, каждая строка
+// снова от доли (у правленной вручную — доля до правки); доли — ровно 100% (пропорционально), иначе кнопка «ничего не делает»
+$("#recalc").onclick = async () => {
+  const M = PLAN?.matrix || {}, tot = D.rows.reduce((a, r) => a + totalOf(M[rowKey(r)] || {}), 0);
+  for (const r of D.rows) {
+    if (r.fixed) r.share = r.share_before !== undefined ? r.share_before : tot ? totalOf(M[rowKey(r)] || {}) / tot * 100 : +r.share || 0;
+    r.fixed = null; delete r.layout; delete r.src; delete r.share_before;
+  }
+  const sum = D.rows.reduce((a, r) => a + (+r.share || 0), 0);
+  if (sum > 0 && Math.abs(sum - 100) >= 0.05) { const sh = round100(D.rows.map((r) => (+r.share || 0) / sum * 100)); D.rows.forEach((r, i) => { r.share = sh[i]; }); }
+  saveDraft(); replan(); toast("Все кластеры посчитаны по долям" + (sum > 0 && Math.abs(sum - 100) >= 0.05 ? ` — доли приведены к 100% (было ${pct(sum)}%)` : ""));
+};
 $("#tplSel").onchange = async (e) => {
   const t = APP.profile.templates.find((x) => x.name === e.target.value);
   if (!t) return;
