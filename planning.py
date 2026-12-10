@@ -135,74 +135,93 @@ def _sub_after(rows, orders, last, clusters):
 
 
 # ------------------------------------------------------------------ заявки на поставку (ozon_data ≥ 1.9)
-SUPPLY_COLS = {   # названия столбцов: первый найденный (описание TABLES в db.py «Статистики Ozon»)
-    "id": ("supply_order_id", "order_id", "id"),
-    "number": ("order_number", "supply_order_number", "number"),
-    "created": ("created_at_msk", "created_date_msk", "created_at", "created_date", "creation_date"),
-    "status": ("state", "status"),
-    "cluster": ("cluster_name", "dst_cluster_name", "storage_cluster_name"),
-    "cluster_id": ("cluster_id", "dst_cluster_id", "storage_cluster_id"),
-    "warehouse": ("warehouse_name", "storage_warehouse_name", "dst_warehouse_name"),
-    "slot": ("timeslot_from_msk", "timeslot_from", "timeslot_date", "slot_from", "timeslot", "arrival_date"),
-    "accepted": ("accepted_at_msk", "accepted_at", "acceptance_date", "accepted_date", "acceptance_at"),
-}
-ITEM_COLS = {"id": ("supply_order_id", "order_id"), "sku": ("sku",),
-             "qty": ("quantity", "qty", "declared_qty", "ordered_qty", "planned_qty"),
-             "accepted": ("accepted_qty", "accepted_quantity", "accepted")}
-CLOSED = ("CANCEL", "COMPLETED", "REJECTED", "OVERDUE", "REPORT", "ACCEPTED_AT_STORAGE", "ОТМЕН", "ЗАВЕРШ", "ПРИНЯТ")
+# Схема — ozondata/db.py (TABLES) «Статистики Ozon» 1.9.0: hist_supply_order — строка = поставка (order_id, supply_id),
+# у заявки через вРЦ их несколько, по одной на кластер; hist_supply_order_item — состав поставки;
+# витрины mart_supply_eta (что едет) и supply_lead_time (срок по кластерам за 60 дней).
+SUPPLY_NEED = ("order_id", "supply_id", "cluster_id")
+ITEM_NEED = ("order_id", "supply_id", "sku", "qty_declared")
 
 
-def _pick(cols, cands):
-    return next((x for x in cands if x in cols), None)
+def _median(xs):
+    xs = sorted(xs)
+    n = len(xs)
+    return (xs[n // 2] if n % 2 else (xs[n // 2 - 1] + xs[n // 2]) / 2) if n else None
+
+
+def _col(cols, name, alias, fallback="NULL"):
+    return f"{alias}.{name}" if name in cols else fallback
 
 
 def supply_data(c, shop, today, clusters):
-    """Заявки FBO из «Статистики Ozon»: незакрытые заявки по SKU (что едет, с датой таймслота) и срок поставки по
-    кластеру (медиана дней от создания до приёмки за 60 дн., ≥ 3 заявки). Таблиц нет — None."""
+    """Заявки FBO из «Статистики Ozon» 1.9: что едет (mart_supply_eta, иначе незакрытые поставки), срок поставки по
+    кластеру (supply_lead_time, orders ≥ 3; иначе медиана created_date_msk → accepted_date за 60 дн. по поставкам)
+    и все поставки (номера заявок, «ручная поставка появилась в Озоне»). Таблиц нет — None."""
     if not NB._has_table(c, "hist_supply_order") or not NB._has_table(c, "hist_supply_order_item"):
         return None
     oc, ic = DM._columns(c, "hist_supply_order"), DM._columns(c, "hist_supply_order_item")
-    o = {k: _pick(oc, v) for k, v in SUPPLY_COLS.items()}
-    i = {k: _pick(ic, v) for k, v in ITEM_COLS.items()}
-    if not o["id"] or not i["id"] or not i["sku"] or not i["qty"]:
+    if any(x not in oc for x in SUPPLY_NEED) or any(x not in ic for x in ITEM_NEED):
         return None
-    sel = ", ".join(f"o.{o[k]}" if o[k] else "NULL" for k in ("id", "number", "created", "status", "cluster",
-                                                              "cluster_id", "warehouse", "slot", "accepted"))
-    shop_f = "o.shop = ? AND " if "shop" in oc else ""
-    rows = c.execute(f"SELECT {sel}, i.{i['sku']}, i.{i['qty']}, {('i.' + i['accepted']) if i['accepted'] else 'NULL'} "
-                     f"FROM hist_supply_order o JOIN hist_supply_order_item i ON i.{i['id']} = o.{o['id']} "
-                     + ("AND i.shop = o.shop " if "shop" in ic and "shop" in oc else "")
-                     + f"WHERE {shop_f}1", ((shop,) if shop_f else ())).fetchall()
     names = {x["id"]: x["name"] for x in clusters}
+
+    def cid_of(cl_id, cl_name):
+        if cl_id and str(cl_id) in names:
+            return str(cl_id)
+        m = DM.match_cluster(cl_name, clusters) if cl_name else None
+        return m["id"] if m else (str(cl_id) if cl_id else None)
+
+    eta = _col(oc, "eta_date", "o", _col(oc, "arrival_date", "o"))
+    rows = c.execute(
+        f"SELECT o.order_id, o.supply_id, {_col(oc, 'order_number', 'o')}, {_col(oc, 'created_date_msk', 'o')}, "
+        f"{_col(oc, 'state', 'o')}, {_col(oc, 'supply_state', 'o')}, o.cluster_id, {_col(oc, 'cluster_name', 'o')}, "
+        f"{_col(oc, 'storage_warehouse_name', 'o')}, {eta}, {_col(oc, 'accepted_date', 'o')}, "
+        f"{_col(oc, 'is_closed', 'o', '0')}, i.sku, i.qty_declared, {_col(ic, 'qty_accepted', 'i')} "
+        "FROM hist_supply_order o LEFT JOIN hist_supply_order_item i "
+        "ON i.shop = o.shop AND i.order_id = o.order_id AND i.supply_id = o.supply_id WHERE o.shop = ?",
+        (shop,)).fetchall()
+    sups = {}
+    for (oid, sid, num, created, state, sstate, cl_id, cl, wh, eta_d, acc, closed, sku, qty, _qa) in rows:
+        cid = cid_of(cl_id, cl)
+        x = sups.setdefault((oid, sid), {
+            "id": oid, "supply_id": sid, "number": str(num or oid), "created": str(created or "")[:10],
+            "status": sstate or state or "", "cluster_id": cid, "cluster": names.get(cid) or cl or wh or "",
+            "date": str(eta_d or "")[:10] or None, "accepted": str(acc or "")[:10] or None,
+            "closed": bool(closed), "items": {}})
+        if sku is not None:
+            x["items"][str(sku)] = x["items"].get(str(sku), 0) + int(qty or 0)
+    nums = {}
+    for x in sups.values():
+        nums[str(x["id"])] = x["number"]
+    # что едет
+    open_ = []
+    if NB._has_table(c, "mart_supply_eta"):
+        mc = DM._columns(c, "mart_supply_eta")
+        for sku, cl_id, cl, eta_d, stage, qty, oids in c.execute(
+                f"SELECT sku, cluster_id, {_col(mc, 'cluster_name', 'm')}, eta_date, {_col(mc, 'stage', 'm')}, qty, "
+                f"{_col(mc, 'order_ids', 'm')} FROM mart_supply_eta m WHERE shop = ? AND qty > 0", (shop,)):
+            cid = cid_of(cl_id, cl)
+            ids = [y.strip() for y in str(oids or "").split(",") if y.strip()]
+            open_.append({"id": ids[0] if len(ids) == 1 else None, "order_ids": ids,
+                          "number": ", ".join(nums.get(y, y) for y in ids), "cluster_id": cid,
+                          "cluster": names.get(cid) or cl or "", "date": str(eta_d or "")[:10] or None,
+                          "stage": stage or "", "items": {str(sku): int(qty or 0)}})
+    if not open_:                                   # витрины нет или ещё не пересчитана — по поставкам
+        open_ = [dict(x, order_ids=[str(x["id"])]) for x in sups.values() if not x["closed"] and not x["accepted"]]
+    # срок поставки по кластерам
     since = _iso(today - timedelta(days=60))
-    orders, lead = {}, {}
-    for oid, num, created, status, cl, cl_id, wh, slot, acc, sku, qty, acc_q in rows:
-        cid = str(cl_id) if cl_id and str(cl_id) in names else None
-        if not cid and cl:
-            m = DM.match_cluster(cl, clusters)
-            cid = m["id"] if m else None
-        x = orders.setdefault(oid, {"id": oid, "number": num or oid, "created": str(created or "")[:10],
-                                    "status": status or "", "cluster_id": cid,
-                                    "cluster": names.get(cid) or cl or wh or "", "date": str(slot or "")[:10] or None,
-                                    "accepted": str(acc or "")[:10] or None, "items": {}})
-        x["items"][str(sku)] = x["items"].get(str(sku), 0) + int(qty or 0)
-    open_, recent = [], []
-    for x in orders.values():
-        st = str(x["status"]).upper()
-        closed = bool(x["accepted"]) or any(k in st for k in CLOSED)
-        if not closed:
-            open_.append(x)
+    raw = {}
+    for x in sups.values():
         if x["accepted"] and x["created"] and x["accepted"] >= since:
-            recent.append(x)
-            lead.setdefault(x["cluster_id"], []).append(_days_between(x["created"], x["accepted"]))
-    med = {}
-    for cid, xs in lead.items():
-        if cid and len(xs) >= 3:
-            xs = sorted(xs)
-            med[cid] = (xs[len(xs) // 2] if len(xs) % 2 else (xs[len(xs) // 2 - 1] + xs[len(xs) // 2]) / 2, len(xs))
-    allx = sorted(d for xs in lead.values() for d in xs)
-    overall = (allx[len(allx) // 2], len(allx)) if len(allx) >= 3 else None
-    return {"open": open_, "lead": med, "lead_all": overall, "all": list(orders.values())}
+            raw.setdefault(x["cluster_id"], []).append(_days_between(x["created"], x["accepted"]))
+    med = {cid: (_median(xs), len(xs)) for cid, xs in raw.items() if cid and len(xs) >= 3}
+    if NB._has_table(c, "supply_lead_time"):
+        for cl_id, n, md in c.execute("SELECT cluster_id, orders, median_days FROM supply_lead_time WHERE shop = ?",
+                                      (shop,)):
+            cid = cid_of(cl_id, None)
+            if cid and md is not None and (n or 0) >= 3:
+                med[cid] = (float(md), int(n))
+    allx = [d for xs in raw.values() for d in xs]
+    overall = (_median(allx), len(allx)) if len(allx) >= 3 else None
+    return {"open": open_, "lead": med, "lead_all": overall, "all": list(sups.values())}
 
 
 def lead_for(sup, rules, cid=None):
@@ -220,7 +239,8 @@ def inbound_of(sup, skus, way_by_cluster, clusters):
         q = sum(v for s, v in x["items"].items() if s in skus)
         if q > 0:
             out.append({"date": x["date"], "qty": q, "what": x["cluster"], "number": x["number"], "src": "ozon",
-                        "cluster_id": x["cluster_id"]})
+                        "cluster_id": x["cluster_id"], "order_ids": x.get("order_ids") or [],
+                        "stage": x.get("stage") or ""})
             by_cl[x["cluster_id"]] = by_cl.get(x["cluster_id"], 0) + q
     names = {c["id"]: c["name"] for c in clusters}
     for cid, w in way_by_cluster.items():
@@ -277,7 +297,33 @@ def plan_card(c, shop, sku, name, prod, clusters, rules, today, last, stale, war
                        "order_by": _add(ro, -int(math.ceil(ld)) - int(rules["plan_buffer_days"])) if ro else None,
                        "status": st, "own_off": own_off})
     cl_out.sort(key=lambda x: -x["demand"])
-    days_left = total / dem if dem > 0 else None
+    days_all = total / dem if dem > 0 else None
+    # «кончится»: кластеры без своего товара вместе дают ≥ soldout_out_share % спроса (как у партий);
+    # лишнее в одном кластере другие не закрывает
+    need = float(rules["soldout_out_share"]) / 100
+    days_left, gone = None, 0.0
+    for t_, d in sorted((have[k] / r["demand"], r["demand"]) for k, r in rows.items() if r["demand"] > 0):
+        gone += d / dem
+        if gone >= need - 1e-9:
+            days_left = max(0.0, t_)
+            break
+    caps = [(r["demand"], have[k]) for k, r in rows.items() if r["demand"] > 0]
+
+    def sell(j):                                    # продажи в день j: каждый кластер — пока есть свой товар
+        return sum(min(d, max(0.0, h - d * j)) for d, h in caps)
+    # цена менялась за последние дни, а продаётся заметно иначе, чем по расчёту
+    fact = None
+    d3 = fact_rate(orders, today, 3, rules)
+    p3 = _median([v for k_, v in prices.items() if k_ >= _iso(today - timedelta(days=3))])
+    pb = _median([v for k_, v in prices.items() if _iso(today - timedelta(days=10)) <= k_ < _iso(today - timedelta(days=3))])
+    if p3 and pb and abs(p3 - pb) / pb > float(rules["price_band_pct"]) / 100 and dem > 0 and d3 > 0 \
+            and abs(d3 - dem) / min(d3, dem) > 0.2 and days_left is not None:
+        fd = days_left * dem / d3
+        fact = {"rate": round(d3, 1), "days": round(fd, 1), "runout": _date_after(today, fd),
+                "price_was": round(pb), "price_now": round(p3)}
+        warnings.append(f"После смены цены ({round(pb)} → {round(p3)} ₽) продаётся {round(d3)} шт/д, расчёт "
+                        f"{round(dem)} — дата может быть {'позже' if d3 < dem else 'раньше'}: по факту 3 дн. "
+                        f"кончится {_dm(fact['runout'])}")
     big = [x for x in cl_out if x["share"] >= BIG_CLUSTER * 100 and x["days"] is not None]
     first = min(big, key=lambda x: x["days"]) if big else None
     for x in cl_out:
@@ -319,12 +365,13 @@ def plan_card(c, shop, sku, name, prod, clusters, rules, today, last, stale, war
                   "ret": sum(r["ret"] for r in rows.values()), "total": round(total)},
         "sales": {"d3": round(fact_rate(orders, today, 3, rules), 1), "d7": round(fact_rate(orders, today, 7, rules), 1),
                   "calc": round(dem, 1)},
-        "rate": dem, "days_left": days_left, "clusters": cl_out,
+        "rate": dem, "days_left": days_left, "days_all": days_all, "fact": fact, "clusters": cl_out,
         "first": {"what": first["name"], "days": first["days"], "date": first["runout"]} if first else None,
         "suggest": {"qty": int(math.ceil(need30 / step)) * step if need30 > 0 else 0, "days": 30},
         "history": hist, "demand_warnings": w, "price": res.get("price"),
         "lead": {"days": round(lead, 1), "src": lead_src}, "inbound_ozon": inbound,
-        "forecast_fn": lambda j: dem,                # шт/день на день j от сегодня
+        "forecast_fn": sell,                          # шт/день на день j от сегодня
+        "lost_fn": lambda j: max(0.0, dem - sell(j)),
     }
 
 
@@ -350,14 +397,15 @@ def plan_batch(c, shop, key, skus, names, profile, path, clusters, rules, today,
     age = (today - s0).days
     var = {s: NB.variant(names.get(s)) or NB.variant((G.get("offers") or {}).get(s)) or s for s in G["skus"]}
     # фактические продажи по дням от старта и по объёмам
-    act, by_v, sold = [0.0] * max(0, age), {}, 0.0
+    act, by_v, sold = [0.0] * max(0, age), {}, 0.0      # sold — без отмен: отменённое вернулось в остаток
     for sku, d, _ts, _price, qty, _name, cancelled, *_ in G["orders"]:
+        k = (date.fromisoformat(d) - s0).days
+        if 0 <= k < age and not cancelled:
+            sold += float(qty or 0)
         if cancelled and not rules["count_cancelled"]:
             continue
-        k = (date.fromisoformat(d) - s0).days
         if 0 <= k < age:
             act[k] += float(qty or 0)
-            sold += float(qty or 0)
             if k >= age - 3:
                 by_v[var[str(sku)]] = by_v.get(var[str(sku)], 0.0) + float(qty or 0)
     # остатки по SKU (последний снимок; устарел — минус заказы после него)
@@ -469,11 +517,12 @@ def plan_batch(c, shop, key, skus, names, profile, path, clusters, rules, today,
         warnings.append("После конца партии ещё продаются: " + ", ".join(
             f"{x['variant']} до {_dm(x['runout'])}" for x in tail) + " — хвост без ходовых объёмов")
     batch_size = sold + total
-    pct_dates = {}
+    pct_dates, pct_passed = {}, []
     for pc in (70, 75, 80, 90, int(rules["plan_next_batch_pct"])):
         tgt = batch_size * pc / 100
         if sold >= tgt:
             pct_dates[pc] = None                     # уже пройдено
+            pct_passed.append(pc)
             continue
         jj = next((i for i, a in enumerate(cum) if sold + a >= tgt), None)
         pct_dates[pc] = _iso(today + timedelta(days=jj)) if jj is not None else None
@@ -501,7 +550,7 @@ def plan_batch(c, shop, key, skus, names, profile, path, clusters, rules, today,
         "rate": rate(0), "days_left": days_left, "volumes": vol_out,
         "first": {"what": first["variant"], "days": first["days"], "date": first["runout"]} if first else None,
         "sold": round(sold), "sold_pct": round(sold / batch_size * 100, 1) if batch_size else None,
-        "pct_dates": pct_dates, "k": round(k, 2) if k else None, "refs": ref_keys, "share_src": share_src,
+        "pct_dates": pct_dates, "pct_passed": sorted(set(pct_passed)), "k": round(k, 2) if k else None, "refs": ref_keys, "share_src": share_src,
         "actual": [round(x) for x in act], "curve": ref_curve, "suggest": {"qty": size_next, "days": rules["target_days"]}
         if size_next else None,
         "history": sorted(hist.items())[-30:], "lead": lead,
@@ -519,7 +568,7 @@ def _match_order(manual, it, sup):
     q = int(manual.get("qty") or 0)
     for x in sup["all"]:
         got = sum(v for s, v in x["items"].items() if s in it["skus"])
-        if not got or not x["date"]:
+        if not got or not x["date"] or (x.get("closed") and not x.get("accepted")):
             continue
         if manual.get("cluster") and str(manual["cluster"]) != str(x["cluster_id"]):
             continue
@@ -531,6 +580,13 @@ def _match_order(manual, it, sup):
     return None
 
 
+SLOW_DAYS = 180
+
+
+def fmt_int(n):
+    return f"{int(round(n)):,}".replace(",", " ")
+
+
 def _finish(it, rules, today, manual, inbound, sup=None):
     """Дата «кончится», «отправить до», следующая поставка, разрыв, статус, упущенные продажи."""
     t = _iso(today)
@@ -539,7 +595,8 @@ def _finish(it, rules, today, manual, inbound, sup=None):
     it["runout"] = _date_after(today, dl) if dl is not None else None
     # что едет: заявки Озона (с датой) + «в пути» без даты; заявки этой программы, которых ещё нет в базе Озона
     oz = it.pop("inbound_ozon", [])
-    known = {str(x.get("number")) for x in oz} | {str(x.get("id")) for x in oz}
+    known = {str(y) for x in oz for y in (x.get("order_ids") or [])} | \
+        {y.strip() for x in oz for y in str(x.get("number") or "").split(",") if y.strip()}
     app = [dict(x, src="app") for x in inbound if not x.get("order_id") or str(x["order_id"]) not in known]
     if app and not sup:                            # без заявок в базе «в пути» снимка — это они же
         for x in app:
@@ -571,8 +628,25 @@ def _finish(it, rules, today, manual, inbound, sup=None):
             elif nxt["qty"] and it["rate"]:
                 runout_all = _add(it["runout"], int(nxt["qty"] / it["rate"]))
     it["gap"] = gap
+    slow = dl is not None and dl > SLOW_DAYS and it["stock"]["total"] > 0
+    if slow:                                          # почти не продаётся: без даты и без «отправить до»
+        it["runout"] = runout_all = None
+        it["first"] = None
+    it["slow"] = slow
     it["runout_all"] = runout_all
-    it["order_by"] = _add(runout_all, -(lead + buf)) if runout_all else None
+    base, it["pct_note"] = runout_all, None
+    if it["kind"] == "batch" and runout_all:          # следующую партию — при plan_next_batch_pct % проданного
+        pc = int(rules["plan_next_batch_pct"])
+        nx = it["pct_dates"].get(pc)
+        if nx and t <= nx < runout_all:
+            base = nx
+            it["pct_note"] = f"от {pc}% проданного ({_dm(nx)})"
+        elif pc in it.get("pct_passed", []):
+            it["pct_note"] = f"{pc}% уже пройдено — от конца партии"
+    it["order_by"] = _add(base, -(lead + buf)) if base else None
+    it["order_now"] = False
+    if it["stock"]["total"] <= 0 and it["rate"] > 0:  # товара нет — отправлять сейчас
+        it["order_by"], it["order_now"] = t, True
     # статус
     why = []
     if it["stock"]["total"] <= 0 and it["rate"] > 0:
@@ -581,7 +655,7 @@ def _finish(it, rules, today, manual, inbound, sup=None):
     elif gap:
         st = "red"
         why.append(f"разрыв {gap} дн. до следующей поставки")
-    elif it["order_by"] and it["order_by"] < t:
+    elif it["order_by"] and it["order_by"] < t and not it["order_now"]:
         st = "red"
         why.append("отправить уже поздно — приедет после того, как кончится")
     elif it["order_by"] and _days_between(t, it["order_by"]) <= int(rules["plan_warn_days"]):
@@ -589,7 +663,9 @@ def _finish(it, rules, today, manual, inbound, sup=None):
         why.append(f"отправить до {_dm(it['order_by'])} (через {_days_between(t, it['order_by'])} дн.)")
     else:
         st = "green"
-        if nxt and not gap:
+        if slow:
+            why.append(f"почти не продаётся — заморожено {fmt_int(it['stock']['total'])} шт")
+        elif nxt and not gap:
             why.append("следующая приедет вовремя")
     it["status"], it["why"] = st, "; ".join(why)
     # упущенные продажи за разрыв

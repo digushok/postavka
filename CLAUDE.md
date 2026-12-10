@@ -62,8 +62,11 @@
 - `planning.py` — вкладка «Планирование» (2.19.0): `shop_plan` по магазину (товар — `plan_card` по кластерам, партия —
   `plan_batch` по кривой образцов × k и по объёмам), `_finish` — статус/заказать до/разрыв, `todo` — «Что сделать сегодня»;
   `/api/plan/overview`, `/api/plan/manual` (`plan_manual` в магазине); настройки `plan_*` в `DEFAULT_RULES`.
-  Заявки «Статистики Ozon» ≥ 1.9 (`hist_supply_order(_item)`) — `supply_data`; в ozon_data 1.8 их нет, имена столбцов
-  угаданы списками `SUPPLY_COLS`/`ITEM_COLS` — сверить с `db.py` после выхода 1.9. Тесты — `tests/test_planning.py`.
+  Заявки «Статистики Ozon» 1.9.0 — `supply_data`: поставка = (order_id, supply_id), JOIN состава по (shop, order_id,
+  supply_id), `is_closed`, `eta_date`, `accepted_date`; что едет — витрина `mart_supply_eta`, срок — `supply_lead_time`
+  (orders ≥ 3). Схема в тестах — `SUPPLY_DDL` (копия `ozondata/db.py`). Товар кончается, когда кластеры без товара
+  дают ≥ `soldout_out_share` спроса (`days_all` — весь остаток); партия: «отправить до» от даты `plan_next_batch_pct` %,
+  «продано» без отмен. Тесты — `tests/test_planning.py`.
 - `xlsx.py` — импорт/шаблон Excel без зависимостей. `ozon_api.py` — клиент Озона. `mock_ozon.py` — демо-Озон.
 - `static/` — интерфейс (один `app.js`). `fonts/DejaVuSans-Bold.ttf` — кириллица в PDF.
 
