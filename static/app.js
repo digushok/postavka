@@ -646,9 +646,13 @@ function renderDist() {
     const rt = totalOf(row);
     const actual = tot ? rt / tot * 100 : 0;
     const i = D.rows.indexOf(r);
-    const shareShown = shownArr[i];
+    // в поле — доля, которую вписали (строка считается от неё); у строки «вручную» / из расчёта — фактическая.
+    // Факт после округления штук другой (мало штук, коробки, остаток) — подпись «факт N%» под полем
+    const shareShown = r.fixed ? shownArr[i] : +r.share || 0;
+    const factNote = !r.fixed && uSum > 0 && Math.abs(shownArr[i] - shareShown) >= 0.5
+      ? `<div class="muted small" title="Сколько вышло штук от всех распределённых — после округления">факт ${pct(shownArr[i])}%</div>` : "";
     h += `<tr data-k="${esc(k)}"><td class="cl" title="${esc(rowName(r))}"><div class="clw"><span class="mv"><span class="grip" draggable="true" title="Перетащите, чтобы поменять порядок">⠿</span><span class="ud"><button data-up="${esc(k)}" ${i ? "" : "disabled"} title="Выше">▲</button><button data-dn="${esc(k)}" ${i < D.rows.length - 1 ? "" : "disabled"} title="Ниже">▼</button></span></span><span class="cln">${esc(rowName(r))}</span>${r.cluster_id ? "" : ' <span class="err-text">не найден в Озоне</span>'}${r.fixed ? `<span class="manual" data-reset="${esc(k)}" title="${esc(FIXED_SRC[r.src] ? FIXED_SRC[r.src][1] : "Количество задано вручную")}. Нажмите, чтобы снова считать от доли">${FIXED_SRC[r.src] ? FIXED_SRC[r.src][0] : "вручную"} ↺</span>` : ""}</div></td>
-      <td data-l="Доля, %"><input class="share" type="number" min="0" step="0.5" value="${+shareShown.toFixed(1)}" data-share="${esc(k)}"></td>`;
+      <td data-l="Доля, %"><input class="share" type="number" min="0" step="0.5" value="${+shareShown.toFixed(1)}" data-share="${esc(k)}">${factNote}</td>`;
     for (const p of prods) {
       const v = row[p.sku] ?? 0;
       col[p.sku] = (col[p.sku] || 0) + v;
@@ -661,7 +665,10 @@ function renderDist() {
     h += `<td class="tot" data-l="Всего">${fmt(rt)}</td><td class="boxes" data-l="Коробок"><button class="bx-open" data-bx="${esc(k)}" title="Коробки этого кластера: задать свои размеры">${fmt((PLAN?.boxes || {})[k] || 0)}</button></td><td><button class="x" data-del="${esc(k)}" title="Убрать кластер">×</button></td></tr>`;
   }
   const allTot = prods.reduce((a, p) => a + (col[p.sku] || 0), 0);
+  const shSum = D.rows.reduce((a, r, i) => a + (r.fixed ? shownArr[i] : +r.share || 0), 0);
+  const shOk = Math.abs(shSum - 100) < 0.05 || !D.rows.some((r) => !r.fixed);
   h += `</tbody><tfoot>
+    <tr><td class="lbl">Сумма долей</td><td class="${shOk ? "ok-mark" : "bad-mark"}" data-l="Сумма долей" title="${shOk ? "" : "Не 100% — каждая доля считается от суммы (40 из 130 = 31%)"}">${pct(shSum)}%${shOk ? "" : ` <button class="link" id="shareNorm" title="Пропорционально изменить доли строк «по доле», чтобы вместе было 100%">→ 100%</button>`}</td><td colspan="${prods.length + 3}"></td></tr>
     <tr><td class="lbl">Распределено</td><td class="${tot && allTot === tot ? "ok-mark" : "bad-mark"}" title="Распределено штук от закупленного" data-l="Доли">${pct(tot ? allTot / tot * 100 : 0)}%</td>${prods.map((p) => `<td data-l="${esc(prodLabel(p))}">${fmt(col[p.sku] || 0)}</td>`).join("")}<td data-l="Всего">${fmt(allTot)}</td><td data-l="Коробок">${fmt(Object.values(PLAN?.boxes || {}).reduce((a, b) => a + b, 0))}</td><td></td></tr>
     <tr><td class="lbl">Закуплено</td><td></td>${prods.map((p) => `<td data-l="${esc(prodLabel(p))}"><input type="number" min="0" value="${p.qty || 0}" data-buy="${esc(p.sku)}"></td>`).join("")}<td class="sub" data-l="Всего">${fmt(tot)}</td><td></td><td></td></tr>
     <tr><td class="lbl">Проверка</td><td></td>${prods.map((p) => { const d = (col[p.sku] || 0) - (p.qty || 0); return `<td class="${d ? "bad-mark" : "ok-mark"}" data-l="${esc(prodLabel(p))}">${d ? (d > 0 ? "+" : "") + fmt(d) : "✓"}</td>`; }).join("")}<td class="${allTot - tot ? "bad-mark" : "ok-mark"}" data-l="Всего">${allTot - tot ? (allTot - tot > 0 ? "+" : "") + fmt(allTot - tot) : "✓"}</td><td></td><td></td></tr>
@@ -798,6 +805,18 @@ $("#restBtn").onclick = () => {
 };
 $("#method").onchange = (e) => { D.method = e.target.value; saveDraft(); replan(); };
 $("#remCity").onchange = (e) => { D.remCity = e.target.value; saveDraft(); replan(); };
+// «→ 100%»: доли строк «по доле» пропорционально, чтобы вместе со строками «вручную» было ровно 100%
+$("#dist").addEventListener("click", (e) => {
+  if (!e.target.closest("#shareNorm")) return;
+  const M = PLAN?.matrix || {}, tot = purchaseTotal() || 1;
+  const fixedSum = D.rows.filter((r) => r.fixed).reduce((a, r) => a + totalOf(M[rowKey(r)] || {}) / tot * 100, 0);
+  const free = D.rows.filter((r) => !r.fixed), sum = free.reduce((a, r) => a + (+r.share || 0), 0);
+  if (!free.length || sum <= 0) return;
+  const target = Math.max(0, 100 - fixedSum);
+  const sh = round100(free.map((r) => (+r.share || 0) / sum * target), free.map(() => true), Math.round(target * 10) / 10);
+  free.forEach((r, i) => { r.share = sh[i]; });
+  saveDraft(); replan();
+});
 $("#recalc").onclick = async () => { for (const r of D.rows) { if (r.fixed && r.share_before !== undefined) r.share = r.share_before; r.fixed = null; delete r.src; delete r.share_before; } saveDraft(); replan(); };
 $("#tplSel").onchange = async (e) => {
   const t = APP.profile.templates.find((x) => x.name === e.target.value);
