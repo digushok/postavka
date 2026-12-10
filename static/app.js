@@ -596,6 +596,12 @@ function bindRows() {
     const k = String(r.cluster_id || "?" + (r.match || ""));
     if (seen.has(k)) return false; seen.add(k); return true;
   });
+  // количества строки (прошлый расчёт «Новая партия» / «По спросу», файл) — для других товаров, а в шаге 1 теперь
+  // иные: строка снова считается от своей доли, иначе кластер «занят», а штук 0 (не поставить свои доли)
+  const skus = new Set(prodsOf().map((p) => String(p.sku)));
+  if (skus.size) for (const r of D.rows) {
+    if (r.fixed && !Object.keys(r.fixed).some((k) => skus.has(String(k)))) { r.fixed = null; delete r.src; delete r.share_before; }
+  }
   for (const r of D.rows) if (!r.fixed) delete r.layout;      // строка снова считается от доли — свои коробки не нужны
   sortRows();
 }
