@@ -2048,6 +2048,14 @@ function plNextTxt(it, short = true) {
   if (short && inb.length > 3) a.push(`<div class="small muted">… ещё ${inb.length - 3}</div>`);
   return a.join("") || '<span class="muted">—</span>';
 }
+const PL_SLOW = 180;
+function plOb(it) { return it.order_now ? "сейчас" : it.slow ? "—" : plD(it.order_by); }
+function plLeft(it) {
+  if (it.slow) return `<b>больше ${PL_SLOW} дн.</b>`;
+  const all = it.days_all != null && Math.abs(it.days_all - it.days_left) >= 0.5 ? `<div class="muted small" title="Весь остаток / весь спрос — для справки: лишнее в одних кластерах не закрывает другие">весь остаток — ${plN(it.days_all)} дн.</div>` : "";
+  const f = it.fact ? `<div class="warn-text small" title="Цена недавно менялась, а продаётся заметно иначе, чем по расчёту">по факту 3 дн. — до ${plD(it.fact.runout)}</div>` : "";
+  return `<b>${it.days_left == null ? "—" : plN(it.days_left) + " дн."}</b><div class="muted small">до ${plD(it.runout)}</div>${all}${f}`;
+}
 function renderPlan() {
   if (!PLN) return;
   const f = $("#plShop").value;
@@ -2066,11 +2074,11 @@ function renderPlan() {
       <td class="full ttl"><b>${esc(it.title)}</b> <span class="chip plain">${b ? `партия · д${it.day}` : "товар"}</span>${PLN.shops.length > 1 ? ` <span class="muted small">${esc(s.profile)}</span>` : ""}<div class="muted small">${esc(it.name !== it.title ? it.name : "")}</div></td>
       <td class="r" data-l="Остаток, шт"><b>${fmt(it.stock.now)}</b><div class="muted small">${it.stock.way ? `+${fmt(it.stock.way)} в пути` : ""}${it.stock.ret ? ` +${fmt(it.stock.ret)} возвр.` : ""}</div></td>
       <td class="r" data-l="Продаётся, шт/д"><b>${plN(it.sales.calc, 0)}</b><div class="muted small">3 дн. ${plN(it.sales.d3, 0)} · 7 дн. ${plN(it.sales.d7, 0)}</div></td>
-      <td class="r" data-l="Хватит"><b>${it.days_left == null ? "—" : plN(it.days_left) + " дн."}</b><div class="muted small">до ${plD(it.runout)}</div></td>
+      <td class="r" data-l="Хватит">${plLeft(it)}</td>
       <td data-l="Первым кончится">${it.first ? `${esc(it.first.what)} <span class="muted small">${plD(it.first.date)}</span>` : "—"}</td>
       <td data-l="Партия">${b ? `продано ${plN(it.sold_pct, 0)}%<div class="muted small">${[70, 80, 90].map((p) => `${p}% ${it.pct_dates[p] ? plD(it.pct_dates[p]) : "✓"}`).join(" · ")}</div>` : '<span class="muted">—</span>'}</td>
       <td data-l="Что едет">${plNextTxt(it)}${it.gap ? `<div class="err-text small"><b>разрыв ${it.gap} дн.</b>${it.lost ? ` ≈ ${fmt(it.lost.units)} шт${it.lost.rub ? ` / ${fmt(it.lost.rub)} ₽` : ""}` : ""}</div>` : ""}</td>
-      <td data-l="Отправить до"><b>${plD(it.order_by)}</b> <span class="muted small" title="Срок поставки: медиана дней от создания заявки до приёмки за 60 дн. (≥ 3 заявки в кластер), иначе lead_time_days">${it.lead ? `срок ${plN(it.lead.days)} дн. (${esc(it.lead.src)})` : ""}</span><div class="small ${it.status === "red" ? "err-text" : it.status === "yellow" ? "warn-text" : "muted"}">${esc(it.why || "")}</div>${it.suggest && it.suggest.qty ? `<div class="muted small" title="${b ? "Размер следующей партии по образцам («Новая партия»)" : "Чтобы после прихода в каждом кластере хватило на столько дней («По спросу»)"}">≈ ${fmt(it.suggest.qty)} шт на ${it.suggest.days} дн.</div>` : ""}</td></tr>`;
+      <td data-l="Отправить до"><b>${plOb(it)}</b>${it.pct_note ? ` <span class="muted small">${esc(it.pct_note)}</span>` : ""} <span class="muted small" title="Срок поставки: медиана дней от создания заявки до приёмки за 60 дн. (≥ 3 заявки в кластер), иначе lead_time_days">${it.lead ? `срок ${plN(it.lead.days)} дн. (${esc(it.lead.src)})` : ""}</span><div class="small ${it.status === "red" ? "err-text" : it.status === "yellow" ? "warn-text" : "muted"}">${esc(it.why || "")}</div>${it.suggest && it.suggest.qty ? `<div class="muted small" title="${b ? "Размер следующей партии по образцам («Новая партия»)" : "Чтобы после прихода в каждом кластере хватило на столько дней («По спросу»)"}">≈ ${fmt(it.suggest.qty)} шт на ${it.suggest.days} дн.</div>` : ""}</td></tr>`;
   }).join("")}</tbody></table></div><p class="muted small">Нажмите на строку — график, кластеры / объёмы, ручной ввод следующей поставки.</p>`
     : (shops.some((s) => s.error) ? "" : '<p class="muted">Нет товаров с остатком или продажами за 14 дней.</p>');
   renderPlanCal(rows);
@@ -2144,7 +2152,7 @@ function planCard(it, sp) {
   const warns = [...(it.warnings || []), ...(it.demand_warnings || []).filter((w) => !/распродажи Озона|в продаже с/.test(w))];
   const m = it.next || {};
   confirmBox(`<h3 class="dm-wide">${PL_ST[it.status]} ${esc(it.title)} <span class="muted small">${esc(sp.profile)}${b ? ` · партия, д${it.day}, продано ${plN(it.sold_pct, 0)}%` : ""}</span></h3>
-    <p class="small">${it.days_left == null ? "Продаж нет" : `Хватит на <b>${plN(it.days_left)} дн.</b> — до <b>${plD(it.runout)}</b>`}; отправить до <b>${plD(it.order_by)}</b>${it.why ? ` — ${esc(it.why)}` : ""}.${it.lost ? ` Упущено за разрыв ≈ <b>${fmt(it.lost.units)} шт</b>${it.lost.rub ? ` / ${fmt(it.lost.rub)} ₽` : ""}.` : ""}</p>
+    <p class="small">${it.slow ? `Хватит больше чем на ${PL_SLOW} дн.` : it.days_left == null ? "Продаж нет" : `Хватит на <b>${plN(it.days_left)} дн.</b> — до <b>${plD(it.runout)}</b>`}${it.days_all != null && !it.slow && Math.abs(it.days_all - it.days_left) >= 0.5 ? ` (весь остаток — на ${plN(it.days_all)} дн., но лишнее в одних кластерах не закрывает другие)` : ""}${it.fact ? `; по факту 3 дн. (${plN(it.fact.rate)} шт/д после смены цены) — до <b>${plD(it.fact.runout)}</b>` : ""}; отправить до <b>${plOb(it)}</b>${it.pct_note ? ` (${esc(it.pct_note)})` : ""}${it.why ? ` — ${esc(it.why)}` : ""}.${it.lost ? ` Упущено за разрыв ≈ <b>${fmt(it.lost.units)} шт</b>${it.lost.rub ? ` / ${fmt(it.lost.rub)} ₽` : ""}.` : ""}</p>
     <div class="small muted">Остаток по дням (зелёный — факт по снимкам, «доступно»; пунктир — прогноз${b ? " по кривой образцов" : " по спросу"})</div>${chart}
     ${curve ? `<div class="small muted">Продажи партии по дням от старта: столбики — факт, пунктир — кривая образцов × ${plN(it.k, 2)}</div>${curve}` : ""}
     ${cl}
