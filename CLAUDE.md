@@ -30,6 +30,10 @@
   Коробки закупки («Закуплено» = 3×24+42+9×16) раздаются целиком (`assign_boxes`).
   «Закуплено» пусто — купить на N дней (`need_for_days`, `products[].days`, окно `.dm-days`/`.dm-qty`, `D.dm_qty` — посчитанное),
   кратность закупки товара — `buy_step` (Настройки → Товары), `DM.buy_step` (и в «Новой партии»).
+  С 2.18.0: цена для покупателя (`load_prices`: медиана `customer_price` по заказам дня, иначе mart_daily_sku;
+  `price_weights` — вне ±`price_band_pct`% вес `price_off_weight`, не для карт/флешек `is_batch_kind`), распродажи
+  `sale_calendar` с весом `sale_day_weight` (`sale_days`), начало продаж (`before`), кластер с < 7 полными днями —
+  × оценка/`low_own_uplift` (`few`), свой `returns_factor` у товара (`.sp-ret`). Тесты — REG1 в `tests/test_demand.py`.
   Подсказка в поле SKU шага 1 — `/api/demand/top` (`NB.top_skus`: продажи за 30 дн. без `kind_of` card/flash), `skuPopShow`.
 - `newbatch.py` — кнопка «Новая партия»: образцы — группы `sku_groups` ozon_data (одна группа = одна партия);
   старт = первый день, когда цена продавца ниже цены первой продажи на `promo_drop_pct`% (или `launch_dates`);
