@@ -18,10 +18,11 @@ DEMAND = {"Москва, МО и Дальние регионы": (10, "Моск�
 
 
 def build(folder, sku=1000000064, shop="M1", client_id="123", today=None, days=60, seed=1, stock=None, gap=None,
-          cluster_gap=None, returns=None, cancel_to=None):
+          cluster_gap=None, returns=None, cancel_to=None, snap_days=None):
     """Создаёт folder/ozon.db и folder/shops.json. gap=(с, по) — дни без наличия (заказов нет, остаток 0).
     cluster_gap=(кластер, (с, по)) — в этом кластере остаток 0, заказов оттуда втрое меньше;
-    returns={кластер: шт} — «возвращаются от покупателей»; cancel_to — кластер доставки, где отменяют всё."""
+    returns={кластер: шт} — «возвращаются от покупателей»; cancel_to — кластер доставки, где отменяют всё;
+    snap_days — снимки остатков только за последние столько дней (раньше «Статистика Ozon» их не собирала)."""
     today = today or date.today()
     os.makedirs(folder, exist_ok=True)
     path = os.path.join(folder, "ozon.db")
@@ -41,7 +42,7 @@ def build(folder, sku=1000000064, shop="M1", client_id="123", today=None, days=6
     n = 0
     stock = stock if stock is not None else {"Москва, МО и Дальние регионы": 100, "Екатеринбург": 10}
     for sku in (sku if isinstance(sku, (list, tuple)) else [sku]):
-        n = _fill(c, rnd, n, shop, sku, today, days, stock, gap, cluster_gap, returns or {}, cancel_to)
+        n = _fill(c, rnd, n, shop, sku, today, days, stock, gap, cluster_gap, returns or {}, cancel_to, snap_days)
     c.commit()
     c.close()
     with open(os.path.join(folder, "shops.json"), "w", encoding="utf-8") as f:
@@ -49,12 +50,13 @@ def build(folder, sku=1000000064, shop="M1", client_id="123", today=None, days=6
     return path
 
 
-def _fill(c, rnd, n, shop, sku, today, days, stock, gap, cluster_gap=None, returns=None, cancel_to=None):
+def _fill(c, rnd, n, shop, sku, today, days, stock, gap, cluster_gap=None, returns=None, cancel_to=None,
+          snap_days=None):
     for i in range(1, days + 1):
         d = (today - timedelta(days=i)).isoformat()
         out = gap and gap[0] <= i <= gap[1]
         cg = cluster_gap[0] if cluster_gap and cluster_gap[1][0] <= i <= cluster_gap[1][1] else None
-        for cl_id, name in CLUSTERS:
+        for cl_id, name in (CLUSTERS if snap_days is None or i <= snap_days else []):
             c.execute("INSERT INTO snap_stock_cluster VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                       (shop, d, sku, int(cl_id), 1, name, 0 if out or name == cg else stock.get(name, 0), 0, 0, 0, 0,
                        DEMAND.get(name, (0,))[0], (returns or {}).get(name, 0) if i == 1 else 0))

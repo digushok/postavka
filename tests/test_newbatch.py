@@ -605,3 +605,163 @@ def test_bind_group_to_draft():
     assert b["missing"] == [] and b["pick"] == {v: str(sku) for sku, v in NEW7}
     b6 = NB.bind_group(RB.V7, [x for x in g7["items"] if x["variant"] != "2 ТБ"])
     assert b6["missing"] == ["2 ТБ"] and len(b6["pick"]) == 6
+
+
+# --- аудит 10.12.2026 ---
+def _tb_group(vars_):
+    """Образец 128 ГБ / 1 ТБ / 2 ТБ: спрос 80 / 15 / 5 шт в день, цены по возрастанию, 14 дней."""
+    return {"key": "тб", "shop": "birshop", "name": "Карта памяти microSD", "start": date(2026, 11, 20),
+            "vars": vars_, "rows": [((80, 15, 5), (1500, 3000, 5000))] * 14}
+
+
+def _tb_plan(ref_vars, new_names, today=TODAY_R):
+    with tempfile.TemporaryDirectory() as d:
+        path = RB.build(d, [_tb_group(ref_vars)], today=today)
+        prods = [{"sku": "~" + n, "qty": 0, "name": n} for n in new_names]
+        return NB.plan({"client_id": "123"}, prods, RB.CL, ["тб"], rules={"sale_calendar": []}, today=today,
+                       path=path, days=10)
+
+
+def test_tb_rename_keeps_shares_and_qty():
+    """Образец «1024 ГБ 1 ТБ» / «2048 ГБ 2 ТБ», новая партия «1 ТБ» / «2 ТБ» — доли и количества те же."""
+    new = ["Карта памяти 128 ГБ", "Карта памяти 1 ТБ", "Карта памяти 2 ТБ"]
+    base = _tb_plan(["128 ГБ", "1 ТБ", "2 ТБ"], new)
+    r = _tb_plan(["128 ГБ", "1024 ГБ 1 ТБ", "2048 ГБ 2 ТБ"], new)
+    q = [p["qty"] for p in r["products"]]
+    assert q[1] > 0 and q[2] > 0, f"старшие объёмы обнулены: {q}"
+    assert q == [p["qty"] for p in base["products"]]
+    assert [p["share"] for p in r["products"]] == [p["share"] for p in base["products"]]
+    assert [round(p["share"]) for p in r["products"]] == [80, 15, 5]
+    # одна строка «1024 ГБ 1 ТБ» — один объём, не два
+    assert NB.variant("Карта памяти microSD 1024 ГБ 1 ТБ") == NB.variant("Карта памяти 1 ТБ")
+    assert sorted(r["shares_avg"], key=NB.vol_key) == ["128 ГБ", "1 ТБ", "2 ТБ"]
+
+
+def test_tb_new_names_in_gb_and_bind():
+    """Новая партия названа «1024 ГБ», образец «1 ТБ» — то же самое; привязка карточек по ёмкости."""
+    a = _tb_plan(["128 ГБ", "1 ТБ", "2 ТБ"], ["Карта 128 ГБ", "Карта 1024 ГБ", "Карта 2048GB"])
+    b = _tb_plan(["128 ГБ", "1 ТБ", "2 ТБ"], ["Карта 128 ГБ", "Карта 1 ТБ", "Карта 2 ТБ"])
+    assert [p["qty"] for p in a["products"]] == [p["qty"] for p in b["products"]]
+    items = [{"sku": "1", "variant": NB.variant("Карта памяти microSD 1024 ГБ 1 ТБ")},
+             {"sku": "2", "variant": NB.variant("Карта 2048 ГБ")}, {"sku": "3", "variant": "128 ГБ"}]
+    res = NB.bind_group(["128 ГБ", "1 ТБ", "2048 ГБ"], items)
+    assert res["missing"] == [] and res["pick"]["1 ТБ"] == "1" and res["pick"]["2048 ГБ"] == "2"
+
+
+def test_unknown_volume_warned_not_silent():
+    """Объём новой карточки не распознан — предупреждение, остальные доли не раздуваются молча."""
+    r = _tb_plan(["128 ГБ", "1 ТБ", "2 ТБ"], ["Карта памяти 128 ГБ", "Карта памяти 1 ТБ", "Карта памяти без объёма"])
+    assert any("не понят" in w or "не распозна" in w for w in r["warnings"])
+    P = r["products"]
+    assert P[2]["qty"] == 0 and P[2].get("no_share")
+    # 128 ГБ и 1 ТБ — свои доли образца (80 и 15), а не перенормированные 84 / 16
+    assert [round(p["share"]) for p in P[:2]] == [80, 15]
+
+
+def _timed_db(d, key, shop, start, vars_, orders, prices, today=TODAY_R, events=None):
+    """База с заказами по точному времени: orders — [(объём, "ГГГГ-ММ-ДД ЧЧ:ММ" МСК, отменён)]. Перед стартом —
+    по заказу по цене создания карточки (как в RB.build)."""
+    path = RB.build(d, [{"key": key, "shop": shop, "name": "Карта памяти", "start": start, "vars": vars_,
+                         "rows": []}], today=today, events=events)
+    c = sqlite3.connect(path)
+    sku = {v: 3000000001 + i for i, v in enumerate(vars_)}
+    for n, (v, ts, canc) in enumerate(orders):
+        t = NB.datetime.strptime(ts, "%Y-%m-%d %H:%M")
+        st = "cancelled" if canc else "delivered"
+        c.execute("INSERT INTO hist_posting VALUES (?,?,?,?,?,?,?)", (shop, f"T{n}", "FBO", ts[:10], st,
+                                                                      "Москва, МО и Дальние регионы", "Казань"))
+        c.execute("INSERT INTO hist_posting_item VALUES (?,?,?,?,?,?,?,?,?,?)",
+                  (shop, "FBO", f"T{n}", sku[v], ts[:10], st, 1, prices[v], f"Карта памяти {v}",
+                   (t - timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%SZ")))
+    c.commit()
+    c.close()
+    return path
+
+
+def _spread(units, t0, t1, cancel_every=17):
+    """Заказы объёмов равномерно по времени [t0, t1); каждый cancel_every-й — отменён."""
+    a, b = NB.datetime.strptime(t0, "%Y-%m-%d %H:%M"), NB.datetime.strptime(t1, "%Y-%m-%d %H:%M")
+    out, n = [], 0
+    for v, k in units.items():
+        for i in range(k):
+            n += 1
+            ts = a + (b - a) * (i + 0.5) / k
+            out.append((v, ts.strftime("%Y-%m-%d %H:%M"), n % cancel_every == 0))
+    return out
+
+
+MIC11_CTRL = dict(zip(RB.V6, (468, 768, 952, 430, 211, 136)))
+SD5_CTRL = dict(zip(RB.V7, (156, 228, 489, 350, 250, 116, 83)))
+PR7 = dict(zip(RB.V7, (1399, 1649, 1999, 2299, 2599, 2899, 3299)))
+
+
+def _ctrl_plan(path, key, vars_, rules):
+    prods = [{"sku": "~" + v, "qty": 0, "name": v} for v in vars_]
+    return NB.plan({"client_id": "123"}, prods, RB.CL, [key], rules=dict({"sale_calendar": []}, **rules),
+                   today=TODAY_R, path=path, days=9)
+
+
+def test_control_shares_micro11_with_cancelled():
+    """Discon 11микро, 18–23.11 включительно, заказы с отменами: доли = штуки / все штуки."""
+    orders = _spread(MIC11_CTRL, "2026-11-18 00:00", "2026-11-24 00:00")
+    assert sum(1 for x in orders if x[2]) > 100                     # отмены есть — и они в спросе
+    with tempfile.TemporaryDirectory() as d:
+        path = _timed_db(d, "11микро", "Discon", date(2026, 11, 18), RB.V6, orders, PR7)
+        r = _ctrl_plan(path, "11микро", RB.V6, {"launch_dates": {"11микро": "2026-11-18"}})
+    ref = _ref(r, "11микро")
+    tot = sum(MIC11_CTRL.values())
+    for v, k in MIC11_CTRL.items():
+        assert abs(ref["shares"][v] - round(100 * k / tot, 1)) <= 0.05, (v, ref["shares"][v], 100 * k / tot)
+    w = ref["window"]
+    assert (w["from"], w["to"]) == ("2026-11-18 00:00", "2026-11-23 23:59")
+    assert w["units"] == MIC11_CTRL and w["orders"] == tot and w["cancelled"] > 100
+
+
+def test_control_shares_sd5_until_25_11_14h():
+    """birshop 5сд, с 22.11 до 25.11 14:00 МСК (граница исключена): 9,33 / 13,64 / 29,25 / 20,93 / 14,95 / 6,94 / 4,96 %."""
+    orders = _spread(SD5_CTRL, "2026-11-22 00:00", "2026-11-25 14:00")
+    junk = _spread({"32 ГБ": 300, "2 ТБ": 5}, "2026-11-25 14:00", "2026-11-26 00:00", cancel_every=10 ** 9)
+    with tempfile.TemporaryDirectory() as d:
+        path = _timed_db(d, "5сд", "birshop", date(2026, 11, 22), RB.V7, orders + junk, PR7)
+        r = _ctrl_plan(path, "5сд", RB.V7, {"launch_dates": {"5сд": "2026-11-22"},
+                                             "exclusions": [{"group": "5сд", "from": "2026-11-25 14:00",
+                                                             "to": "2026-12-09", "reason": "сбой"}]})
+    ref = _ref(r, "5сд")
+    want = (9.33, 13.64, 29.25, 20.93, 14.95, 6.94, 4.96)
+    for v, x in zip(RB.V7, want):
+        assert abs(ref["shares"][v] - x) <= 0.06, (v, ref["shares"][v], x)
+    assert ref["window"]["units"] == SD5_CTRL and ref["window"]["to"] == "2026-11-25 13:59"
+
+
+def test_dirty_hours_excluded_morning_kept():
+    """Сбой у 5сд после 25.11 15:00 МСК: часы после 15:00 не берутся, утро 25.11 — в расчёте."""
+    morning = _spread({v: 10 for v in RB.V7}, "2026-11-25 00:00", "2026-11-25 15:00", cancel_every=10 ** 9)
+    base = _spread(SD5_CTRL, "2026-11-22 00:00", "2026-11-25 00:00")
+    junk = _spread({"32 ГБ": 300}, "2026-11-25 15:00", "2026-11-26 00:00", cancel_every=10 ** 9)
+    ev = [("group", "5сд", "other", "2026-11-25 15:00", "сбой карточки")]
+    with tempfile.TemporaryDirectory() as d:
+        path = _timed_db(d, "5сд", "birshop", date(2026, 11, 22), RB.V7, base + morning + junk, PR7, events=ev)
+        r = _ctrl_plan(path, "5сд", RB.V7, {"launch_dates": {"5сд": "2026-11-22"}})
+        path2 = _timed_db(d + "/x", "5сд", "birshop", date(2026, 11, 22), RB.V7, base + morning + junk, PR7)
+        dirty = _ctrl_plan(path2, "5сд", RB.V7, {"launch_dates": {"5сд": "2026-11-22"}})
+    w = _ref(r, "5сд")["window"]
+    assert w["units"] == {v: SD5_CTRL[v] + 10 for v in RB.V7}        # утро 25.11 взято, вечер — нет
+    assert w["to"] == "2026-11-25 14:59"
+    assert _ref(dirty, "5сд")["shares"]["32 ГБ"] > _ref(r, "5сд")["shares"]["32 ГБ"] + 3   # без исключения — грязно
+
+
+def test_dirty_hours_only_by_rules_next_day_kept():
+    """Исключение в настройках только на часы (25.11 15:00–23:59): вечер не берётся, утро 25.11 и 26.11 — в расчёте."""
+    morning = _spread({v: 10 for v in RB.V7}, "2026-11-25 00:00", "2026-11-25 15:00", cancel_every=10 ** 9)
+    base = _spread(SD5_CTRL, "2026-11-22 00:00", "2026-11-25 00:00")
+    junk = _spread({"32 ГБ": 300}, "2026-11-25 15:00", "2026-11-26 00:00", cancel_every=10 ** 9)
+    day = {v: k // 3 for v, k in SD5_CTRL.items()}            # 26.11 — обычный день (те же доли)
+    nxt = _spread(day, "2026-11-26 00:00", "2026-11-27 00:00", cancel_every=10 ** 9)
+    with tempfile.TemporaryDirectory() as d:
+        path = _timed_db(d, "5сд", "birshop", date(2026, 11, 22), RB.V7, base + morning + junk + nxt, PR7)
+        r = _ctrl_plan(path, "5сд", RB.V7, {"launch_dates": {"5сд": "2026-11-22"},
+                                             "exclusions": [{"group": "5сд", "from": "2026-11-25 15:00",
+                                                             "to": "2026-11-25 23:59", "reason": "сбой"}]})
+    w = _ref(r, "5сд")["window"]
+    assert w["units"] == {v: SD5_CTRL[v] + 10 + day[v] for v in RB.V7}
+    assert w["partial"][0]["date"] == "2026-11-25" and w["partial"][0]["from"] == "2026-11-25 15:00"

@@ -204,3 +204,56 @@ def test_days_total_without_lead_time():
         p = _plan(d)["products"][0]
         m = p["rows"]["4039"]
         assert m["days_total"] > m["days_after"] > 0
+
+
+# --- аудит 10.12.2026: спрос по кластерам ---
+def _dbc(orders, daily_stock=None, by_cluster=None, rules=None):
+    R = DM.merged_rules(rules or {})
+    return DM.demand_by_cluster(orders, daily_stock or {}, R, "1", TODAY, CL, by_cluster)
+
+
+W = DM.merged_rules({})["demand_window_days"]
+
+
+def _days(n=None):
+    n = n or W
+    return [(TODAY - timedelta(days=i)).isoformat() for i in range(1, n + 1)]
+
+
+def test_order_from_a_to_b_is_demand_of_b():
+    """Заказ отгружен из кластера А (Москва) в кластер Б (Казань) — спрос у Б, у А — нет."""
+    orders = [(d, "Казань", "Москва, МО и Дальние регионы", 0, 3) for d in _days()]
+    dem, canc, src, *_ = _dbc(orders)
+    assert set(dem) == {"Казань"} and abs(dem["Казань"] - 3) < 1e-9
+    assert src["Казань"] == {"Москва, МО и Дальние регионы": 3.0 * W}
+
+
+def test_cancelled_units_count_as_demand():
+    """2 отменённые штуки в день входят в спрос (count_cancelled = true), в отменах — видны."""
+    orders = [x for d in _days() for x in ((d, "Казань", "Казань", 0, 3), (d, "Казань", "Казань", 1, 2))]
+    dem, canc, *_ = _dbc(orders)
+    assert abs(dem["Казань"] - 5) < 1e-9 and canc["Казань"] == [2.0 * W, 5.0 * W]
+    dem, *_ = _dbc(orders, rules={"count_cancelled": False})
+    assert abs(dem["Казань"] - 3) < 1e-9
+
+
+def test_missing_snapshot_is_no_data_not_zero():
+    """Снимка остатка за день нет — «нет данных»: день не выкидывается как «товара не было»."""
+    days = _days()
+    orders = [(d, "Казань", "Казань", 0, 4) for d in days]
+    gone = set(days[5:9])                                      # 4 дня без снимка
+    daily = {d: 50 for d in days if d not in gone}
+    bycl = [(d, "Казань", 50) for d in days if d not in gone]
+    dem, canc, src, ndays, no_stock, partial, low_own, *_ = _dbc(orders, daily, bycl)
+    assert no_stock == 0 and not partial and not low_own and ndays == W
+    assert abs(dem["Казань"] - 4) < 1e-9
+
+
+def test_days_before_first_snapshot_marked():
+    """Дни до первых снимков остатков не очищены от дефицита — помечены в результате и в предупреждении."""
+    with tempfile.TemporaryDirectory() as d:
+        path = F.build(d, today=TODAY, snap_days=10)
+        r = DM.plan({"client_id": "123"}, [{"sku": "1000000064", "qty": 100}], CL, rules={}, today=TODAY, path=path)
+    p = r["products"][0]
+    assert p.get("no_snap_days") == W - 10                     # снимки — только последние 10 дней окна
+    assert any("до первых снимков остатков" in w for w in r["warnings"])

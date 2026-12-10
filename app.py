@@ -819,6 +819,7 @@ def api_find_new(b):
     нужных объёмов и название ближе к образцу."""
     import newbatch as NB
     want = [v for v in b.get("variants") or [] if v]
+    same = lambda a, v: a == (NB.variant(v) or v)          # «2048 ГБ» = «2 ТБ»
     exclude = {str(x) for x in b.get("exclude") or []}
     hint = _tokens(b.get("hint"))
     cards = [x for x in recent_cards() if x["sku"] not in exclude and NB.variant(x["name"])]
@@ -831,16 +832,16 @@ def api_find_new(b):
         by_day.setdefault(x["created"], []).append(x)
     def score(day):
         xs = by_day[day]
-        have = {x["variant"] for x in xs} & set(want)
+        have = {v for v in want if any(same(x["variant"], v) for x in xs)}
         return (len(have), max((x["sim"] for x in xs), default=0), day)
     best = max(by_day, key=score) if by_day else None
     pick = {}
     if best and score(best)[0]:
         for v in want:
-            xs = sorted((x for x in by_day[best] if x["variant"] == v), key=lambda x: -x["sim"])
+            xs = sorted((x for x in by_day[best] if same(x["variant"], v)), key=lambda x: -x["sim"])
             if xs:
                 pick[v] = xs[0]["sku"]
-    options = {v: sorted((x for x in cards if x["variant"] == v), key=lambda x: (x["created"], x["sim"]),
+    options = {v: sorted((x for x in cards if same(x["variant"], v)), key=lambda x: (x["created"], x["sim"]),
                          reverse=True)[:15] for v in want}
     return {"pick": pick, "options": options, "day": best}
 
