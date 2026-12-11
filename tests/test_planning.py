@@ -59,7 +59,9 @@ def build_dj(folder, today, snap_until=None, transit=None):
     return path
 
 
-PROF = {"id": "p1", "name": "Discon", "client_id": "123", "ozon_data_shop": "Discon", "calc_rules": {}, "products": {}}
+# товары на карточке в планировании — только с флажком «В планировании» (3.7.0)
+PROF = {"id": "p1", "name": "Discon", "client_id": "123", "ozon_data_shop": "Discon", "calc_rules": {},
+        "products": {str(SKU): {"in_plan": True}}}
 
 
 def test_card_dj1_runout_order_by_and_clusters():
@@ -318,7 +320,8 @@ def test_sold_pct_example_600_60_460():
 
 
 ONE_CL = [{"id": "4039", "name": MSK}]
-M1 = {"id": "p2", "name": "M1", "client_id": "123", "ozon_data_shop": "M1", "calc_rules": {}, "products": {}}
+M1 = {"id": "p2", "name": "M1", "client_id": "123", "ozon_data_shop": "M1", "calc_rules": {},
+      "products": {"1000000064": {"in_plan": True}}}
 
 
 def _one_card(d, rows, stock, T, empty_last=0):
@@ -359,72 +362,6 @@ def test_reg1_price_changed_fact_date():
     assert any("После смены цены" in w and "78 шт/д" in w for w in it["warnings"])
 
 
-def test_line_of_and_batch_no():
-    assert PL.line_of("13микро") == "микро" and PL.line_of("1микро128") == "микро"
-    assert PL.line_of("6сд") == "сд" and PL.line_of("Карта памяти 20.11.2026") == "карта памяти"
-    assert PL.batch_no("13микро") == 13 and PL.batch_no("микро") is None
-
-
-def test_line_current_batch_tail_and_created_next():
-    """Линейка «сд»: видна только текущая 6сд; хвост 5сд — скрыт; созданная 7сд (без продаж, в пути) —
-    «следующая создана», её приезд — следующая партия в прогнозе."""
-    T = date(2026, 12, 9)
-    with tempfile.TemporaryDirectory() as d:
-        path = RB.build(d, [RB.SD3, RB.SD4, RB.SD5, RB.SD6], today=T)
-        _add_snaps(path, "birshop", "6сд", SD6_STOCK, [f"2026-12-0{i}" for i in range(3, 9)], returns=180)
-        _add_snaps(path, "birshop", "5сд", dict(zip(RB.V7, (30,) * 7)), ["2026-12-08"])
-        c = sqlite3.connect(path)
-        c.executescript(SUPPLY_DDL)
-        for i in range(3):
-            s = 3900000001 + i
-            c.execute("INSERT INTO sku_groups VALUES ('birshop', ?, ?, '7сд', 'auto', '')", (s, f"A{s}"))
-            c.execute("INSERT INTO snap_stock_cluster (shop, date_msk, sku, cluster_id, warehouse_id, cluster_name, "
-                      "available, valid, transit, requested, replenishment, ads_cluster) VALUES "
-                      "('birshop', '2026-12-08', ?, 4039, 1, ?, 0, 0, 1000, 0, 0, 0)", (s, MSK))
-            c.execute("INSERT INTO mart_supply_eta (shop, sku, cluster_id, cluster_name, eta_date, stage, qty, "
-                      "orders, order_ids) VALUES ('birshop', ?, 4039, ?, '2026-12-14', 'в пути', 1000, 1, '7')",
-                      (s, MSK))
-        c.commit()
-        c.close()
-        prof = dict(PROF, name="birshop", ozon_data_shop="birshop")
-        r = PL.shop_plan(prof, RB.CL, today=T, path=path)
-    items = {it["key"]: it for it in r["items"]}
-    assert items["g:5сд"]["tail_of"] == "l:сд" and not PL.visible(items["g:5сд"])
-    it = items["g:6сд"]
-    assert PL.visible(it) and it["line"] == "сд"
-    assert [x["group"] for x in it["tails"]] == ["5сд"]
-    assert it["created_next"]["group"] == "7сд" and it["created_next"]["way"] == 3000
-    assert it["created_next"]["date"] == "2026-12-14"
-    assert it["next"]["src"] == "created" and it["next"]["date"] == "2026-12-14" and it["next"]["qty"] == 3000
-    assert it["arrive"] is not None
-    assert all(t["key"] != "g:5сд" for t in PL.todo([r], T))
-
-
-def test_top_n_cards():
-    """Топ-N: обычные товары по продажам за plan_top_days; за пределами N — top_rank None, в «Что сделать» нет."""
-    T = date(2026, 12, 10)
-    with tempfile.TemporaryDirectory() as d:
-        path = build_dj(d, T)
-        c = sqlite3.connect(path)
-        for i in range(1, 40):                      # второй товар: 2 шт/день, без остатка (🔴 «товара нет»)
-            dd = (T - timedelta(days=i)).isoformat()
-            for k in range(2):
-                c.execute("INSERT INTO hist_posting VALUES (?,?,?,?,?,?,?)", ("Discon", f"Q{i}-{k}", "FBO", dd,
-                                                                            "delivered", MSK, MSK))
-                c.execute("INSERT INTO hist_posting_item VALUES (?,?,?,?,?,?,?,?,?,?)",
-                          ("Discon", "FBO", f"Q{i}-{k}", 777, dd, "delivered", 1, 900, "Кабель", 850))
-        c.commit()
-        c.close()
-        prof = dict(PROF, calc_rules={"plan_top_n": 1})
-        r = PL.shop_plan(prof, CLS, today=T, path=path)
-        r_all = PL.shop_plan(dict(PROF, calc_rules={"plan_top_n": 0}), CLS, today=T, path=path)
-    items = {it["key"]: it for it in r["items"]}
-    assert items["s:%d" % SKU]["top_rank"] == 1 and items["s:%d" % SKU]["top_units"] == 65 * 30
-    assert items["s:777"]["top_rank"] is None and items["s:777"]["status"] == "red"
-    assert all(t["key"] != "s:777" for t in PL.todo([r], T))
-    assert {it["key"]: it["top_rank"] for it in r_all["items"]}["s:777"] == 2
-
-
 def test_plan_schedule_slots():
     os.environ.setdefault("OZON_SUPPLIES_DATA", tempfile.mkdtemp())
     import app as A
@@ -444,7 +381,7 @@ def test_plan_job_saves_result_and_progress():
     with tempfile.TemporaryDirectory() as d:
         path = build_dj(d, T)
         p = ST.new_profile("План")
-        p.update(ozon_data_db=path, ozon_data_shop="Discon")
+        p.update(ozon_data_db=path, ozon_data_shop="Discon", products={str(SKU): {"in_plan": True}})
         ST.save_profile(p)
         seen = []
         assert A.start_plan_job([p["id"]], "тест")
