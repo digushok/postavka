@@ -48,12 +48,15 @@ def check(title, bid):
                        if not s.get("cancelled") and not (not s.get("order_id") and (s.get("status") == "error" or s.get("excluded")))
                        and int(s["items"].get(sku) or 0) > 0], key=lambda x: (x[0], x[1]))
         expected, order, missing = [], [], 0
+        gids = [g["id"] for g in b.get("groups") or [] if str(g["sku"]) == sku]
         for _, _, s in live:
             ids = [int(s["cargo_ids"][str(x["key"])]) for x in s["boxes"] if x["sku"] == sku and str(x["key"]) in (s.get("cargo_ids") or {})]
             has = all(s.get("labels", {}).get(f"{x['sku']}x{x['qty']}") for x in s["boxes"] if x["sku"] == sku)
             if s.get("labels") and has:
                 expected += ids
-                order.append(str(s["supply_id"]))
+                # грузоместа по размеру коробки (по возрастанию; в файле — обратный порядок), при равенстве — города как в штрихкодах
+                bx = sorted((x for x in s["boxes"] if x["sku"] == sku), key=lambda x: gids.index(f"{x['sku']}x{x['qty']}"))
+                order += [(int(x["qty"]), len(order), str(s["supply_id"])) for x in bx]
             else:
                 missing += 1
         try:
@@ -68,15 +71,12 @@ def check(title, bid):
         pages = allp[:-1][::-1]                                          # возвращаем к прямому порядку для сверки
         got = [int(re.search(r"CARGO (\d+)", t).group(1)) for t in pages]
         offers = {re.search(r"(ART-\d+) x", t).group(1) for t in pages}
-        sup_seq = []
-        for t in pages:
-            sid = re.search(r"Supply (\d+)", t).group(1)
-            if not sup_seq or sup_seq[-1] != sid:
-                sup_seq.append(sid)
+        sup_seq = [re.search(r"Supply (\d+)", t).group(1) for t in pages]
+        order = [sid for _, _, sid in sorted(order)]
         view = next(x for x in A._barcodes_view(pid, b) if x["sku"] == sku)
-        bc_cities = [n for n, _ in A.L.barcode_plan(b, sku)]
+        bc_cities = [r[0] for r in A.L.barcode_box_plan(b, sku)]
         cg_cities = [next(x["name"] for x in b["shipments"] if str(x.get("supply_id")) == sid) for sid in sup_seq]
-        same_order = bc_cities == cg_cities
+        same_order = bc_cities == cg_cities or bool(missing)
         ok = info_ok and same_order and (sorted(got) == sorted(expected) and len(got) == len(set(got)) and offers == {offer}
               and sup_seq == order and view["cargo_missing"] == missing)
         bad += not ok

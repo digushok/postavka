@@ -27,6 +27,18 @@ class Barcodes(unittest.TestCase):
         self.assertIn(("Уфа", 40, 1, 1), plan)                     # без коробок — одной пачкой
         self.assertEqual(sum(r[1] for r in plan), 380)
 
+    def test_box_plan_by_box_size(self):
+        # Москва 30 = 20 + 10, Казань 30 = 15 + 15: в файле (порядок обратный) 20, 15, 15, 10 — а не 20, 10, 15, 15
+        b = {"groups": [{"id": "111x20", "sku": "111"}, {"id": "111x10", "sku": "111"}, {"id": "111x15", "sku": "111"}],
+             "shipments": [
+                 {"name": "Москва", "items": {"111": 30}, "order_id": 1,
+                  "boxes": [{"sku": "111", "qty": 20}, {"sku": "111", "qty": 10}]},
+                 {"name": "Казань", "items": {"111": 30}, "order_id": 2,
+                  "boxes": [{"sku": "111", "qty": 15}, {"sku": "111", "qty": 15}]}]}
+        plan = L.barcode_box_plan(b, "111")
+        self.assertEqual([r[1] for r in reversed(plan)], [20, 15, 15, 10])
+        self.assertIn(("Москва", 10, 2, 2), plan)                   # номер коробки в городе — прежний
+
     def test_plan_ascending_without_cancelled(self):
         plan = L.barcode_plan(batch(), 111)
         self.assertEqual([q for _, q in plan], [20] * 10 + [40, 40, 100])
@@ -108,7 +120,7 @@ class CargoBySku(unittest.TestCase):
             s["order_id"] = 500 + n                                   # заявки созданы
         paths, missing = L.cargo_plan(b, d, "111")
         self.assertEqual([(os.path.basename(p), q) for p, q in paths],
-                         [("k20.pdf", 20), ("u20.pdf", 20), ("m20.pdf", 20), ("m5.pdf", 5)])
+                         [("m5.pdf", 5), ("k20.pdf", 20), ("u20.pdf", 20), ("m20.pdf", 20)])
         self.assertEqual(missing, 1)
         out = os.path.join(d, "out.pdf")
         self.assertEqual(L.build_cargo(paths, out, "32 ГБ"), 6)          # информационный лист + 5 этикеток
@@ -116,7 +128,7 @@ class CargoBySku(unittest.TestCase):
         self.assertIn("32 ГБ", r.pages[5].extract_text())                 # порядок обратный — лист последний
         self.assertTrue(all(pg.rotation == 180 for pg in r.pages))
         qty = [pg.extract_text().strip() for pg in r.pages[:5]][::-1]    # обратно к прямому порядку
-        self.assertEqual(qty, ["20 шт", "20 шт", "20 шт", "20 шт", "5 шт"])
+        self.assertEqual(qty, ["5 шт", "20 шт", "20 шт", "20 шт", "20 шт"])
         self.assertEqual((float(r.pages[5].mediabox.width), float(r.pages[5].mediabox.height)), (200.0, 300.0))
         self.assertEqual([(os.path.basename(p), q) for p, q in L.cargo_plan(b, d, "222")[0]], [("m4.pdf", 4)])
 

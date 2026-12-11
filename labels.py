@@ -266,14 +266,15 @@ def _box_order(batch, s, sku, plan=False):
 
 def barcode_box_plan(batch, sku):
     """Пачки штрихкодов по коробкам: [(город, шт, № коробки, коробок в городе)] — в том же порядке,
-    что и этикетки грузомест, чтобы пачка штрихкодов совпадала со своим грузоместом."""
+    что и этикетки грузомест, чтобы пачка штрихкодов совпадала со своим грузоместом: по размеру коробки
+    (по возрастанию, в файле — обратный порядок, большие сверху), при равенстве — по городам, как раньше."""
     sku = str(sku)
     out = []
     for s, q in _ships_of_sku(batch, sku):
         boxes = _box_order(batch, s, sku, plan=True)
         qs = [int(b["qty"]) for b in boxes] if sum(int(b["qty"]) for b in boxes) == q else [q]
         out += [(s.get("name") or "", x, i, len(qs)) for i, x in enumerate(qs, 1)]
-    return out
+    return sorted(out, key=lambda r: r[1])         # по размеру коробки (в файле — от большей), как cargo_plan
 
 
 def cargo_plan(batch, bdir, sku):
@@ -290,7 +291,9 @@ def cargo_plan(batch, bdir, sku):
         if len(have) < len(mine):
             missing += 1
         paths += have
-    return paths, missing
+    # по размеру коробки: в файле (порядок обратный) сначала самые большие грузоместа всех городов, при равенстве —
+    # как раньше (город с большим количеством выше); тот же порядок — у пачек штрихкодов (barcode_box_plan)
+    return sorted(paths, key=lambda x: x[1]), missing
 
 
 def check_label_pdf(path):
