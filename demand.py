@@ -98,6 +98,8 @@ DEFAULT_RULES = {
     "plan_frozen_days": 45,
     "plan_low_units": 200,
     "plan_next_batch_pct": 75,
+    "plan_top_n": 10,
+    "plan_top_days": 30,
 }
 
 RULES_HELP = {
@@ -127,6 +129,8 @@ RULES_HELP = {
     "plan_frozen_days": "Планирование: запас в кластере больше стольких дней — «заморожено» (можно не возить туда / перераспределить)",
     "plan_low_units": "Планирование: у объёма партии меньше стольких штук на всех складах — карточка проседает в поиске",
     "plan_next_batch_pct": "Планирование: при скольких % проданного текущей партии запускать следующую",
+    "plan_top_n": "Планирование: сколько самых продаваемых товаров (не карт и не флешек) показывать",
+    "plan_top_days": "Планирование: за сколько последних дней считать «самые продаваемые»",
     "returns_factor": "Какую долю товаров «возвращаются от покупателей» считать запасом к приезду поставки (0.45 = 45%): возврат идёт до склада 1–3 недели, часть не годится к продаже",
     "cancel_warn_pp": "Предупреждать, если отмен в кластере больше, чем в среднем по товару, на столько процентных пунктов",
     "cancel_warn_min_orders": "…и в кластере не меньше стольких заказов",
@@ -201,7 +205,7 @@ def check_rules(rules):
               "target_days", "max_days", "sell_through", "ref_half_life_days", "partial_day_pct", "returns_factor",
               "price_band_pct", "price_off_weight", "sale_day_weight", "low_own_uplift",
               "plan_buffer_days", "plan_warn_days", "plan_frozen_days", "plan_low_units", "plan_next_batch_pct",
-              "cancel_warn_pp", "cancel_warn_min_orders", "uplift_window_days", "variant_out_pct",
+              "plan_top_n", "plan_top_days", "cancel_warn_pp", "cancel_warn_min_orders", "uplift_window_days", "variant_out_pct",
               "share_price_pct", "tail_sale_pct", "tail_left_pct", "share_min_days", "soldout_stock_pct",
               "soldout_sold_pct", "soldout_out_share", "auto_ref_days", "auto_ref_max", "auto_size_min_days",
               "auto_size_peak_pct", "share_gap_rub", "filled_curve_weight", "soldout_decay", "variant_low_units",

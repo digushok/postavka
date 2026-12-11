@@ -70,7 +70,10 @@
   `/api/plan/overview`, `/api/plan/manual` (`plan_manual` в магазине); настройки `plan_*` в `DEFAULT_RULES`.
   Заявки «Статистики Ozon» 1.9.0 — `supply_data`: поставка = (order_id, supply_id), JOIN состава по (shop, order_id,
   supply_id), `is_closed`, `eta_date`, `accepted_date`; что едет — витрина `mart_supply_eta`, срок — `supply_lead_time`
-  (orders ≥ 3). Схема в тестах — `SUPPLY_DDL` (копия `ozondata/db.py`). Товар кончается, когда кластеры без товара
+  (orders ≥ 3). Линейки партий (3.5.0): `line_of` («13микро» → «микро»), текущая партия линейки, хвосты `tail_of`,
+  созданная следующая `created_next`/`auto_next`; топ товаров `plan_top_n`/`plan_top_days` (`_top`, `visible`);
+  `arrive` — «приедет ≈». Интерфейс: плитки `#plKpi`, карточки линеек `plLineCard`, шкалы `plTrack` (3/6 недель),
+  таблица — в «Подробно таблицей». Схема в тестах — `SUPPLY_DDL` (копия `ozondata/db.py`). Товар кончается, когда кластеры без товара
   дают ≥ `soldout_out_share` спроса (`days_all` — весь остаток); партия: «отправить до» от даты `plan_next_batch_pct` %,
   «продано» без отмен. Тесты — `tests/test_planning.py`.
 - `xlsx.py` — импорт/шаблон Excel без зависимостей. `ozon_api.py` — клиент Озона. `mock_ozon.py` — демо-Озон.
