@@ -415,3 +415,48 @@ def test_returns_factor_per_product():
                      path=path)["products"][0]
     assert p0["returns_factor"] == 0.45 and p1["returns_factor"] == 0.9
     assert abs(p1["rows"]["4039"]["arrival"] - p0["rows"]["4039"]["arrival"] - 45) < 0.2
+
+
+def _add_categories(path, rows):
+    import sqlite3
+    c = sqlite3.connect(path)
+    c.executescript("""
+        CREATE TABLE dim_product (shop TEXT, product_id INTEGER, sku INTEGER, offer_id TEXT, name TEXT,
+            description_category_id INTEGER, type_id INTEGER, created_at TEXT);
+        CREATE TABLE dim_category (description_category_id INTEGER, category_name TEXT, type_id INTEGER,
+            type_name TEXT, collected_at TEXT);""")
+    for i, (sku, tid, tname) in enumerate(rows):
+        c.execute("INSERT INTO dim_product VALUES ('M1', ?, ?, 'A', 'x', 1, ?, '2026-01-01')", (i, sku, tid))
+        c.execute("INSERT INTO dim_category VALUES (1, 'Электроника', ?, ?, '')", (tid, tname))
+    c.commit()
+    c.close()
+
+
+def test_recommend_days_by_category():
+    # рекомендованное количество в шаге 1: дни — по категории Озона (rec_days_by_cat), иначе rec_days
+    with tempfile.TemporaryDirectory() as d:
+        path = F.build(d, today=TODAY)
+        prof = {"client_id": "123", "products": {"1000000064": {"buy_step": 10}}}
+        r30 = DM.recommend(prof, ["1000000064"], CL, rules={}, today=TODAY, path=path)["1000000064"]
+        assert r30["days"] == 30 and r30["category"] == DM.OTHER_CAT and r30["qty"] % 10 == 0 and r30["qty"] > 0
+        _add_categories(path, [(1000000064, 7, "Карта памяти")])
+        assert DM.categories(prof, path=path) == [{"name": "Карта памяти", "skus": 1}]
+        r = DM.recommend(prof, [{"sku": "1000000064"}], CL, rules={"rec_days_by_cat": {"Карта памяти": 60}},
+                         today=TODAY, path=path)["1000000064"]
+        assert r["days"] == 60 and r["category"] == "Карта памяти" and r["qty"] > r30["qty"]
+        # то же, что «По спросу» на 60 дней
+        p = DM.plan(prof, [{"sku": "1000000064", "qty": 0, "days": 60, "buy_step": 10}], CL, rules={},
+                    today=TODAY, path=path)["products"][0]
+        assert p["qty"] == r["qty"]
+        assert DM.recommend(prof, ["~64 ГБ", ""], CL, rules={}, today=TODAY, path=path) == {}
+
+
+def test_recommend_rules_check():
+    for bad in ({"rec_days": 0}, {"rec_days_by_cat": {"Карта памяти": 0}}, {"rec_days_by_cat": []}):
+        try:
+            DM.check_rules(bad)
+            assert False, bad
+        except DM.DemandError:
+            pass
+    assert DM.rec_days_for(DM.check_rules({"rec_days": 20}), "Флешки") == 20
+    assert DM.category_of({}, "1", "USB флешка 64 ГБ") == "Флешки"

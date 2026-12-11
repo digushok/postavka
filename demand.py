@@ -89,6 +89,9 @@ DEFAULT_RULES = {
     "filled_curve_weight": 0.3,
     "soldout_decay": 0.93,
     "purchase_step": 1,
+    # рекомендованное количество при вводе SKU (шаг 1): на сколько дней, по категориям Озона
+    "rec_days": 30,
+    "rec_days_by_cat": {},
     # раздел «Планирование» (planning.py)
     "plan_buffer_days": 2,
     "plan_warn_days": 7,
@@ -117,6 +120,8 @@ RULES_HELP = {
     "price_off_weight": "По спросу: вес дней с другой ценой для покупателя (0 — не учитывать, 1 — как обычные дни). Дней в коридоре меньше 7 — все дни как обычно, с предупреждением",
     "sale_day_weight": "По спросу: вес дней распродаж Озона из sale_calendar (affects both/volume), 0 — не учитывать, 1 — как обычные дни",
     "low_own_uplift": "По спросу: кластер, где своего товара почти не было (полных дней меньше 7), — спрос × оценка надбавки кластера, а без неё × столько",
+    "rec_days": "Шаг 1: при вводе SKU под «Закуплено» — рекомендованное количество на столько дней (как «По спросу» на N дней). Для категорий без своего числа",
+    "rec_days_by_cat": "Шаг 1: дни рекомендованного количества по категориям Озона (тип товара из «Статистики Ozon»): {\"Карта памяти\": 21, \"Флеш-накопитель USB\": 14}",
     "plan_buffer_days": "Планирование: запас дней в «Отправить до» = кончится − срок доставки (lead_time_days) − столько дней",
     "plan_warn_days": "Планирование: за сколько дней до «Отправить до» строка жёлтая («скоро решать»)",
     "plan_frozen_days": "Планирование: запас в кластере больше стольких дней — «заморожено» (можно не возить туда / перераспределить)",
@@ -215,6 +220,11 @@ def check_rules(rules):
         for c, v in r[k].items():
             if not isinstance(v, (int, float)) or v < 0:
                 raise DemandError(f"{k} «{c}»: нужно число")
+    if not isinstance(r["rec_days"], (int, float)) or not 1 <= r["rec_days"] <= 365:
+        raise DemandError("rec_days: число дней от 1 до 365")
+    if not isinstance(r["rec_days_by_cat"], dict) or any(
+            not isinstance(v, (int, float)) or not 1 <= v <= 365 for v in r["rec_days_by_cat"].values()):
+        raise DemandError("rec_days_by_cat: {\"категория\": дней от 1 до 365}")
     if not isinstance(r["purchase_step"], int) or r["purchase_step"] < 1:
         raise DemandError("purchase_step: целое число не меньше 1")
     if not 0 < r["sell_through"] <= 1:
@@ -1019,3 +1029,93 @@ def plan(profile, products, clusters, rules=None, today=None, path=None, skip=No
         est.setdefault(name, {"estimate": None, "applied": k})
     return {"shop": shop, "window": [since, until], "rules": rules, "products": out, "skip": sorted(skip),
             "blocked": blocked, "uplift_estimate": est, "warnings": list(dict.fromkeys(warnings))}
+
+
+OTHER_CAT = "Прочее"
+
+
+def _cat_rows(c, shop):
+    """{sku: категория} по dim_product + dim_category «Статистики Ozon» (тип товара Озона); нет таблиц — {}."""
+    try:
+        if not (_columns(c, "dim_product") >= {"sku", "type_id"} and _columns(c, "dim_category") >= {"type_id", "type_name"}):
+            return {}
+        rows = c.execute(
+            "SELECT p.sku, MAX(t.type_name) FROM dim_product p "
+            "JOIN dim_category t ON t.type_id = p.type_id "
+            "WHERE p.shop = ? AND p.sku IS NOT NULL AND COALESCE(t.type_name, '') <> '' GROUP BY p.sku", (shop,))
+        return {str(sku): name for sku, name in rows}
+    except sqlite3.Error:
+        return {}
+
+
+def category_of(cats, sku, name=None):
+    """Категория товара: тип Озона из базы, иначе по названию (карты памяти / флешки), иначе «Прочее»."""
+    if str(sku) in cats:
+        return cats[str(sku)]
+    import newbatch as NB
+    k = NB.kind_of(name)
+    return NB.KINDS[k].capitalize() if k else OTHER_CAT
+
+
+def rec_days_for(rules, cat):
+    return float((rules.get("rec_days_by_cat") or {}).get(cat) or rules["rec_days"])
+
+
+def categories(profile, path=None):
+    """Категории магазина для «Настроек»: [{name, skus}] — по товарам из базы, больше товаров — выше."""
+    path = path or db_path(profile)
+    shop, _ = pick_shop(path, profile)
+    c = connect(path)
+    try:
+        cats = _cat_rows(c, shop)
+        if not cats:                    # старая «Статистика Ozon» без справочника категорий — по названиям
+            try:
+                rows = c.execute("SELECT sku, MAX(name) FROM hist_posting_item WHERE shop = ? GROUP BY sku", (shop,))
+                cats = {str(sku): category_of({}, sku, nm) for sku, nm in rows}
+            except sqlite3.Error:
+                cats = {}
+    finally:
+        c.close()
+    n = {}
+    for v in cats.values():
+        n[v] = n.get(v, 0) + 1
+    return [{"name": k, "skus": v} for k, v in sorted(n.items(), key=lambda x: (-x[1], x[0]))]
+
+
+def recommend(profile, skus, clusters, rules=None, today=None, path=None):
+    """Рекомендованное количество для шага 1: по каждому SKU — сколько купить, чтобы после прихода поставки
+    в каждом кластере хватило на N дней (N — rec_days_by_cat категории или rec_days), как «По спросу» на N дней.
+    skus — SKU или [{sku, box_size, multiple}] из формы. Возвращает {sku: {qty, days, category, need, step, warnings}}."""
+    rules = check_rules(rules if rules is not None else (profile or {}).get("calc_rules") or {})
+    path = path or db_path(profile)
+    shop, _ = pick_shop(path, profile)
+    saved = (profile or {}).get("products") or {}
+    given = {}                                  # из формы: [{sku, box_size, multiple}] или просто SKU
+    for x in skus or []:
+        x = x if isinstance(x, dict) else {"sku": x}
+        if str(x.get("sku") or "").isdigit():
+            given[str(x["sku"])] = {k: x[k] for k in ("box_size", "multiple") if x.get(k) is not None}
+    skus = list(given)
+    if not skus:
+        return {}
+    c = connect(path)
+    try:
+        cats = _cat_rows(c, shop)
+    finally:
+        c.close()
+    prods, cat = [], {}
+    for s in skus:
+        sp = dict(saved.get(s) or {}, **given[s])
+        cat[s] = category_of(cats, s, sp.get("name"))
+        prods.append({"sku": s, "qty": 0, "days": rec_days_for(rules, cat[s]), "name": sp.get("short") or s,
+                      "full_name": sp.get("name") or "", "box_size": sp.get("box_size"),
+                      "multiple": sp.get("multiple"), "buy_step": sp.get("buy_step"),
+                      "returns_factor": sp.get("returns_factor")})
+    r = plan(profile, prods, clusters, rules=rules, today=today, path=path)
+    out = {}
+    for x in r["products"]:
+        calc = x.get("calc") or {}
+        out[str(x["sku"])] = {"qty": x["qty"], "days": calc.get("days"), "need": calc.get("need"),
+                              "step": calc.get("step"), "category": cat.get(str(x["sku"])),
+                              "warnings": x.get("warnings") or []}
+    return out

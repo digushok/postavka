@@ -933,6 +933,74 @@ def api_find_new(b):
     return {"pick": pick, "options": options, "day": best}
 
 
+def latest_kind_cards(kind, cards):
+    """Последние созданные карточки вида kind (card / flash) с объёмом в названии: карточки самого свежего дня
+    создания = новая партия; по объёму — одна (с большим SKU), по возрастанию объёма."""
+    import newbatch as NB
+    xs = [dict(x, variant=NB.variant(x["name"])) for x in cards if NB.kind_of(x["name"]) == kind]
+    xs = [x for x in xs if x["variant"] and x.get("created")]
+    if not xs:
+        return {"day": None, "cards": []}
+    day = max(x["created"] for x in xs)
+    by_v = {}
+    for x in sorted((x for x in xs if x["created"] == day), key=lambda x: int(x["sku"])):
+        by_v[x["variant"]] = x
+    return {"day": day, "cards": sorted(by_v.values(), key=lambda x: NB.vol_gb(x["variant"]) or 0)}
+
+
+def api_latest_kind(b):
+    """«Новая партия»: последние созданные карточки выбранного вида (карты памяти / флешки) — предложить
+    поставку с ними. Ищет в Озоне; без связи — в справочнике товаров «Статистики Ozon» (dim_product)."""
+    kind = b.get("kind")
+    try:
+        cards = recent_cards()
+    except Exception:                       # Озон недоступен — справочник товаров «Статистики Ozon»
+        cards = db_recent_cards()
+    r = latest_kind_cards(kind, cards)
+    have = {str(s) for s in b.get("exclude") or []}
+    r["cards"] = [x for x in r["cards"] if x["sku"] not in have]
+    return r
+
+
+def db_recent_cards(limit=400):
+    import demand as DM
+    p = ST.get_profile()
+    try:
+        path = DM.db_path(p)
+        shop, _ = DM.pick_shop(path, p)
+        c = DM.connect(path)
+    except DM.DemandError:
+        return []
+    try:
+        if not DM._columns(c, "dim_product") >= {"sku", "name", "created_at"}:
+            return []
+        rows = c.execute("SELECT sku, name, offer_id, created_at FROM dim_product WHERE shop = ? AND sku IS NOT NULL "
+                         "ORDER BY created_at DESC LIMIT ?", (shop, limit)).fetchall()
+    except Exception:
+        return []
+    finally:
+        c.close()
+    return [{"sku": str(s), "name": n or "", "offer_id": o, "created": str(cr or "")[:10]} for s, n, o, cr in rows]
+
+
+def api_demand_recommend(b):
+    """Шаг 1: рекомендованное количество по SKU на N дней (N — по категории товара, Настройки)."""
+    import demand as DM
+    try:
+        return {"items": DM.recommend(ST.get_profile(), b.get("products") or [], b.get("clusters") or [])}
+    except DM.DemandError as e:
+        raise OzonError(str(e))
+
+
+def api_demand_categories(_):
+    """Настройки: категории товаров магазина (тип Озона из «Статистики Ozon») для дней рекомендации."""
+    import demand as DM
+    try:
+        return {"categories": DM.categories(ST.get_profile())}
+    except DM.DemandError as e:
+        raise OzonError(str(e))
+
+
 def api_batch_limit(b):
     """Озон пускает в кластер не всё: создать поставку на сколько пускает. labels: "new" — штрихкоды по
     новому составу, "plan" — штрихкоды на всё запланированное (грузоместа — всегда по заявке)."""
@@ -1239,7 +1307,7 @@ ROUTES = {
     "/api/batch/stop": api_batch_stop, "/api/batch/cancel": api_batch_cancel,
     "/api/batch/rebuild": api_batch_rebuild,
     "/api/batch/ack": api_batch_ack, "/api/matrix/import": api_matrix_import, "/api/batch/rename": api_batch_rename, "/api/product_label/upload": api_product_label_upload, "/api/batch/label_done": api_batch_label_done, "/api/batch/check_labels": api_batch_check_labels,
-    "/api/batch/relabel": api_batch_relabel, "/api/batch/replace": api_batch_replace, "/api/batch/retry": api_batch_retry, "/api/batch/limit": api_batch_limit, "/api/demand/status": api_demand_status, "/api/demand/settings": api_demand_settings, "/api/demand/plan": api_demand_plan, "/api/demand/groups": api_demand_groups, "/api/demand/bind": api_demand_bind, "/api/demand/top": api_demand_top, "/api/plan/overview": api_plan_overview, "/api/plan/manual": api_plan_manual, "/api/demand/newplan": api_demand_newplan, "/api/drafts": api_drafts, "/api/draft/save": api_draft_save, "/api/draft/load": api_draft_load, "/api/draft/delete": api_draft_delete, "/api/products/find_new": api_find_new, "/api/batch/delete": api_batch_delete,
+    "/api/batch/relabel": api_batch_relabel, "/api/batch/replace": api_batch_replace, "/api/batch/retry": api_batch_retry, "/api/batch/limit": api_batch_limit, "/api/demand/status": api_demand_status, "/api/demand/settings": api_demand_settings, "/api/demand/plan": api_demand_plan, "/api/demand/groups": api_demand_groups, "/api/demand/bind": api_demand_bind, "/api/demand/top": api_demand_top, "/api/plan/overview": api_plan_overview, "/api/plan/manual": api_plan_manual, "/api/demand/newplan": api_demand_newplan, "/api/drafts": api_drafts, "/api/draft/save": api_draft_save, "/api/draft/load": api_draft_load, "/api/draft/delete": api_draft_delete, "/api/products/find_new": api_find_new, "/api/products/latest_kind": api_latest_kind, "/api/demand/recommend": api_demand_recommend, "/api/demand/categories": api_demand_categories, "/api/batch/delete": api_batch_delete,
     "/api/export": api_export, "/api/import": api_import,
     "/api/legacy/find": api_legacy_find, "/api/legacy/import": api_legacy_import, "/api/batch/sync": api_batch_sync, "/api/open": api_open_folder,
 }
