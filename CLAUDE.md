@@ -59,7 +59,7 @@
   «Найти SKU» — `api_find_new` (последние карточки `/v3/product/list` + `/v3/product/info/list`, по объёму и дню создания).
 - Черновики формы на сервере: `storage.*_draft`, `/api/drafts`, `/api/draft/*`; у формы `D.draft_id` — автосохранение (`syncDraft`).
   Дальше по плану: мониторинг после запуска и бэктест.
-- `planning.py` — вкладка «Планирование» (2.19.0): `shop_plan` по магазину (товар — `plan_card` по кластерам, партия —
+- `planning.py` — вкладка «Планирование» (3.0.0): `shop_plan` по магазину (товар — `plan_card` по кластерам, партия —
   `plan_batch` по кривой образцов × k и по объёмам), `_finish` — статус/заказать до/разрыв, `todo` — «Что сделать сегодня»;
   `/api/plan/overview`, `/api/plan/manual` (`plan_manual` в магазине); настройки `plan_*` в `DEFAULT_RULES`.
   Заявки «Статистики Ozon» 1.9.0 — `supply_data`: поставка = (order_id, supply_id), JOIN состава по (shop, order_id,
