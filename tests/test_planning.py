@@ -423,3 +423,54 @@ def test_top_n_cards():
     assert items["s:777"]["top_rank"] is None and items["s:777"]["status"] == "red"
     assert all(t["key"] != "s:777" for t in PL.todo([r], T))
     assert {it["key"]: it["top_rank"] for it in r_all["items"]}["s:777"] == 2
+
+
+def test_plan_schedule_slots():
+    os.environ.setdefault("OZON_SUPPLIES_DATA", tempfile.mkdtemp())
+    import app as A
+    from datetime import datetime
+    assert A._plan_last_slot(datetime(2026, 12, 11, 6, 59)) == "2026-12-10 19:00"
+    assert A._plan_last_slot(datetime(2026, 12, 11, 7, 0)) == "2026-12-11 07:00"
+    assert A._plan_last_slot(datetime(2026, 12, 11, 23, 0)) == "2026-12-11 19:00"
+
+
+def test_plan_job_saves_result_and_progress():
+    """Фоновый расчёт: результат в DATA/plan/<id>.json, прогресс до 100%, по расписанию — только устаревшие."""
+    import time as _t
+    os.environ.setdefault("OZON_SUPPLIES_DATA", tempfile.mkdtemp())
+    import app as A
+    import storage as ST
+    T = date.today()
+    with tempfile.TemporaryDirectory() as d:
+        path = build_dj(d, T)
+        p = ST.new_profile("План")
+        p.update(ozon_data_db=path, ozon_data_shop="Discon")
+        ST.save_profile(p)
+        seen = []
+        assert A.start_plan_job([p["id"]], "тест")
+        assert not A.start_plan_job([p["id"]], "второй раз")          # уже идёт
+        for _ in range(200):
+            seen.append(A.PLAN_JOB["done"])
+            if not A.PLAN_JOB["running"]:
+                break
+            _t.sleep(0.05)
+        res = A._plan_cached(p["id"])
+        assert res and res["why"] == "тест" and res["shops"][0]["items"][0]["kind"] == "card"
+        assert A._plan_status()["done"] == 100 and not A.PLAN_JOB["running"]
+        ov = A.api_plan_overview({}) if ST.get_profile()["id"] == p["id"] else None
+        assert ov is None or ov["plan"]["computed_at"] == res["computed_at"]
+        # по расписанию: свежий расчёт не пересчитывается
+        started = []
+        orig = A.start_plan_job
+        A.start_plan_job = lambda pids, why: started.append(pids)
+        try:
+            res["computed_at"] = "2999-01-01 00:00"
+            ST._write(A._plan_file(p["id"]), res)
+            A.plan_tick()
+            assert all(p["id"] not in x for x in started)
+            res["computed_at"] = "2000-01-01 00:00"
+            ST._write(A._plan_file(p["id"]), res)
+            A.plan_tick()
+            assert any(p["id"] in x for x in started)
+        finally:
+            A.start_plan_job = orig

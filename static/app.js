@@ -2188,24 +2188,43 @@ const PL_ST = { red: "🔴", yellow: "🟡", green: "🟢" };
 const plD = (d) => (d ? dmy(d).slice(0, 5) : "—");
 const plN = (v, k = 1) => (v == null ? "—" : String(Math.round(v * 10 ** k) / 10 ** k).replace(".", ","));
 const plDiff = (a, b) => Math.round((new Date(b) - new Date(a)) / 864e5);
+let PL_POLL = null;
+// расчёт идёт в фоне (сам 2 раза в день или «Пересчитать»): сохранённый результат + полоса прогресса
 async function loadPlan(force) {
-  if (PLN && !force) return renderPlan();
-  $("#plTable").innerHTML = '<p class="muted">Считаю по «Статистике Ozon»…</p>';
+  clearTimeout(PL_POLL);
+  let r;
   try {
-    if (!(APP.clusters || []).length) { try { await loadClusters(); } catch (e) { /* без Озона — кластеры из базы */ } }
-    PLN = await api("/api/plan/overview", { profile: "all", clusters: (APP.clusters || []).map((c) => ({ id: c.id, name: c.name })) });
-  } catch (e) { $("#plTable").innerHTML = `<div class="banner err">${esc(e.message)}</div>`; return; }
-  const sel = $("#plShop"), was = sel.value || lsGet("plShop") || "all";
-  sel.innerHTML = `<option value="all">Все магазины</option>` + PLN.shops.map((s) => `<option value="${esc(s.profile_id)}">${esc(s.profile)}</option>`).join("");
-  sel.value = [...sel.options].some((o) => o.value === was) ? was : "all";
-  renderPlan();
+    if (force) await api("/api/plan/run", {});
+    r = await api("/api/plan/overview", {});
+  } catch (e) { $("#plInfo").innerHTML = `<div class="banner err">${esc(e.message)}</div>`; return; }
+  PLN = r.plan ? { ...r.plan, job: r.job } : null;
+  plProgress(r.job, !!r.plan);
+  if (PLN) renderPlan();
+  else { ["#plKpi", "#plTodo", "#plLines", "#plTop", "#plTable", "#plInfo"].forEach((x) => ($(x).innerHTML = "")); ["#plLinesCard", "#plTopCard"].forEach((x) => $(x).classList.add("hidden")); }
+  if (r.job.running) plWatch(r.job.started);
+}
+function plWatch(started) {
+  PL_POLL = setTimeout(async () => {
+    if (!$("#tab-plan") || $("#tab-plan").classList.contains("hidden")) return;   // ушли с вкладки — вернутся и запустят
+    let r;
+    try { r = await api("/api/plan/status", {}); } catch (e) { return plWatch(started); }
+    if (r.job.running) { plProgress(r.job, !!PLN); return plWatch(started); }
+    if (r.job.error) toast(r.job.error, true);
+    loadPlan(false);
+  }, 1000);
+}
+function plProgress(job, have) {
+  const when = PLN && PLN.computed_at ? `Посчитано ${dmy(PLN.computed_at.slice(0, 10)).slice(0, 5)} в ${PLN.computed_at.slice(11, 16)}` : "Ещё не считалось";
+  const auto = `сам считает в ${(job.times || []).join(" и ")} по Москве`;
+  $("#plRefresh").disabled = !!job.running;
+  $("#plStatus").innerHTML = job.running
+    ? `<div class="pl-run"><div class="row" style="margin:0;justify-content:space-between"><span>Считаю по «Статистике Ozon»${job.what ? ` — ${esc(job.what)}` : ""}…</span><b>${job.done}%</b></div><div class="progress"><i style="width:${Math.max(2, job.done)}%"></i></div>${have ? `<div class="muted small">Пока показан прошлый расчёт. ${when}.</div>` : ""}</div>`
+    : `<span class="muted small">${when}; ${auto}.</span>`;
 }
 $("#plRefresh").onclick = () => loadPlan(true);
-$("#plShop").onchange = () => { lsSet("plShop", $("#plShop").value); renderPlan(); };
 function plItems() {
-  const f = $("#plShop").value;
   const out = [];
-  for (const s of PLN.shops) if (f === "all" || s.profile_id === f) for (const it of s.items) out.push([it, s]);
+  for (const s of PLN.shops) for (const it of s.items) out.push([it, s]);
   out.sort((a, b) => (a[0].order_by || "9999").localeCompare(b[0].order_by || "9999") || ({ red: 0, yellow: 1, green: 2 }[a[0].status] - { red: 0, yellow: 1, green: 2 }[b[0].status]));
   return out;
 }
@@ -2236,8 +2255,7 @@ const PL_DAYS = 42, PL_LINE_DAYS = 21;
 const plCap = (t) => (!t ? "" : t.length <= 3 ? t.toUpperCase() : t[0].toUpperCase() + t.slice(1));
 function renderPlan() {
   if (!PLN) return;
-  const f = $("#plShop").value;
-  const shops = PLN.shops.filter((s) => f === "all" || s.profile_id === f);
+  const shops = PLN.shops;
   const noSup = shops.filter((s) => !s.error && s.supply_orders === false);
   $("#plInfo").innerHTML = (noSup.length ? `<div class="banner" style="margin:0 0 8px">Обновите «Статистику Ozon» до 1.9 — будут даты прибытия поставок и срок доставки по кластерам (сейчас «в пути» — без даты, срок — ${esc((noSup[0].rules || {}).lead_time_days ?? 7)} дн. из настроек)${shops.length > 1 ? `: ${noSup.map((s) => esc(s.profile)).join(", ")}` : ""}.</div>` : "") + shops.map((s) => s.error ? `<div class="banner warn" style="margin:0 0 8px">${esc(s.profile)}: ${esc(s.error)}</div>`
     : `<div>${esc(s.profile)} («Статистика Ozon»: ${esc(s.shop)}): остатки на ${esc(dmy(s.stock_date) || "—")}${(s.warnings || []).map((w) => ` · <span class="warn-text">${esc(w)}</span>`).join("")}</div>`).join("");
@@ -2253,7 +2271,7 @@ function renderPlan() {
     ["green", n("green"), "в порядке", "запаса хватает"],
     ["way", way, "едет поставок", "заявки с датой приезда и записанные вручную"],
   ].map(([c, v, t, h]) => `<div class="pl-k pl-k-${c}" title="${esc(h)}"><b>${v}</b><span>${c === "way" ? "🚚" : PL_ST[c]} ${t}</span></div>`).join("") : "";
-  const todo = (PLN.todo || []).filter((t) => f === "all" || t.profile_id === f);
+  const todo = PLN.todo || [];
   $("#plTodo").innerHTML = todo.length ? `<div class="banner ${todo.some((t) => t.status === "red") ? "err" : "warn"}" style="margin:12px 0 0"><b>Что сделать сегодня</b><ul style="margin:6px 0 0">${todo.map((t) => `<li>${PL_ST[t.status]} <a class="link" data-plk="${esc(t.key)}" data-plp="${esc(t.profile_id)}">${esc(t.title)}</a>${PLN.shops.length > 1 ? ` <span class="muted small">${esc(t.shop)}</span>` : ""}: ${esc(t.text)}</li>`).join("")}</ul></div>`
     : (rows.length ? `<div class="banner" style="margin:12px 0 0">🟢 Срочного ничего: у всех товаров «Отправить до» дальше чем через ${esc(warnD)} дн.</div>` : "");
   // линейки
@@ -2427,7 +2445,7 @@ function planCard(it, sp) {
   const save = async (del) => {
     try { await api("/api/plan/manual", { profile_id: sp.profile_id, key: it.key, date: del ? "" : $("#plmDate").value, qty: $("#plmQty").value, note: $("#plmNote").value, cluster: $("#plmCl") ? $("#plmCl").value : "" }); }
     catch (e) { return toast(e.message, true); }
-    $("#modal").classList.add("hidden"); toast(del ? "Убрано" : "Сохранено"); await loadState(); loadPlan(true);
+    $("#modal").classList.add("hidden"); toast(del ? "Убрано" : "Сохранено — пересчитываю"); await loadState(); loadPlan(true);
   };
   $("#plmSave").onclick = () => ($("#plmDate").value ? save(false) : toast("Укажите дату", true));
   if ($("#plmDel")) $("#plmDel").onclick = () => save(true);
@@ -2459,5 +2477,5 @@ $("#plSave").onclick = () => {
   const r = { plan_buffer_days: v("#plB"), plan_warn_days: v("#plW"), plan_frozen_days: v("#plF"), plan_low_units: v("#plL"), plan_next_batch_pct: v("#plP"), plan_top_n: v("#plN"), plan_top_days: v("#plND") };
   if (Object.values(r).some((x) => !(x >= 0)) || !(r.plan_next_batch_pct >= 1 && r.plan_next_batch_pct <= 100) || !(r.plan_top_days >= 1)) return toast("Нужны целые числа не меньше 0 (процент — от 1 до 100)", true);
   PLN = null;
-  saveDemand({ rules: { ...DM.rules, ...r }, why: "Настройки → Планирование" });
+  saveDemand({ rules: { ...DM.rules, ...r }, why: "Настройки → Планирование" }).then(() => api("/api/plan/run", {})).catch(() => {});
 };

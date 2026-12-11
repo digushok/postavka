@@ -825,35 +825,140 @@ def _plan_inbound(pid, today):
     return out
 
 
-def api_plan_overview(b):
-    """Планирование: все магазины (или один) — когда кончится товар, когда отправлять следующую поставку."""
+# ---------------- Планирование: расчёт в фоне, сохранённый результат, полоса прогресса
+PLAN_TIMES = ("07:00", "19:00")            # сам считает 2 раза в день, по Москве
+PLAN_JOB = {"running": False, "done": 0.0, "profiles": [], "what": "", "started": None, "finished": None,
+            "error": None}
+PLAN_LOCK = threading.Lock()
+
+
+def _msk_now():
+    from datetime import datetime, timezone
+    return datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(hours=3)
+
+
+def _plan_file(pid):
+    return os.path.join(ST.DATA, "plan", f"{pid}.json")
+
+
+def _plan_cached(pid):
+    try:
+        with open(_plan_file(pid), "r", encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def _plan_one(p, today, progress=None):
+    """Планирование одного магазина «Поставок» → {today, computed_at, shops: [sp], todo}."""
     import demand as DM
     import planning as PL
-    today = date.today()
-    d = ST.load_profiles()
+    try:
+        path = DM.db_path(p)
+        DM.pick_shop(path, p)
+        sp = PL.shop_plan(p, None, p.get("plan_manual") or {}, _plan_inbound(p["id"], today), today=today,
+                          path=path, progress=progress)
+    except DM.DemandError as e:
+        sp = {"profile_id": p["id"], "profile": p.get("name"), "error": str(e), "items": []}
+    for it in sp.get("items", []):                   # функции прогноза не сохраняются
+        for k in [k for k, v in it.items() if callable(v)]:
+            it.pop(k)
+    return {"today": today.isoformat(), "computed_at": _msk_now().strftime("%Y-%m-%d %H:%M"), "shops": [sp],
+            "todo": PL.todo([sp] if not sp.get("error") else [], today)}
+
+
+def _plan_job(pids, why):
+    """Считает «Планирование» магазинов pids по очереди, результат — в DATA/plan/<id>.json."""
+    try:
+        profs = [p for p in ST.load_profiles()["profiles"] if p["id"] in pids]
+        today = _msk_now().date()
+        for i, p in enumerate(profs):
+            PLAN_JOB["what"] = p.get("name") or ""
+
+            def prog(done, total, i=i):
+                PLAN_JOB["done"] = (i + (done / total if total else 1)) / len(profs)
+            try:
+                res = _plan_one(p, today, prog)
+            except Exception as e:                   # один магазин не должен ронять остальные
+                traceback.print_exc()
+                res = {"today": today.isoformat(), "computed_at": _msk_now().strftime("%Y-%m-%d %H:%M"), "todo": [],
+                       "shops": [{"profile_id": p["id"], "profile": p.get("name"), "items": [],
+                                  "error": f"Ошибка расчёта: {e}"}]}
+            res["why"] = why
+            ST._write(_plan_file(p["id"]), res)
+            PLAN_JOB["done"] = (i + 1) / len(profs)
+    except Exception as e:
+        traceback.print_exc()
+        PLAN_JOB["error"] = str(e)
+    finally:
+        PLAN_JOB.update(running=False, finished=_msk_now().strftime("%Y-%m-%d %H:%M"))
+
+
+def start_plan_job(pids, why):
+    """Запускает расчёт в фоне; уже идёт — ничего не делает. → True, если запущен."""
+    with PLAN_LOCK:
+        if PLAN_JOB["running"] or not pids:
+            return False
+        PLAN_JOB.update(running=True, done=0.0, profiles=list(pids), what="", error=None,
+                        started=_msk_now().strftime("%Y-%m-%d %H:%M"), finished=None)
+    threading.Thread(target=_plan_job, args=(list(pids), why), daemon=True, name="plan").start()
+    return True
+
+
+def _plan_last_slot(now):
+    """Последнее время по расписанию (PLAN_TIMES, МСК), которое уже наступило: «ГГГГ-ММ-ДД ЧЧ:ММ»."""
+    today = now.strftime("%Y-%m-%d")
+    past = [t for t in PLAN_TIMES if t <= now.strftime("%H:%M")]
+    if past:
+        return f"{today} {past[-1]}"
+    return f"{(now - timedelta(days=1)).strftime('%Y-%m-%d')} {PLAN_TIMES[-1]}"
+
+
+def plan_tick():
+    """Раз в минуту: магазины, у которых расчёт старше последнего времени по расписанию (или его нет), — пересчитать.
+    Так и после перезапуска программы недостающий расчёт делается сам."""
+    slot = _plan_last_slot(_msk_now())
+    stale = [p["id"] for p in ST.load_profiles()["profiles"]
+             if (_plan_cached(p["id"]) or {}).get("computed_at", "") < slot]
+    if stale:
+        start_plan_job(stale, "по расписанию")
+
+
+def start_plan_watch(every=60):
+    def loop():
+        time.sleep(5)
+        while not W.SHUTTING_DOWN.is_set():
+            try:
+                plan_tick()
+            except Exception:
+                traceback.print_exc()
+            W.SHUTTING_DOWN.wait(every)
+    threading.Thread(target=loop, daemon=True, name="plan-watch").start()
+
+
+def _plan_status():
+    return dict(PLAN_JOB, done=round(PLAN_JOB["done"] * 100), times=list(PLAN_TIMES))
+
+
+def api_plan_overview(b):
+    """Планирование магазина, выбранного сверху: сохранённый результат + идёт ли расчёт (полоса прогресса).
+    Результата ещё нет — расчёт запускается."""
     cur = ST.get_profile()
-    want = b.get("profile") or "all"
-    profs = [p for p in d["profiles"] if bool(p.get("demo")) == bool(cur.get("demo"))] if want == "all" else \
-        [p for p in d["profiles"] if p["id"] == want]
-    shops, seen = [], set()
-    for p in profs:
-        try:
-            path = DM.db_path(p)
-            shop, _ = DM.pick_shop(path, p)
-        except DM.DemandError as e:
-            shops.append({"profile_id": p["id"], "profile": p.get("name"), "error": str(e), "items": []})
-            continue
-        if (path, shop) in seen:
-            continue
-        seen.add((path, shop))
-        try:
-            sp = PL.shop_plan(p, b.get("clusters") if p["id"] == cur["id"] else None, p.get("plan_manual") or {},
-                              _plan_inbound(p["id"], today), today=today, path=path)
-        except DM.DemandError as e:
-            sp = {"profile_id": p["id"], "profile": p.get("name"), "error": str(e), "items": []}
-        shops.append(sp)
-    return {"today": today.isoformat(), "shops": shops, "todo": PL.todo([x for x in shops if not x.get("error")], today),
-            "profiles": [{"id": p["id"], "name": p.get("name")} for p in profs]}
+    res = _plan_cached(cur["id"])
+    if res is None and not PLAN_JOB["running"]:
+        start_plan_job([cur["id"]], "первый расчёт")
+    return {"plan": res, "job": _plan_status(), "profile_id": cur["id"]}
+
+
+def api_plan_run(b):
+    """«Пересчитать» — сейчас, только выбранный магазин."""
+    cur = ST.get_profile()
+    started = start_plan_job([cur["id"]], "вручную")
+    return {"started": started, "job": _plan_status()}
+
+
+def api_plan_status(b):
+    return {"job": _plan_status()}
 
 
 def api_plan_manual(b):
@@ -1387,7 +1492,7 @@ ROUTES = {
     "/api/batch/stop": api_batch_stop, "/api/batch/cancel": api_batch_cancel,
     "/api/batch/rebuild": api_batch_rebuild,
     "/api/batch/ack": api_batch_ack, "/api/matrix/import": api_matrix_import, "/api/batch/rename": api_batch_rename, "/api/product_label/upload": api_product_label_upload, "/api/batch/label_done": api_batch_label_done, "/api/batch/check_labels": api_batch_check_labels,
-    "/api/batch/relabel": api_batch_relabel, "/api/batch/replace": api_batch_replace, "/api/batch/retry": api_batch_retry, "/api/batch/limit": api_batch_limit, "/api/demand/status": api_demand_status, "/api/demand/settings": api_demand_settings, "/api/demand/plan": api_demand_plan, "/api/demand/groups": api_demand_groups, "/api/demand/bind": api_demand_bind, "/api/demand/top": api_demand_top, "/api/plan/overview": api_plan_overview, "/api/plan/manual": api_plan_manual, "/api/demand/newplan": api_demand_newplan, "/api/drafts": api_drafts, "/api/draft/save": api_draft_save, "/api/draft/load": api_draft_load, "/api/draft/delete": api_draft_delete, "/api/products/find_new": api_find_new, "/api/products/latest_kind": api_latest_kind, "/api/demand/recommend": api_demand_recommend, "/api/demand/categories": api_demand_categories, "/api/batch/delete": api_batch_delete,
+    "/api/batch/relabel": api_batch_relabel, "/api/batch/replace": api_batch_replace, "/api/batch/retry": api_batch_retry, "/api/batch/limit": api_batch_limit, "/api/demand/status": api_demand_status, "/api/demand/settings": api_demand_settings, "/api/demand/plan": api_demand_plan, "/api/demand/groups": api_demand_groups, "/api/demand/bind": api_demand_bind, "/api/demand/top": api_demand_top, "/api/plan/overview": api_plan_overview, "/api/plan/run": api_plan_run, "/api/plan/status": api_plan_status, "/api/plan/manual": api_plan_manual, "/api/demand/newplan": api_demand_newplan, "/api/drafts": api_drafts, "/api/draft/save": api_draft_save, "/api/draft/load": api_draft_load, "/api/draft/delete": api_draft_delete, "/api/products/find_new": api_find_new, "/api/products/latest_kind": api_latest_kind, "/api/demand/recommend": api_demand_recommend, "/api/demand/categories": api_demand_categories, "/api/batch/delete": api_batch_delete,
     "/api/export": api_export, "/api/import": api_import,
     "/api/legacy/find": api_legacy_find, "/api/legacy/import": api_legacy_import, "/api/batch/sync": api_batch_sync, "/api/open": api_open_folder,
 }
@@ -1537,6 +1642,7 @@ def serve_server_mode(port):
     migrate_clusters()
     _mark_interrupted()
     W.start_slot_watch()
+    start_plan_watch()
     global SERVER
     SERVER = ThreadingHTTPServer((host, port), H)
     SERVER.daemon_threads = True
@@ -1602,6 +1708,7 @@ def main():
         return
     _mark_interrupted()
     W.start_slot_watch()
+    start_plan_watch()
     srv = None
     for p in range(port, port + 20):
         try:

@@ -464,6 +464,8 @@ body.server #bFolder, body.server #bLabelsFolder { display: none !important; }
 .pl-sw { display: inline-block; width: 18px; height: 9px; border-radius: 2px; background: var(--ok); opacity: .35; vertical-align: middle; }
 .pl-sw.gap { background: repeating-linear-gradient(45deg, var(--err), var(--err) 2px, #fff 2px, #fff 4px); opacity: .6; }
 #plTableBox summary { cursor: pointer; }
+.pl-run { display: flex; flex-direction: column; gap: 6px; padding: 12px 14px; border-radius: var(--r-md); background: var(--accent-soft); }
+.pl-run .progress { margin: 0; }
 .pl-chart { width: 100%; height: auto; display: block; margin: 4px 0 10px; }
 
 .bc-row.bc-drop, .card.bc-drop { outline: 2px dashed #5b4dfa; outline-offset: 2px; background: rgba(91, 77, 250, .06); }
