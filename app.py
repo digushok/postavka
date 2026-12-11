@@ -623,16 +623,96 @@ def api_batch_relayout(b):
         raise OzonError("Нет такой партии")
     if bt.get("phase") == "cancelling":
         raise OzonError("Сейчас отменяются заявки — дождитесь окончания")
-    lay = {str(k): [[int(n), int(q)] for n, q in v if int(n) > 0 and int(q) > 0] for k, v in (b.get("layout") or {}).items()}
+    lay = _parse_layout(b.get("layout"))
     s = next((x for x in bt["shipments"] if W.skey(x) == str(b["key"]) and not x.get("cancelled")), None)
     if not s:
         raise OzonError("Поставка не найдена")
-    if not any(lay.values()):
+    if not lay:
         raise OzonError("В поставке не осталось ни одной коробки")
-    W.RELAYOUT.setdefault(b["id"], []).append((str(b["key"]), lay))
+    units = sum(P.layout_total(v) for v in lay.values())
+    if units > 5000:
+        raise OzonError(f"{units} шт — Озон принимает не больше 5000 шт в одной поставке")
+    prods = _new_products(bt, lay)
+    W.RELAYOUT.setdefault(b["id"], []).append((str(b["key"]), lay, prods))
     if W.is_running(b["id"]):
         return {"queued": True}
     if bt.get("phase") in ("done", "cancelled"):
+        bt["phase"] = "partial"
+        ST.save_batch(pid, bt)
+    W.start(pid, b["id"])
+    return {"started": True}
+
+
+def _parse_layout(raw):
+    """{sku: [[коробок, шт], …]} без пустых строк и товаров."""
+    out = {}
+    for k, v in (raw or {}).items():
+        sku = str(k).strip()
+        rows = [[int(n), int(q)] for n, q in v or [] if int(n) > 0 and int(q) > 0]
+        if rows:
+            if not sku.isdigit():
+                raise OzonError(f"SKU «{sku}» — должны быть только цифры")
+            out[sku] = rows
+    return out
+
+
+def _new_products(bt, lay):
+    """Сведения о товарах раскладки, которых ещё нет в партии: из настроек магазина, иначе из Озона."""
+    have = {p["sku"] for p in bt["products"]}
+    new = [k for k in lay if k not in have]
+    if not new:
+        return {}
+    prof = ST.get_profile()["products"]
+    miss = [k for k in new if not (prof.get(k) or {}).get("offer_id")]
+    found = lookup_products(miss) if miss else {}
+    out, bad = {}, []
+    for k in new:
+        saved, f = prof.get(k) or {}, found.get(k) or {}
+        offer = saved.get("offer_id") or f.get("offer_id")
+        if not offer:
+            bad.append(k)
+            continue
+        out[k] = {"offer_id": offer, "name": saved.get("name") or f.get("name") or k,
+                  "short": saved.get("short") or "", "box_size": saved.get("box_size")}
+    if bad:
+        raise OzonError("Озон не нашёл товары с SKU: " + ", ".join(bad))
+    return out
+
+
+def api_batch_new_supply(b):
+    """Новая поставка в партию: кластер + товары по коробкам. Программа создаёт заявку (таймслот — как у партии
+    или ближайший к нему; или без таймслота), грузоместа и этикетки, как у остальных поставок партии."""
+    pid = ST.get_profile()["id"]
+    bt = ST.load_batch(pid, b["id"])
+    if not bt:
+        raise OzonError("Нет такой партии")
+    if bt.get("phase") in ("cancelling", "cancelled"):
+        raise OzonError("Партия отменена — добавлять в неё нельзя")
+    if bt.get("phase") in ("new", "drafts", "await_slot"):
+        raise OzonError("Партия ещё не создала заявки — сначала дождитесь выбора таймслота")
+    cid = str(b.get("cluster_id") or "").strip()
+    if not cid:
+        raise OzonError("Выберите кластер")
+    name = (b.get("name") or b.get("cluster_name") or cid).strip()
+    lay = _parse_layout(b.get("layout"))
+    if not lay:
+        raise OzonError("Добавьте хотя бы один товар")
+    items = {k: P.layout_total(v) for k, v in lay.items()}
+    if sum(items.values()) > 5000:
+        raise OzonError(f"{name}: {sum(items.values())} шт — Озон принимает не больше 5000 шт в одной поставке")
+    prods = _new_products(bt, lay)
+    boxes, n = [], 0
+    for sku, rows in lay.items():
+        for q in P.layout_boxes(rows):
+            n += 1
+            boxes.append({"key": f"n{n:03d}-{sku}-{q}", "sku": sku, "qty": int(q)})
+    s = {"cluster_id": cid, "name": name, "cluster_name": b.get("cluster_name") or name, "items": items,
+         "boxes": boxes, "status": "new", "error": None, "warn": [], "added": True,
+         "want_noslot": bool(b.get("noslot")) or bt.get("mode") == "none"}
+    W.NEWSUP.setdefault(b["id"], []).append((s, prods))
+    if W.is_running(b["id"]):
+        return {"queued": True}
+    if bt.get("phase") in ("done", "cancelled", "error", "stopped"):
         bt["phase"] = "partial"
         ST.save_batch(pid, bt)
     W.start(pid, b["id"])
@@ -1304,6 +1384,7 @@ ROUTES = {
     "/api/dropoff/resolve": api_dropoff_resolve, "/api/dropoff/fav": api_dropoff_fav,
     "/api/products": api_products, "/api/plan": api_plan, "/api/batch/create": api_batch_create, "/api/batches": api_batches,
     "/api/batch": api_batch, "/api/batch/slot": api_batch_slot, "/api/batch/resume": api_batch_resume, "/api/batch/add_supply": api_batch_add_supply, "/api/batch/merge": api_batch_merge, "/api/batch/relayout": api_batch_relayout,
+    "/api/batch/new_supply": api_batch_new_supply,
     "/api/batch/stop": api_batch_stop, "/api/batch/cancel": api_batch_cancel,
     "/api/batch/rebuild": api_batch_rebuild,
     "/api/batch/ack": api_batch_ack, "/api/matrix/import": api_matrix_import, "/api/batch/rename": api_batch_rename, "/api/product_label/upload": api_product_label_upload, "/api/batch/label_done": api_batch_label_done, "/api/batch/check_labels": api_batch_check_labels,

@@ -60,7 +60,8 @@ def skey(s):
 REPLACE = {}                 # batch_id -> [(ключ, новый cluster_id, название, повтор?)] — замены во время работы
 ADD = {}                     # batch_id -> [(поставки, товары)] — добавленные по номеру во время работы
 MERGE = {}                   # batch_id -> [(ключ несозданной, ключ поставки-получателя, "keep"|"sum")]
-RELAYOUT = {}                # batch_id -> [(ключ поставки, {sku: [[коробок, шт], …]})] — свои коробки
+RELAYOUT = {}                # batch_id -> [(ключ поставки, {sku: [[коробок, шт], …]}, {sku: товар})] — свои коробки / состав
+NEWSUP = {}                  # batch_id -> [(поставка, {sku: товар})] — новая поставка, созданная из партии
 LIMIT = {}                   # batch_id -> [(ключ поставки, "new"|"plan")] — создать на сколько пускает Озон
 
 
@@ -391,7 +392,11 @@ class Run:
     def take_slot(self, available, who=None):
         """Берёт выбранный таймслот, а если его нет — ближайший (лучше позже, чем раньше).
         Взятый слот становится общим для всех следующих поставок партии."""
-        want = self.batch["chosen_slot"]
+        want = self.batch.get("chosen_slot")
+        if not want:                          # у партии нет общего слота — ближайший свободный
+            if not available:
+                raise NoSlots(self.no_slots_text())
+            return sorted(available, key=lambda x: S.parse(x[0]))[0]
         keys = {S.key(x) for x in available}
         if S.key(want) in keys:
             return want
@@ -461,8 +466,11 @@ class Run:
         """Режим «Без таймслота»: заявки сразу без слота, слоты у Озона даже не запрашиваются."""
         return self.batch.get("mode") == "none"
 
-    def supply_fn(self):
-        return self.create_supply_noslot if self.no_slot_mode() else self.create_supply
+    def supply_fn(self, s=None):
+        """Как создавать заявку: у партии «Без таймслота» или у поставки, добавленной «без таймслота», — без слота."""
+        if self.no_slot_mode() or (s is not None and s.get("want_noslot")):
+            return self.create_supply_noslot
+        return self.create_supply
 
     def slot_summary(self):
         act = self.active()
@@ -667,9 +675,9 @@ class Run:
                 self.log(str(e), lvl="error")
                 continue
             queue.append((skey(s), None, None, "limit"))
-        for key, lay in RELAYOUT.pop(self.bid, []):
+        for key, lay, prods in RELAYOUT.pop(self.bid, []):
             try:
-                if self.relayout(key, lay):
+                if self.relayout(key, lay, prods):
                     started = True
             except OzonError as e:
                 if self.stop.is_set():
@@ -689,6 +697,11 @@ class Run:
                 self.save()
                 self.pipe_add(s)
                 started = True
+        for s, prods in NEWSUP.pop(self.bid, []):
+            add_new_supply(self.batch, s, prods)
+            self.log(f"Новая поставка: {sum(s['items'].values())} шт, {len(s['boxes'])} кор."
+                     + (", без таймслота" if s.get("want_noslot") else ""), s)
+            queue.append((skey(s), None, None, "limit"))   # «limit» — состав готов, только создать заявку
         for key, cid, name, retry in queue:
             try:
                 if retry == "limit":            # состав уже урезан apply_limit — только создать заявку
@@ -702,9 +715,11 @@ class Run:
             self.failed_now.discard(skey(s))
             self.save()
             multi_pending = self.batch.get("multi") and not (self.batch.get("order") or {}).get("order_id")
-            ready = self.batch.get("chosen_slot") or (self.batch.get("mode") in ("auto", "none") and not self.batch.get("multi"))
+            ready = (self.batch.get("chosen_slot") or s.get("want_noslot")
+                     or (self.batch.get("mode") in ("auto", "none") and not self.batch.get("multi"))
+                     or (self.batch.get("multi") and (self.batch.get("order") or {}).get("order_id")))
             if ready and not multi_pending:
-                self.safe(s, self.supply_fn())
+                self.safe(s, self.supply_fn(s))
                 if s.get("order_id"):
                     self.pipe_add(s)
                     started = True
@@ -803,12 +818,14 @@ class Run:
         self.pipe_add(dst)
         return True
 
-    def relayout(self, key, lay):
+    def relayout(self, key, lay, prods=None):
         """Свои коробки у поставки: новый список грузомест по раскладке. Заявка уже создана — меняем
-        состав в Озоне (если изменилось количество) и создаём грузоместа заново."""
+        состав в Озоне (если изменилось количество, добавлен или убран товар) и создаём грузоместа заново.
+        prods — сведения о товарах, которых ещё нет в партии (добавлены в поставку)."""
         s = next((x for x in self.batch["shipments"] if skey(x) == key and not x.get("cancelled")), None)
         if not s:
             raise OzonError("Поставка не найдена")
+        add_products(self.batch, prods or {})
         items, boxes, n = {}, [], 0
         for sku, rows in lay.items():
             for q in P.layout_boxes(rows):
@@ -822,6 +839,13 @@ class Run:
         s.setdefault("relayouts", []).append({"at": time.strftime("%d.%m %H:%M"), "layout": lay})
         if s.get("order_id") and changed_qty:
             self.update_content(s, items)              # не удалось — ошибка, коробки не меняются
+        names = {p["sku"]: (p.get("short") or p.get("name") or p["sku"]) for p in self.batch["products"]}
+        old = {k: int(v) for k, v in s["items"].items() if int(v) > 0}
+        diff = [f"+{names.get(k, k)}" for k in items if k not in old] + [f"−{names.get(k, k)}" for k in old if k not in items]
+        if diff:
+            txt += " (" + ", ".join(diff) + ")"
+        for p in self.batch["products"]:                # итог по товару — сумма по поставкам
+            p["qty"] = int(p.get("qty") or 0) + int(items.get(p["sku"], 0)) - old.get(p["sku"], 0)
         s["items"], s["boxes"] = items, boxes
         for f in ("items_orig", "boxes_orig", "items_plan", "boxes_plan"):
             s.pop(f, None)
@@ -843,14 +867,41 @@ class Run:
         body = {"order_id": int(s["order_id"]), "supply_id": int(s["supply_id"]),
                 "items": [{"sku": int(k), "quantity": int(v), "quant": 1} for k, v in items.items() if int(v) > 0]}
         r = self.api.post("/v1/supply-order/content/update", body)
-        errs = r.get("errors") or r.get("error_reasons") or []
+        errs = [e for e in r.get("errors") or r.get("error_reasons") or [] if e != "UNSPECIFIED"]
         if errs and not r.get("operation_id"):
-            raise OzonError("Состав не изменён: " + ", ".join(map(str, errs)))
+            raise OzonError("Состав не изменён: " + _content_errors(errs))
         st = self.api.poll("/v1/supply-order/content/update/status", {"operation_id": r["operation_id"]},
                            lambda x: str(x.get("status") or "").upper() not in ("", "IN_PROGRESS", "UNSPECIFIED"),
                            interval=3, timeout=300)
         if "SUCCESS" not in str(st.get("status") or "").upper():
-            raise OzonError("Состав не изменён: " + ", ".join(map(str, st.get("errors") or [st.get("status")])))
+            errs = [e for e in st.get("errors") or [] if e != "UNSPECIFIED"]
+            det = st.get("error_details") or {}
+            errs += [c for c in det.get("code") or [] if c not in errs]
+            txt = _content_errors(errs or [st.get("status")])
+            if det.get("items_quantity_limit") is not None:
+                txt += f" (можно изменить ещё на {det['items_quantity_limit']} шт)"
+            if "SUPPLY_CONTENT_NOT_VALID" in errs and st.get("new_bundle_id"):
+                txt += self.content_rejected(s, st["new_bundle_id"])
+            raise OzonError("Состав не изменён: " + txt)
+
+    def content_rejected(self, s, bundle_id):
+        """Какие товары склад не принял (/v1/supply-order/content/update/validation) — для текста ошибки."""
+        try:
+            r = self.api.post("/v1/supply-order/content/update/validation",
+                              {"new_bundle_id": str(bundle_id), "supply_id": int(s["supply_id"])})
+        except OzonError:
+            return ""
+        va = r.get("validated_assortment") or {}
+        bad = va.get("rejected_items") or va.get("declined_items") or []
+        names = {p["sku"]: (p.get("short") or p.get("name") or p["sku"]) for p in self.batch["products"]}
+        parts = [names.get(str(x.get("sku")), x.get("name") or str(x.get("sku"))) for x in bad]
+        errs = [e for e in r.get("editing_errors") or [] if e not in ("UNSPECIFIED",)]
+        out = ""
+        if parts:
+            out += ". Склад не принимает: " + ", ".join(parts)
+        if errs:
+            out += ". " + _content_errors(errs)
+        return out
 
     def recreate_order(self, s, items, boxes):
         """Отменяет заявку поставки и готовит её к созданию заново с новым составом."""
@@ -1390,7 +1441,7 @@ class Run:
             if auto and not self.draft_alive(s):
                 self.idle_until("/v1/draft/crossdock/create")
             self.idle_until("/v2/draft/supply/create")     # пока ждём лимит — двигаем конвейер
-            if self.no_slot_mode():
+            if self.no_slot_mode() or s.get("want_noslot"):
                 self.safe(s, self.create_supply_noslot)
             else:
                 self.safe(s, self.create_supply, later)
@@ -1532,13 +1583,15 @@ class Run:
                          f"выберите таймслот в кабинете Озона", lvl="warn")
 
         live = [s for s in ships if s.get("order_id")]
-        if any(not s.get("supply_id") for s in live):
+        # номера поставок общей заявки; у отдельных заявок (замена кластера, «+ Новая поставка») — в конвейере
+        mine = [s for s in live if str(s["order_id"]) == str(M["order_id"])]
+        if any(not s.get("supply_id") for s in mine):
             try:
-                self.fetch_order(M["order_id"], live)
+                self.fetch_order(M["order_id"], mine)
             except OzonError as e:
                 if self.stop.is_set():
                     raise
-                for s in live:
+                for s in mine:
                     if not s.get("supply_id"):
                         self.set(s, "error", str(e))
 
@@ -1546,7 +1599,7 @@ class Run:
         self.save()
         for s in self.active():                  # заменённые кластеры — отдельными заявками
             if not s.get("order_id") and s["status"] == "new" and not s.get("excluded"):
-                self.safe(s, self.create_supply)
+                self.safe(s, self.supply_fn(s))
                 if s.get("order_id"):
                     live.append(s)
         self.take_replacements()
@@ -1732,7 +1785,8 @@ def start(pid, bid):
         finally:
             if r:
                 r._apilog.close()
-            if (REPLACE.get(bid) or ADD.get(bid) or MERGE.get(bid) or RELAYOUT.get(bid)) and not stop.is_set():
+            if (REPLACE.get(bid) or ADD.get(bid) or MERGE.get(bid) or RELAYOUT.get(bid) or NEWSUP.get(bid)) \
+                    and not stop.is_set():
                 # замену выбрали, когда работа уже заканчивалась — запускаем ещё раз
                 threading.Timer(0.3, lambda: start(pid, bid)).start()
 
@@ -2155,6 +2209,34 @@ def merge_import(batch, ships, prods):
     return out
 
 
+def add_products(batch, prods):
+    """Товары, которых ещё нет в партии (добавлены в поставку), — в список товаров партии (qty 0)."""
+    have = {p["sku"] for p in batch["products"]}
+    for sku, v in (prods or {}).items():
+        if str(sku) in have:
+            continue
+        batch["products"].append({"sku": str(sku), "qty": 0, "name": v.get("name") or str(sku),
+                                  "short": v.get("short") or "", "offer_id": v.get("offer_id"),
+                                  "box_size": v.get("box_size")})
+        have.add(str(sku))
+
+
+def add_new_supply(batch, s, prods):
+    """Новая поставка, созданная из партии: уникальный ключ, товары партии, журнал."""
+    add_products(batch, prods)
+    taken = {skey(x) for x in batch["shipments"]}
+    key, n = str(s["cluster_id"]), 2
+    while key in taken:
+        key, n = f"{s['cluster_id']}#{n}", n + 1
+    s["key"] = key
+    by_sku = {p["sku"]: p for p in batch["products"]}
+    for sku, q in s["items"].items():
+        by_sku[sku]["qty"] = int(by_sku[sku].get("qty") or 0) + int(q)
+    s.setdefault("warn", []).append("Добавлена из программы после создания партии")
+    batch["shipments"].append(s)
+    return s
+
+
 def start_cancel(pid, bid, cluster_ids=None):
     """Отмена заявок в фоне. Если поставки ещё создаются — сначала останавливает создание."""
     if bid in RUNNING and RUNNING[bid][0].is_alive():
@@ -2298,6 +2380,30 @@ def cancel_orders(pid, bid, cluster_ids=None):
 # ------------------------------------------------------------------ разбор ошибок
 def _reasons(codes):
     return ", ".join(REASONS.get(c, c) for c in codes)
+
+
+CONTENT_REASONS = {
+    "SAME_SKU": "состав не изменился",
+    "SUPPLY_LOCKED": "Озон ещё меняет состав — попробуйте через минуту",
+    "INBOUND_NO_CAPACITY": "на складе не хватает места",
+    "INBOUND_LOCK": "состав этой заявки менять уже нельзя", "ORDER_LOCKED": "состав этой заявки менять уже нельзя",
+    "SUPPLY_CONTENT_NOT_VALID": "склад не может принять часть товаров",
+    "INCORRECT_SUPPLY_STATE": "в этом статусе поставку менять нельзя",
+    "DEADLINE": "до таймслота меньше часа — менять уже нельзя",
+    "HAS_UTD": "есть документы ЭДО — аннулируйте их в ЭДО", "UTD_IS_UPLOADED": "есть документы ЭДО — аннулируйте их в ЭДО",
+    "ORDER_SKU_LIMIT": "больше 5000 шт в поставке",
+    "EMPTY_CONTENT": "пустую поставку Озон не примет",
+    "MINIMUM_VOLUME_IN_LITRES_INVALID": "объём товаров ниже минимального",
+    "SUPPLY_IS_VIRTUAL": "виртуальную поставку менять нельзя",
+    "SHIPMENT_PLANNING_DISCIPLINE_CLUSTER_LIMIT_EXCEEDED": "превышен лимит изменения товаров в поставке (низкая точность отгрузок)",
+    "SHIPMENT_PLANNING_DISCIPLINE_CLUSTER_BACKUP_SUPPLY_ALREADY_USED": "превышен лимит изменений состава поставок",
+    "STORAGE_WAREHOUSE_IS_NOT_WMS": "у этого склада состав менять нельзя",
+    "ASSORTMENT_REJECTION_REASON_TRACEABLE_SKU_HAS_NO_GTIN_BARCODE": "у товара нет штрихкода GTIN",
+}
+
+
+def _content_errors(codes):
+    return ", ".join(CONTENT_REASONS.get(str(c), str(c)) for c in codes)
 
 
 def _rejected(errors):
