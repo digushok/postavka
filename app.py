@@ -791,7 +791,8 @@ def api_demand_plan(b):
     import demand as DM
     try:
         return _demand_log("demand", DM.plan(ST.get_profile(), b.get("products") or [], b.get("clusters") or [],
-                                             rules=b.get("rules"), skip=b.get("skip")))
+                                             rules=b.get("rules"), skip=b.get("skip"),
+                                             undated=b.get("undated") or None))
     except DM.DemandError as e:
         raise OzonError(str(e))
 

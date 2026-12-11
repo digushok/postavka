@@ -255,7 +255,8 @@ function qtyCell(p) {
 function recHtml(p, r) {
   const tip = `Сколько купить, чтобы после прихода поставки в каждом кластере хватило на ${r.days} дн. (категория «${r.category}», дни — Настройки → Расчёт по спросу), с учётом того, что уже на Озоне и в пути${r.step > 1 ? `, кратно ${r.step}` : ""}. Серое число в пустом поле — рекомендация; нажмите на подпись — оно встанет в «Закуплено»`;
   const shown = p.qty && p.qty !== r.qty ? ` ${fmt(r.qty)} шт` : "";      // своё число вписано — рекомендацию показать в подписи
-  return `<div class="muted" title="${esc(tip)}"><a href="#" class="p-rec" data-q="${r.qty}">${r.qty ? `рек.${shown} на ${r.days} дн.` : `хватает на ${r.days} дн.`}</a></div>`;
+  const unk = r.stock_known === false ? ` <span class="warn-text" title="Снимка остатков товара нет — рекомендация посчитана так, будто на Озоне 0">· остаток неизвестен</span>` : "";
+  return `<div class="muted" title="${esc(tip)}"><a href="#" class="p-rec" data-q="${r.qty}">${r.qty ? `рек.${shown} на ${r.days} дн.` : `хватает на ${r.days} дн.`}</a>${unk}</div>`;
 }
 async function loadRecs() {
   const need = D.products.filter((p) => /^\d+$/.test(p.sku || "") && !(recKey(p) in REC) && !REC_PEND.has(recKey(p)));
@@ -1618,7 +1619,7 @@ function dmPriceTxt(p) {
 // st — что задано в окне: дни закупки и «Закуплено» по товарам (пусто — купить на st.days дней)
 async function fetchDemand(prods, skip, st = null) {
   return api("/api/demand/plan", {
-    skip,
+    skip, undated: (st && st.way) || D.dm_way || null,
     clusters: (APP.clusters || []).map((c) => ({ id: c.id, name: c.name })),
     products: prods.map((p) => {
       const s = APP.profile.products[p.sku] || {};
@@ -1635,7 +1636,7 @@ $("#calcDemand").onclick = async () => {
   if (!prods.length) return toast(prodsOf().some((p) => isTmp(p.sku)) ? "«По спросу» считает по продажам карточки — у новых карточек их нет, нажмите «Новая партия»" : "Сначала укажите товары (шаг 1)", true);
   if (!(APP.clusters || []).length) await loadClusters();
   const btn = $("#calcDemand"); btn.disabled = true; btn.textContent = "Считаю…";
-  const st = { days: D.dm_days || 30, qty: null };
+  const st = { days: D.dm_days || 30, qty: null, way: D.dm_way || null };
   const ctx = { prods, st, refetch: (skip) => fetchDemand(prods, skip, st) };
   try { DMR = nbCtx(await ctx.refetch(D.dm_skip || []), ctx); }
   catch (e) { toast(e.message, true); return; }
@@ -1783,11 +1784,12 @@ $("#nbRecalc").onclick = () => nbRun(true);
 // «Новая партия»: правка дней, «Всего», количества или цены объёма, образцов — пересчёт, окно остаётся открытым
 document.addEventListener("change", async (e) => {
   const t = e.target;
-  const cls = ["nb-qty", "nb-total", "nb-price", "nb-days", "nb-sh", "nb-sz", "dm-days", "dm-qty"];
+  const cls = ["nb-qty", "nb-total", "nb-price", "nb-days", "nb-sh", "nb-sz", "dm-days", "dm-qty", "dm-way"];
   if (!DMR || !DMR.st || !t.closest("#modalBody") || !cls.some((c) => t.classList.contains(c))) return;
   const st = DMR.st;
   const all = (c) => [...document.querySelectorAll(`#modalBody .${c}`)];
   if (t.classList.contains("dm-days")) { st.days = Math.max(1, parseInt(t.value, 10) || 30); D.dm_days = st.days; saveDraft(); }
+  else if (t.classList.contains("dm-way")) { st.way = t.value; D.dm_way = t.value; saveDraft(); }
   else if (t.classList.contains("dm-qty")) st.qty = Object.fromEntries(all("dm-qty").map((i) => [i.dataset.sku, parseInt(i.value, 10) || 0]));
   else if (t.classList.contains("nb-price")) {
     D.nb_prices = Object.fromEntries(all("nb-price").map((i) => [i.dataset.sku, parseFloat(i.value) || 0]).filter(([, v]) => v > 0));
@@ -1847,6 +1849,34 @@ document.addEventListener("click", async (e) => {
 });
 // «2026-11-25 14:00» → «25.11 14:00» (начало / конец суток — без времени)
 const nbTs = (t) => { t = String(t || ""); const hm = t.slice(11, 16); return `${t.slice(8, 10)}.${t.slice(5, 7)}${hm && hm !== "00:00" && hm !== "23:59" ? " " + hm : ""}`; };
+// «По спросу»: остаток товара — на какую дату или «неизвестен» (снимка нет — раскладка как при 0)
+function dmStockTxt(p) {
+  if (p.stock_known === false) return `<div class="warn-text small" title="${p.stock_state === "stale" ? `В последнем снимке остатков магазина товара нет (последний снимок товара — ${dmy(p.sku_last || "")}): может быть 0 везде, а может быть не собрано` : "В «Статистике Ozon» нет ни одного снимка остатков этого товара"}. Раскладка посчитана так, будто на Озоне 0 (учтены только свои заявки с датой). Вписанное «Закуплено» раскладывается как обычно">остаток неизвестен — посчитано как 0</div>`;
+  return p.stock_date ? `<div class="muted small">остаток на ${esc(dmy(p.stock_date))}</div>` : "";
+}
+function dmStockCell(P, id, v) {
+  const xs = P.map((p) => (p.rows[id] || {}).stock).filter(Boolean);
+  if (xs.length && xs.every((x) => x === "unknown")) return '<span class="warn-text" title="Остаток неизвестен: снимка остатков товара нет — в расчёте 0">?</span>';
+  const q = fmt(v) + (xs.some((x) => x === "unknown") ? ' <span class="warn-text" title="У части товаров остаток неизвестен — в расчёте 0">+?</span>' : "");
+  return xs.length && xs.every((x) => x === "absent") ? `<span title="В снимке остатков товара этого кластера нет — 0">${q}</span>` : q;
+}
+// «В пути»: сколько по своим заявкам с датой (когда придёт) и сколько без даты (по допущению)
+function dmWayTxt(P, id, mode) {
+  const dated = P.reduce((a, p) => a + ((p.rows[id] || {}).dated || 0), 0), und = P.reduce((a, p) => a + ((p.rows[id] || {}).undated || 0), 0);
+  if (!dated && !und) return "";
+  const ins = P.flatMap((p) => (p.rows[id] || {}).inflows || []);
+  const when = ins.map((x) => `${fmt(x.qty)} к ${dmy(x.date).slice(0, 5)}${x.number ? ` (${x.number})` : ""}`).join(", ");
+  return `<div class="muted small"${when ? ` title="Свои заявки: ${esc(when)}"` : ""}>${dated ? `по заявкам ${fmt(dated)}${ins.length === 1 ? ` к ${esc(dmy(ins[0].date).slice(0, 5))}` : ""}` : ""}${dated && und ? "; " : ""}${und ? `без даты ${fmt(und)} — ${mode === "never" ? "не придёт" : "сразу"}` : ""}</div>`;
+}
+// на чём основана раскладка товара: остаток, «в пути» без даты, доля возвратов
+function dmBasis(p, mode) {
+  const xs = [];
+  if (p.stock_known === false) xs.push('<span class="warn-text">остаток неизвестен — как 0</span>');
+  if (p.dated_total) xs.push(`свои заявки ${fmt(p.dated_total)} шт — по дате прихода`);
+  if (p.undated_total) xs.push(`«в пути» без даты ${fmt(p.undated_total)} шт — ${mode === "never" ? "<b>не придёт</b> за срок" : "<b>доступно сразу</b>"}`);
+  if (Object.values(p.rows).some((x) => x.ret)) xs.push(`возвраты в продажу ${Math.round((p.returns_factor || 0) * 100)}% (${esc(p.returns_src || "")})`);
+  return xs.length ? `. Допущения: ${xs.join("; ")}` : "";
+}
 function demandHtml(r) {
   const P = r.products;
   const nbDiff = (d) => (d ? ` <span class="${d > 0 ? "ok-text" : "warn-text"} small">${d > 0 ? "+" : "−"}${fmt(Math.abs(d))}</span>` : "");
@@ -1870,7 +1900,7 @@ function demandHtml(r) {
   const daysAfter = (id) => { const d = sum(id, "demand"); if (!d) return "—"; const v = P.reduce((a, p) => a + ((p.rows[id] || {}).days_after || 0) * ((p.rows[id] || {}).demand || 0), 0) / d; return f1(v); };
   const rows = ids.filter((id) => !skipped.has(id) && (sum(id, "demand") > 0 || sum(id, "now") + sum(id, "way") + sum(id, "send") > 0)).map((id) => `<tr>
     <td class="full ttl"><b>${esc(name(id))}</b></td><td class="r" data-l="Спрос, шт/день">${f1(sum(id, "demand"))}</td>${r.mode === "new" ? "" : `<td class="r muted" data-l="Озон по складам, шт/день">${f1(sum(id, "ozon"))}</td>
-    <td class="r" data-l="Запас">${fmt(sum(id, "now"))}</td><td class="r" data-l="В пути">${fmt(sum(id, "way"))}${sum(id, "ret") ? `<div class="muted small" title="Возвращаются от покупателей: в запас идёт ${P.length > 1 && P.some((p) => p.returns_factor !== r.rules.returns_factor) ? "по товарам " + P.map((p) => Math.round((p.returns_factor ?? r.rules.returns_factor) * 100) + "%").join(" / ") : Math.round(((P[0] || {}).returns_factor ?? r.rules.returns_factor ?? 0.45) * 100) + "%"}">+${fmt(sum(id, "ret"))} возвр.</div>` : ""}</td>`}
+    <td class="r" data-l="Запас">${dmStockCell(P, id, sum(id, "now"))}</td><td class="r" data-l="В пути">${fmt(sum(id, "way"))}${dmWayTxt(P, id, r.undated)}${sum(id, "ret") ? `<div class="muted small" title="Возвращаются от покупателей: в запас идёт ${P.length > 1 && P.some((p) => p.returns_factor !== r.rules.returns_factor) ? "по товарам " + P.map((p) => Math.round((p.returns_factor ?? r.rules.returns_factor) * 100) + "%").join(" / ") : Math.round(((P[0] || {}).returns_factor ?? r.rules.returns_factor ?? 0.45) * 100) + "%"}">+${fmt(sum(id, "ret"))} возвр.</div>` : ""}</td>`}
     ${P.map((p) => `<td class="r" data-l="${esc(lbl(p))}"${(p.layouts || {})[id] ? ` title="Коробки: ${esc(layoutText(p.layouts[id]))}"` : ""}><b>${fmt((p.rows[id] || {}).send || 0)}</b>${(p.layouts || {})[id] ? `<div class="muted small">${esc(layoutText(p.layouts[id]))}</div>` : ""}</td>`).join("")}${r.mode === "new" && r.prev ? `<td class="r" data-l="В черновике">${fmt(r.prev.cl[id] || 0)}${nbDiff(sum(id, "send") - (r.prev.cl[id] || 0))}</td>` : ""}<td class="r" data-l="Дней хватит">${daysAfter(id)}</td>
     <td class="r" data-l=""><button class="link" data-dmskip="${esc(id)}" title="Не везти в этот кластер — пересчитать без него">✕ убрать</button></td></tr>`).join("");
   const nm = (id) => { const c = (APP.clusters || []).find((x) => String(x.id) === id); return ids.includes(id) ? name(id) : c ? c.name : id; };
@@ -1922,12 +1952,13 @@ function demandHtml(r) {
     ${r.st ? `<div class="row" style="gap:16px;align-items:flex-end;flex-wrap:wrap">
       <label class="fld" style="max-width:220px">На сколько дней закупить<input type="number" class="dm-days" min="1" max="365" value="${r.st.days}" title="Для товаров с пустым «Закуплено»: столько, чтобы после прихода поставки в каждом кластере хватило на столько дней (с учётом того, что уже на Озоне и в пути). Enter — пересчитать" style="font-weight:600"></label>
       <div class="small muted" style="padding-bottom:6px">«Закуплено» вписано — распределяется оно; пусто — программа посчитает, сколько купить на эти дни (кратно закупке товара: Настройки → Товары)</div>
+      ${P.some((p) => p.undated_total > 0) ? `<label class="fld" style="max-width:300px" title="Свои заявки с таймслотом считаются по дате прихода. Без даты — перемещения Озона между складами и заявки без таймслота: когда они станут доступны покупателям, не известно. Выбор — только для этого расчёта; по умолчанию — Настройки → «Расчёт по спросу» → undated_transit">«В пути» без даты прихода<select class="dm-way" style="font-weight:600"><option value="now" ${r.undated === "now" ? "selected" : ""}>доступно сразу</option><option value="never" ${r.undated === "never" ? "selected" : ""}>не придёт за срок</option></select></label>` : ""}
     </div>
-    <div class="scroll"><table class="grid"><thead><tr><th>Товар</th><th class="r">Закуплено, шт</th><th class="r">Купить, шт</th><th class="r">Хватит, дн.</th></tr></thead><tbody>${P.map((p) => { const g = r.st.qty && p.sku in r.st.qty ? r.st.qty[p.sku] : (r.prods.find((x) => String(x.sku) === String(p.sku)) ? dmGiven(r.prods.find((x) => String(x.sku) === String(p.sku))) : 0); return `<tr><td class="full ttl" title="${esc(full(p))}"><b>${esc(lbl(p))}</b>${dmPriceTxt(p) ? `<div class="muted small">${esc(dmPriceTxt(p))}</div>` : ""}</td><td class="r" data-l="Закуплено, шт"><input type="number" class="dm-qty" data-sku="${esc(p.sku)}" min="0" value="${g || ""}" placeholder="на ${r.st.days} дн." style="width:110px"></td><td class="r" data-l="Купить, шт"><b>${fmt(p.qty)}</b>${p.calc ? `<div class="muted small">нужно ${fmt(p.calc.need)}, кратно ${fmt(p.calc.step)}</div>` : '<div class="muted small">вписано</div>'}</td><td class="r" data-l="Хватит, дн.">${f1(p.level_days)}</td></tr>`; }).join("")}</tbody></table></div>` : ""}
-    <p class="muted small">Заказы FBO ${esc(dmy(r.window[0]))} – ${esc(dmy(r.window[1]))} (свежие весомее, полураспад ${R.half_life_days} дн.), остатки на ${esc(dmy(P[0].stock_date || ""))}; поставка доедет за ${R.lead_time_days} дн. Магазин «Статистики Ozon»: ${esc(r.shop)}.${r.st ? "" : P.filter(dmPriceTxt).map((p) => `<br>${esc(lbl(p))}: ${esc(dmPriceTxt(p))}`).join("")}</p>
+    <div class="scroll"><table class="grid"><thead><tr><th>Товар</th><th class="r">Закуплено, шт</th><th class="r">Купить, шт</th><th class="r">Хватит, дн.</th></tr></thead><tbody>${P.map((p) => { const g = r.st.qty && p.sku in r.st.qty ? r.st.qty[p.sku] : (r.prods.find((x) => String(x.sku) === String(p.sku)) ? dmGiven(r.prods.find((x) => String(x.sku) === String(p.sku))) : 0); return `<tr><td class="full ttl" title="${esc(full(p))}"><b>${esc(lbl(p))}</b>${dmStockTxt(p)}${dmPriceTxt(p) ? `<div class="muted small">${esc(dmPriceTxt(p))}</div>` : ""}</td><td class="r" data-l="Закуплено, шт"><input type="number" class="dm-qty" data-sku="${esc(p.sku)}" min="0" value="${g || ""}" placeholder="на ${r.st.days} дн." style="width:110px"></td><td class="r" data-l="Купить, шт"><b>${fmt(p.qty)}</b>${p.stock_known === false ? '<div class="warn-text small">остаток неизвестен</div>' : ""}${p.calc ? `<div class="muted small">нужно ${fmt(p.calc.need)}, кратно ${fmt(p.calc.step)}</div>` : '<div class="muted small">вписано</div>'}${p.alt ? `<div class="small" title="Сколько купить при другом допущении о «в пути» без даты (${fmt(p.undated_total)} шт)">если «в пути» без даты ${p.alt.mode === "never" ? "не придёт" : "доступно сразу"} — <b>${fmt(p.alt.qty)}</b></div>` : ""}</td><td class="r" data-l="Хватит, дн.">${f1(p.level_days)}</td></tr>`; }).join("")}</tbody></table></div>` : ""}
+    <p class="muted small">Заказы FBO ${esc(dmy(r.window[0]))} – ${esc(dmy(r.window[1]))} (свежие весомее, полураспад ${R.half_life_days} дн.), остатки на ${esc(dmy(r.stock_date || P[0].stock_date || "") || "—")}${P.some((p) => p.stock_known === false) ? ` (<span class="warn-text">у ${P.filter((p) => p.stock_known === false).map((p) => esc(lbl(p))).join(", ")} остаток неизвестен</span>)` : ""}; поставка доедет за ${R.lead_time_days} дн.${r.supply_orders ? " Свои заявки с таймслотом — по дате прихода." : ""} Магазин «Статистики Ozon»: ${esc(r.shop)}.${r.st ? "" : P.filter(dmPriceTxt).map((p) => `<br>${esc(lbl(p))}: ${esc(dmPriceTxt(p))}`).join("")}</p>
     <div class="scroll"><table class="grid"><thead><tr><th>Кластер</th><th class="r" title="По кластеру покупателя (куда заказывали), переведённому в кластер отгрузки">Спрос, шт/день</th><th class="r" title="Среднесуточные продажи по данным Озона за 28 дней — по складу отгрузки, а не по кластеру покупателя, поэтому напрямую со «Спросом» не сравнима">Озон по складам, шт/день</th><th class="r">Запас</th><th class="r" title="В поставках, в заявках, в перемещении; ниже — возвращаются от покупателей">В пути</th>${P.map((p) => `<th class="r" title="${esc(full(p))}">${esc(lbl(p))}</th>`).join("")}<th class="r">Дней хватит</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
     ${backAll ? `<p class="small"><b>Не везём:</b> ${backAll}</p>` : ""}
-    <p class="small">${P.map((p) => `<b title="${esc(full(p))}">${esc(lbl(p))}</b>: ${fmt(Object.values(p.send).reduce((a, v) => a + v, 0))} шт${Object.keys(p.layouts || {}).length ? " целыми коробками закупки" : ""}, уровень ≈ ${f1(p.level_days)} дн. запаса${minDays(p)}${Object.keys(p.cancel_pct).length ? `; отмены: ${Object.entries(p.cancel_pct).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([k, v]) => `${esc(k)} ${f1(v)}%`).join(", ")}` : ""}`).join("<br>")}</p>
+    <p class="small">${P.map((p) => `<b title="${esc(full(p))}">${esc(lbl(p))}</b>: ${fmt(Object.values(p.send).reduce((a, v) => a + v, 0))} шт${Object.keys(p.layouts || {}).length ? " целыми коробками закупки" : ""}, уровень ≈ ${f1(p.level_days)} дн. запаса${minDays(p)}${dmBasis(p, r.undated)}${Object.keys(p.cancel_pct).length ? `; отмены: ${Object.entries(p.cancel_pct).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([k, v]) => `${esc(k)} ${f1(v)}%`).join(", ")}` : ""}`).join("<br>")}</p>
     ${estTxt}
     ${r.warnings.length ? `<div class="banner warn" style="margin:10px 0 0"><b>Проверьте:</b><ul style="margin:6px 0 0">${r.warnings.map((w) => `<li>${esc(w)}</li>`).join("")}</ul></div>` : ""}
     <p class="muted small">«✕ убрать» — не везти в кластер, его штуки распределятся по остальным. «Применить» — заполнит таблицу распределения этими количествами; их можно поправить вручную.</p>`;

@@ -12,10 +12,13 @@
   2. кластеры доставки → кластеры отгрузки: cluster_map, иначе тот же кластер, иначе — откуда
      Озон фактически возил туда (cluster_from);
   3. поправки: local_uplift (кроме no_uplift), min_share;
-  4. запас к приезду поставки = доступно + в пути + в заявках + перемещение + возвраты × returns_factor
-     − спрос × lead_time_days (не меньше 0); кластеры из skip_clusters и с запретом приёмки на день прибытия
-     (cluster_bans, ±1 день) — не возим;
-  5. «долив до уровня»: общий уровень L дней, каждому кластеру max(0, спрос × L − запас);
+  4. запас к приезду поставки — по дням: доступно + возвраты × доля возврата в продажу (returns_by_kind) сразу,
+     свои заявки с датой прихода (mart_supply_eta «Статистики Ozon» 1.9) — в свой день, остальное «в пути»
+     (заявки без таймслота, перемещения Озона) — по допущению undated_transit: now — сразу, never — не придёт;
+     каждый день минус спрос, остаток не меньше 0 (дни без товара не дают «долга»); приход дня — до продаж дня;
+     кластеры из skip_clusters и с запретом приёмки на день прибытия (cluster_bans, ±1 день) — не возим;
+  5. «долив до уровня»: общий уровень L дней, каждому кластеру столько, чтобы товар не кончился L дней после
+     приезда (с учётом своих заявок, которые придут позже): без поздних приходов — max(0, спрос × L − запас);
   6. округление по коробкам (кратность) методом наибольших остатков, неполная коробка — в dump-кластер.
 
 Все правила — в DEFAULT_RULES, у магазина хранится своя копия (правится в «Настройках»).
@@ -53,6 +56,8 @@ DEFAULT_RULES = {
     "exclusions": [],
     "partial_day_pct": 25,
     "returns_factor": 0.45,
+    "returns_by_kind": {"card": 0.34, "flash": 0.17, "powerbank": 0.88, "camera": 0.98, "gamepad": 0.98},
+    "undated_transit": "now",
     "price_band_pct": 10,
     "price_off_weight": 0.3,
     "sale_day_weight": 0.3,
@@ -131,6 +136,8 @@ RULES_HELP = {
     "plan_next_batch_pct": "Планирование: при скольких % проданного текущей партии запускать следующую",
     "plan_top_n": "Планирование: кроме отмеченных «В планировании» — ещё столько самых продаваемых товаров (не из линеек); 0 — никого",
     "plan_top_days": "Планирование: за сколько последних дней считать «самые продаваемые»",
+    "returns_by_kind": "По спросу: доля «возвращаются от покупателей», которая вернётся в продажу, по виду товара (из оборотной ведомости 01.10–07.12: карты 0,34, флешки 0,17, повербанки Discon 0,88, камеры и геймпады 0,98; у birshop по умолчанию повербанки 0,42). Виды: card — карты памяти, flash — флешки, powerbank — повербанки, camera — камеры и видеоняни, gamepad — геймпады. Своя доля у товара (Настройки → Товары) важнее; вид не понятен — returns_factor",
+    "undated_transit": "По спросу: что считать с «в пути», у которого нет даты прихода (перемещения Озона, заявки без таймслота): now — доступно сразу (как до 3.8), never — не придёт до конца срока. Свои заявки с таймслотом считаются по дате. В окне «По спросу» можно переключить для одного расчёта",
     "returns_factor": "Какую долю товаров «возвращаются от покупателей» считать запасом к приезду поставки (0.45 = 45%): возврат идёт до склада 1–3 недели, часть не годится к продаже",
     "cancel_warn_pp": "Предупреждать, если отмен в кластере больше, чем в среднем по товару, на столько процентных пунктов",
     "cancel_warn_min_orders": "…и в кластере не меньше стольких заказов",
@@ -188,7 +195,9 @@ def match_cluster(name, clusters):
 def merged_rules(rules):
     out = json.loads(json.dumps(DEFAULT_RULES))
     for k, v in (rules or {}).items():
-        if k in out:
+        if k == "returns_by_kind" and isinstance(v, dict):
+            out[k] = dict(out[k], **v)
+        elif k in out:
             out[k] = v
     return out
 
@@ -260,6 +269,11 @@ def check_rules(rules):
             raise DemandError("exclusions: after_days — целое число дней не меньше 0")
     if r["price_off_weight"] > 1 or r["sale_day_weight"] > 1:
         raise DemandError("price_off_weight и sale_day_weight — от 0 до 1")
+    if not isinstance(r["returns_by_kind"], dict) or any(
+            not isinstance(v, (int, float)) or not 0 <= v <= 1 for v in r["returns_by_kind"].values()):
+        raise DemandError("returns_by_kind: {\"card\": 0.34, …} — доли от 0 до 1")
+    if r["undated_transit"] not in ("now", "never"):
+        raise DemandError("undated_transit: now (в пути без даты доступно сразу) или never (не придёт)")
     if r["partial_day_pct"] > 100 or r["returns_factor"] > 1:
         raise DemandError("partial_day_pct — от 0 до 100, returns_factor — от 0 до 1")
     if not isinstance(r["skip_clusters"], list) or not isinstance(r["cluster_bans"], list):
@@ -332,22 +346,24 @@ def pick_shop(path, profile):
     raise DemandError("Не понятно, какой магазин «Статистики Ozon» брать — выберите его в «Настройках» → «Расчёт по спросу»")
 
 
-def load_sku(c, shop, sku, since, until):
-    """Заказы по дням и кластерам и остатки SKU из базы ozon_data."""
+def load_sku(c, shop, sku, since, until, asof=None):
+    """Заказы по дням и кластерам и остатки SKU из базы ozon_data. asof — дата расчёта: снимки позже неё не берутся
+    (расчёт «на прошлую дату» видит только то, что было известно тогда)."""
     orders = c.execute(
         "SELECT i.date_msk, COALESCE(p.cluster_to, ''), COALESCE(p.cluster_from, ''), "
         "       (i.status = 'cancelled' OR p.status = 'cancelled'), SUM(i.quantity) "
         "FROM hist_posting_item i LEFT JOIN hist_posting p ON p.shop = i.shop AND p.posting_number = i.posting_number "
         "WHERE i.shop = ? AND i.sku = ? AND i.scheme = 'FBO' AND i.date_msk >= ? AND i.date_msk <= ? "
         "GROUP BY 1, 2, 3, 4", (shop, int(sku), since, until)).fetchall()
+    top = asof or "9999-12-31"
     by_cluster = c.execute(
         "SELECT date_msk, cluster_name, SUM(available) FROM snap_stock_cluster WHERE shop = ? AND sku = ? "
-        "AND date_msk >= ? GROUP BY 1, 2", (shop, int(sku), since)).fetchall()
+        "AND date_msk >= ? AND date_msk <= ? GROUP BY 1, 2", (shop, int(sku), since, top)).fetchall()
     daily_stock = {}
     for d, _, v in by_cluster:
         daily_stock[d] = daily_stock.get(d, 0) + (v or 0)
-    last = c.execute("SELECT MAX(date_msk) FROM snap_stock_cluster WHERE shop = ? AND sku = ?",
-                     (shop, int(sku))).fetchone()[0]
+    last = c.execute("SELECT MAX(date_msk) FROM snap_stock_cluster WHERE shop = ? AND sku = ? AND date_msk <= ?",
+                     (shop, int(sku), top)).fetchone()[0]
     stock = []
     if last:
         ret = "SUM(returns_in)" if "returns_in" in _columns(c, "snap_stock_cluster") else "0"
@@ -356,6 +372,52 @@ def load_sku(c, shop, sku, since, until):
             f"       MAX(ads_cluster), {ret} FROM snap_stock_cluster WHERE shop = ? AND sku = ? AND date_msk = ? "
             "GROUP BY cluster_name", (shop, int(sku), last)).fetchall()
     return orders, daily_stock, last, stock, by_cluster
+
+
+def shop_last_snapshot(c, shop, asof):
+    """Дата последнего снимка остатков магазина (любого товара) не позже asof — чтобы понять, что снимка SKU нет."""
+    return c.execute("SELECT MAX(date_msk) FROM snap_stock_cluster WHERE shop = ? AND date_msk <= ?",
+                     (shop, asof)).fetchone()[0]
+
+
+def stock_state(sku_last, shop_last):
+    """Состояние остатка SKU: ok — есть в последнем снимке магазина; stale — снимок SKU старее последнего снимка
+    магазина (товар в нём не пришёл: может, 0 везде, может, не собрано); none — снимков SKU нет вовсе.
+    stale и none — остаток неизвестен."""
+    if not sku_last:
+        return "none"
+    if shop_last and sku_last < shop_last:
+        return "stale"
+    return "ok"
+
+
+def load_inflows(c, shop, today, clusters):
+    """Свои заявки на поставку с датой прихода из «Статистики Ozon» 1.9 (витрина mart_supply_eta, иначе незакрытые
+    поставки hist_supply_order): {sku: [{cluster_id, date, qty, stage, number}]}. Таблиц нет — None.
+    Витрина пересчитана позже даты расчёта (расчёт на прошлую дату) — None: тогда её состав ещё не был известен."""
+    import planning as PL                       # planning сам импортирует demand — поэтому здесь
+    try:
+        if _has_table(c, "mart_supply_eta") and "computed_at" in _columns(c, "mart_supply_eta"):
+            mx = c.execute("SELECT MAX(computed_at) FROM mart_supply_eta WHERE shop = ?", (shop,)).fetchone()[0]
+            if mx and str(mx)[:10] > today.isoformat():
+                return None
+        sup = PL.supply_data(c, shop, today, clusters)
+    except sqlite3.Error:
+        return None
+    if sup is None:
+        return None
+    out = {}
+    for x in sup["open"]:
+        for sku, q in (x.get("items") or {}).items():
+            if q and x.get("cluster_id"):
+                out.setdefault(str(sku), []).append({"cluster_id": str(x["cluster_id"]), "date": x.get("date"),
+                                                     "qty": int(q), "stage": x.get("stage") or x.get("status") or "",
+                                                     "number": x.get("number") or ""})
+    return out
+
+
+def _has_table(c, table):
+    return bool(c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone())
 
 
 def _columns(c, table):
@@ -407,6 +469,48 @@ def is_batch_kind(name):
     """Товар партиями (карты памяти, флешки) — у них цена для покупателя в «По спросу» не учитывается."""
     import newbatch as NB
     return NB.kind_of(name) in ("card", "flash")
+
+
+RETURN_KINDS = {"card": "карты памяти", "flash": "флешки", "powerbank": "повербанки", "camera": "камеры",
+                "gamepad": "геймпады"}
+SHOP_RETURNS = {"birshop": {"powerbank": 0.42}}     # у birshop повербанки возвращаются в продажу хуже, чем у Discon
+
+
+def returns_kind(name):
+    """Вид товара для доли возвратов: повербанки, камеры, геймпады — по названию (раньше карт и флешек: в названии
+    повербанка бывает «USB», у камеры — «карта памяти»), затем карты и флешки как в «Новой партии»."""
+    n = str(name or "").lower().replace("ё", "е")
+    if re.search(r"повер|павер|пауэр|power\s?bank|\bpb\b|\bпб\b|внешн\w* аккумулятор", n):
+        return "powerbank"
+    if re.search(r"геймпад|джойстик|gamepad|joystick", n):
+        return "gamepad"
+    if re.search(r"камер|видеонян|icsee|\bcam\b|camera", n):
+        return "camera"
+    import newbatch as NB
+    return NB.kind_of(n)
+
+
+def shop_returns(rules, raw, *names):
+    """returns_by_kind с поправкой магазина (SHOP_RETURNS), если в настройках магазина своё не задано."""
+    if "returns_by_kind" in (raw or {}):
+        return rules
+    for key, over in SHOP_RETURNS.items():
+        if any(key in norm(x) for x in names if x):
+            return dict(rules, returns_by_kind=dict(rules["returns_by_kind"], **over))
+    return rules
+
+
+def returns_share(prod, rules):
+    """Доля возвратов, которая вернётся в продажу: своя у товара → по виду товара → returns_factor. → (доля, откуда)."""
+    try:
+        return min(1.0, max(0.0, float(prod["returns_factor"]))), "у товара"
+    except (KeyError, TypeError, ValueError):
+        pass
+    k = returns_kind(prod.get("full_name") or prod.get("name") or "")
+    v = (rules.get("returns_by_kind") or {}).get(k) if k else None
+    if v is not None:
+        return float(v), RETURN_KINDS.get(k, k)
+    return float(rules["returns_factor"]), "общая настройка"
 
 
 def load_prices(c, shop, sku, since, until):
@@ -690,18 +794,64 @@ def buy_step(prod, rules):
     return box or bs or int(rules["purchase_step"])
 
 
-def need_for_days(sup, at_arrival, days, skip=()):
+def stock_at(d, events, T):
+    """Остаток к моменту T дней от начала расчёта (приход дня T уже на складе, продаж дня T ещё не было).
+    events — приходы [(день, шт)], день 0 — то, что есть сейчас. Каждый день минус спрос d, остаток не меньше 0:
+    пока товара нет, продажи теряются, «долга» нет."""
+    s, t0 = 0.0, 0.0
+    for t, q in sorted(events):
+        if t > T:
+            break
+        s = max(0.0, s - d * (t - t0)) + q
+        t0 = t
+    return max(0.0, s - d * (T - t0))
+
+
+def need_one(d, have, later, L):
+    """Сколько довезти в кластер, чтобы товар не кончился L дней после приезда: have — запас к приезду,
+    later — свои приходы после приезда [(дней после приезда, шт)]. Без поздних приходов — max(0, d × L − have);
+    поздний приход закрывает нехватку только с своего дня."""
+    if d <= 0:
+        return 0.0
+    got, need = 0.0, 0.0
+    for t, q in sorted(later or []):
+        if t >= L:
+            break
+        need = max(need, d * t - have - got)
+        got += q
+    return max(need, d * L - have - got, 0.0)
+
+
+def cover_days(d, have, later):
+    """Через сколько дней после приезда товар кончится: запас have, потом свои приходы later. d = 0 — None."""
+    if d <= 0:
+        return None
+    s, t0 = float(have), 0.0
+    for t, q in sorted(later or []):
+        if s - d * (t - t0) < 0:
+            break
+        s -= d * (t - t0)
+        s += q
+        t0 = t
+    return t0 + s / d
+
+
+def need_for_days(sup, at_arrival, days, skip=(), later=None):
     """Сколько купить, чтобы после прихода поставки в каждом кластере было на days дней спроса (обратный «долив
-    до уровня»): Σ max(0, спрос × дни − запас к приезду), без кластеров, куда не везём."""
-    return sum(max(0.0, d * days - at_arrival.get(k, 0.0)) for k, d in sup.items() if d > 0 and k not in skip)
+    до уровня»): Σ по кластерам, куда везём, «довезти» (need_one; без поздних приходов — max(0, спрос × дни − запас))."""
+    later = later or {}
+    return sum(need_one(d, at_arrival.get(k, 0.0), later.get(k), days)
+               for k, d in sup.items() if d > 0 and k not in skip)
 
 
-def fill_level(demand, stock, qty):
-    """Уровень L дней: Σ max(0, спрос × L − запас) = qty. Возвращает (L, {кластер: идеальное шт})."""
+def fill_level(demand, stock, qty, later=None):
+    """Уровень L дней: Σ «довезти до L дней» = qty. Возвращает (L, {кластер: идеальное шт}).
+    later {кластер: [(дней после приезда, шт)]} — свои приходы после приезда поставки."""
+    later = later or {}
     ids = [k for k, v in demand.items() if v > 0]
     if not ids or qty <= 0:
         return 0.0, {}
-    f = lambda L: sum(max(0.0, demand[k] * L - stock.get(k, 0)) for k in ids)  # noqa: E731
+    f = lambda L: sum(need_one(demand[k], stock.get(k, 0), later.get(k), L) for k in ids)  # noqa: E731
     hi = 1.0
     while f(hi) < qty:
         hi *= 2
@@ -712,7 +862,7 @@ def fill_level(demand, stock, qty):
             lo = mid
         else:
             hi = mid
-    ideal = {k: max(0.0, demand[k] * hi - stock.get(k, 0)) for k in ids}
+    ideal = {k: need_one(demand[k], stock.get(k, 0), later.get(k), hi) for k in ids}
     s = sum(ideal.values())
     if s > 0:
         ideal = {k: v * qty / s for k, v in ideal.items()}
@@ -762,23 +912,24 @@ def assign_boxes(ideal, boxes, order):
     return out, lays
 
 
-def allocate(prod, sup, at_arrival, rules, clusters, skip=()):
+def allocate(prod, sup, at_arrival, rules, clusters, skip=(), later=None):
     """«Долив до уровня» и округление: штуки товара по кластерам отгрузки.
-    sup — спрос {cluster_id: шт/день}, at_arrival — запас к приезду. Возвращает (L, send, layouts)."""
+    sup — спрос {cluster_id: шт/день}, at_arrival — запас к приезду, later — свои приходы после приезда.
+    Возвращает (L, send, layouts)."""
     qty = int(prod.get("qty") or 0)
     step = int(prod.get("box_size") or 1) if prod.get("multiple") else 1
     thr = float(rules["min_units_per_cluster"] or 0)
     if rules["small_cluster"] == "zero":
         thr = max(thr, step)
     dmd = {k: v for k, v in sup.items() if k not in skip}
-    L, ideal = fill_level(dmd, at_arrival, qty)
+    L, ideal = fill_level(dmd, at_arrival, qty, later)
     for _ in range(len(dmd)):
         small = [k for k, v in ideal.items() if 0 < v < thr]
         if not small:
             break
         for k in small:
             dmd.pop(k, None)
-        L, ideal = fill_level(dmd, at_arrival, qty)
+        L, ideal = fill_level(dmd, at_arrival, qty, later)
     if rules["small_cluster"] == "box" and step > 1:
         for k, v in list(ideal.items()):
             if 0 < v < step:
@@ -827,9 +978,11 @@ def _num(v):
 
 
 def plan_sku(prod, clusters, rules, orders, daily_stock, stock_rows, today, warnings, skip=(), by_cluster=None,
-             prices=None, est=None):
+             prices=None, est=None, inflows=None, undated=None, stock_state_=None, sku_last=None, shop_last=None):
     """Расчёт одного товара. prod: {sku, qty, box_size, multiple, name, full_name, returns_factor}.
-    skip — id кластеров, куда не везём; prices {дата: цена для покупателя}; est — оценка надбавки кластеров."""
+    skip — id кластеров, куда не везём; prices {дата: цена для покупателя}; est — оценка надбавки кластеров;
+    inflows — свои заявки с датой [{cluster_id, date, qty, stage, number}] (load_inflows); undated — допущение о
+    «в пути» без даты (now / never, иначе rules["undated_transit"]); stock_state_ — ok / stale / none (stock_state)."""
     sku, qty = str(prod["sku"]), int(prod.get("qty") or 0)
     label = prod.get("name") or sku
     # начало продаж: раньше первого заказа и первого дня с остатком товара ещё не было — эти дни не нули
@@ -930,44 +1083,113 @@ def plan_sku(prod, clusters, rules, orders, daily_stock, stock_rows, today, warn
             ozon[cl["id"]] = ozon.get(cl["id"], 0) + float(ads)
     if unk_stock:
         warnings.append(f"{label}: остатки в кластерах, которых нет в списке Озона для поставок: {', '.join(unk_stock)}")
-    if not stock_rows:
-        warnings.append(f"{label}: нет данных об остатках — запас считается нулевым")
+    # остаток известен? ok — есть в последнем снимке магазина; stale / none — нет (считаем 0, но с пометкой)
+    state = stock_state_ if stock_state_ else ("ok" if stock_rows else "none")
+    known = state == "ok"
+    if not known:                               # старые цифры снимка не берём: остаток сейчас не известен
+        stock = {}
+    seen = set(stock)                           # кластеры со строкой в снимке; без строки при снимке SKU — 0
     lead = float(rules["lead_time_days"])
-    try:                                        # свой коэффициент возвратов у товара (Настройки → Товары)
-        rf = min(1.0, max(0.0, float(prod["returns_factor"])))
-    except (KeyError, TypeError, ValueError):
-        rf = float(rules["returns_factor"])
-    at_arrival = {k: max(0.0, v["now"] + v["way"] + v["ret"] * rf - sup.get(k, 0) * lead) for k, v in stock.items()}
+    rf, rf_src = returns_share(prod, rules)
+    mode = undated or rules["undated_transit"]
+    # «в пути» по датам: свои заявки с таймслотом — в свой день; остальное — по допущению mode
+    T = lead
+    dated, over = {}, []
+    for x in inflows or []:
+        k = str(x["cluster_id"])
+        if k not in names or not x.get("qty"):
+            continue
+        if x.get("date"):
+            t = (date.fromisoformat(x["date"][:10]) - today).days
+            dated.setdefault(k, []).append([max(0, t), int(x["qty"]), x])
+    for k, lst in dated.items():
+        lst.sort(key=lambda y: y[0])
+        st = stock.setdefault(k, {"now": 0, "way": 0, "ret": 0})
+        if known:                               # снимок знает всё «в пути»: свои заявки — его часть, не сверх
+            tot = sum(q for _, q, _ in lst)
+            cut = tot - st["way"]
+            if cut > 0:
+                over.append(f"{names[k]}: по заявкам {tot} шт, в снимке в пути {st['way']}")
+                for y in lst:                   # раньше всех — уже, видимо, приняты: убираем их первыми
+                    t_ = min(cut, y[1])
+                    y[1] -= t_
+                    cut -= t_
+        else:
+            st["way"] += sum(q for _, q, _ in lst)
+    if over:
+        warnings.append(f"{label}: своих заявок с датой больше, чем «в пути» в снимке остатков — учтено не больше "
+                        "снимка (ранние, видимо, уже приняты): " + "; ".join(over))
+    overdue = sorted({names[k] for k, lst in dated.items() for t, q, x in lst
+                      if q and x["date"][:10] < today.isoformat()})
+    if overdue:
+        warnings.append(f"{label}: заявка опаздывает (дата прихода прошла, не принята) — считаем, что доступна сразу: "
+                        + ", ".join(overdue))
+    plan_in = {}
+    for k, st in stock.items():
+        lst = [(t, q) for t, q, _ in dated.get(k, []) if q > 0]
+        st["dated"] = sum(q for _, q in lst)
+        st["undated"] = max(0, st["way"] - st["dated"])
+        st["in"] = [{"date": x["date"][:10], "qty": q, "stage": x.get("stage") or "", "number": x.get("number") or ""}
+                    for t, q, x in dated.get(k, []) if q > 0]
+        plan_in[k] = lst
+
+    def model(m):
+        """Запас к приезду и поздние приходы при допущении m о «в пути» без даты."""
+        arr, later = {}, {}
+        for k, st in stock.items():
+            ev = [(0, st["now"] + st["ret"] * rf + (st["undated"] if m == "now" else 0))] + plan_in.get(k, [])
+            arr[k] = stock_at(sup.get(k, 0), ev, T)
+            lt = [(t - T, q) for t, q in plan_in.get(k, []) if t > T]
+            if lt:
+                later[k] = lt
+        return arr, later
+
+    at_arrival, later = model(mode)
+    undated_total = sum(st["undated"] for st in stock.values())
     total_dem = sum(sup.values())
     ozon_total = sum(ozon.values())
     if total_dem and ozon_total and abs(total_dem - ozon_total) / max(total_dem, ozon_total) > 0.3:
         warnings.append(f"{label}: спрос по заказам {total_dem:.1f} шт/день, а по данным Озона "
                         f"(среднесуточные за 28 дней) {ozon_total:.1f} — расходятся больше чем на 30%")
     days = float(prod.get("days") or 0)
-    calc = None
+    calc, alt = None, None
+    step = buy_step(prod, rules)
+    buy = lambda n: int(math.ceil(n / step - 1e-9)) * step if n > 0 else 0  # noqa: E731
     if not qty and days > 0:                    # «Закуплено» пусто — сколько купить на days дней
-        need = need_for_days(sup, at_arrival, days, skip)
-        step = buy_step(prod, rules)
-        qty = int(math.ceil(need / step - 1e-9)) * step if need > 0 else 0
+        need = need_for_days(sup, at_arrival, days, skip, later)
+        qty = buy(need)
         calc = {"days": days, "need": round(need), "step": step}
         prod = dict(prod, qty=qty, boxes=None)
         if not qty:
             warnings.append(f"{label}: на {days:g} дн. хватает того, что уже на Озоне и в пути — закупать не нужно")
-    L, send, layouts = allocate(prod, sup, at_arrival, rules, clusters, skip)
+        if undated_total:                       # другое допущение о «в пути» без даты — для сравнения
+            a2, l2 = model("never" if mode == "now" else "now")
+            n2 = need_for_days(sup, a2, days, skip, l2)
+            alt = {"mode": "never" if mode == "now" else "now", "need": round(n2), "qty": buy(n2)}
+    L, send, layouts = allocate(prod, sup, at_arrival, rules, clusters, skip, later)
     if qty and not send:
         warnings.append(f"{label}: спроса нет ни в одном кластере — распределить {qty} шт не из чего")
     if qty and send and sum(send.values()) != qty:
         warnings.append(f"{label}: распределено {sum(send.values())} шт из {qty}")
+    if not known:
+        warnings.append(f"{label}: остаток неизвестен — "
+                        + (f"в последнем снимке остатков магазина ({_ru(shop_last)}) товара нет, последний снимок "
+                           f"товара {_ru(sku_last)}" if state == "stale" and sku_last and shop_last
+                           else "снимков остатков товара нет")
+                        + ": раскладка посчитана так, будто на Озоне 0 (учтены только свои заявки с датой)")
     rows = {}
     for k in set(sup) | set(stock) | set(send):
         d = sup.get(k, 0.0)
-        st = stock.get(k, {"now": 0, "way": 0, "ret": 0})
+        st = stock.get(k, {"now": 0, "way": 0, "ret": 0, "dated": 0, "undated": 0, "in": []})
         after = at_arrival.get(k, 0.0) + send.get(k, 0)
-        have = st["now"] + st["way"] + st["ret"] * rf + send.get(k, 0)
+        have = st["now"] + st["dated"] + (st["undated"] if mode == "now" else 0) + st["ret"] * rf + send.get(k, 0)
+        cov = cover_days(d, after, later.get(k))
         rows[k] = {"cluster_id": k, "name": names[k], "demand": round(d, 3), "ozon": round(ozon.get(k, 0.0), 3),
                    "now": st["now"], "way": st["way"], "ret": st["ret"], "arrival": round(at_arrival.get(k, 0.0), 1),
+                   "dated": st["dated"], "undated": st["undated"], "inflows": st["in"],
+                   "stock": "unknown" if not known else ("snap" if k in seen else "absent"),
                    "send": send.get(k, 0),
-                   "days_after": round(after / d, 1) if d > 0 else None,
+                   "days_after": round(cov, 1) if cov is not None else None,
                    "days_total": round(have / d, 1) if d > 0 else None, "skip": k in skip}
     cancel = {to: round(100 * c / t, 1) for to, (c, t) in canc.items() if t >= 5}
     return {"sku": sku, "qty": qty, "calc": calc, "send": send, "layouts": layouts, "rows": rows,
@@ -975,17 +1197,25 @@ def plan_sku(prod, clusters, rules, orders, daily_stock, stock_rows, today, warn
             "uplift": uplift, "cancel_pct": cancel, "partial_days": partial, "low_own": low_own,
             "low_own_k": low_k, "price": pinfo, "sales": sales, "start": before, "returns_factor": rf,
             "no_snap_days": len(no_snap), "no_snap_span": [no_snap[0], no_snap[-1]] if no_snap else None,
+            "returns_src": rf_src, "stock_state": state, "stock_known": known, "sku_last": sku_last,
+            "undated_mode": mode, "undated_total": undated_total,
+            "dated_total": sum(st.get("dated", 0) for st in stock.values()), "alt": alt,
             "demand_total": round(total_dem, 2),
             "ozon_total": round(ozon_total, 2)}
 
 
-def plan(profile, products, clusters, rules=None, today=None, path=None, skip=None):
+def plan(profile, products, clusters, rules=None, today=None, path=None, skip=None, undated=None):
     """Расчёт для формы «Новая поставка». products: [{sku, qty, box_size, multiple, name}],
-    clusters: [{id, name}] — кластеры Озона для поставок; skip — id кластеров, убранных из расчёта."""
-    rules = check_rules(rules if rules is not None else (profile or {}).get("calc_rules") or {})
+    clusters: [{id, name}] — кластеры Озона для поставок; skip — id кластеров, убранных из расчёта;
+    undated — допущение о «в пути» без даты прихода для этого расчёта (now / never; иначе из настроек)."""
+    raw = rules if rules is not None else (profile or {}).get("calc_rules") or {}
+    rules = check_rules(raw)
+    if undated not in (None, "", "now", "never"):
+        raise DemandError("undated: now или never")
     today = today or date.today()
     path = path or db_path(profile)
     shop, _ = pick_shop(path, profile)
+    rules = shop_returns(rules, raw, shop, (profile or {}).get("name"))
     clusters = [{"id": str(c["id"]), "name": c["name"]} for c in clusters if c.get("id")]
     skip = {str(x) for x in (skip or [])}
     if not clusters:
@@ -1001,8 +1231,10 @@ def plan(profile, products, clusters, rules=None, today=None, path=None, skip=No
         long_since = (today - timedelta(days=int(rules["uplift_window_days"]))).isoformat()
         est = uplift_estimate(load_weeks(c, shop, [p["sku"] for p in use], long_since), clusters)
         has_name = "name" in _columns(c, "hist_posting_item")
+        shop_last = shop_last_snapshot(c, shop, today.isoformat())
+        inflows = load_inflows(c, shop, today, clusters)
         for p in use:
-            orders, daily, last, stock, by_cl = load_sku(c, shop, p["sku"], since, until)
+            orders, daily, last, stock, by_cl = load_sku(c, shop, p["sku"], since, until, asof=today.isoformat())
             prices = load_prices(c, shop, p["sku"], since, until)
             if has_name and not p.get("full_name"):
                 row = c.execute("SELECT MAX(name) FROM hist_posting_item WHERE shop = ? AND sku = ?",
@@ -1010,8 +1242,10 @@ def plan(profile, products, clusters, rules=None, today=None, path=None, skip=No
                 if row and row[0]:
                     p = dict(p, full_name=row[0])
             w = []
+            state = stock_state(last, shop_last)
             res = plan_sku(p, clusters, rules, orders, daily, stock, today, w, skip | set(blocked), by_cl,
-                           prices, est)
+                           prices, est, inflows=(inflows or {}).get(str(p["sku"])), undated=undated or None,
+                           stock_state_=state, sku_last=last, shop_last=shop_last)
             res["stock_date"] = last
             res["warnings"] = w
             warnings += w
@@ -1032,6 +1266,8 @@ def plan(profile, products, clusters, rules=None, today=None, path=None, skip=No
     for name, k in applied.items():
         est.setdefault(name, {"estimate": None, "applied": k})
     return {"shop": shop, "window": [since, until], "rules": rules, "products": out, "skip": sorted(skip),
+            "undated": undated or rules["undated_transit"], "supply_orders": inflows is not None,
+            "stock_date": shop_last,
             "blocked": blocked, "uplift_estimate": est, "warnings": list(dict.fromkeys(warnings))}
 
 
@@ -1121,5 +1357,6 @@ def recommend(profile, skus, clusters, rules=None, today=None, path=None):
         calc = x.get("calc") or {}
         out[str(x["sku"])] = {"qty": x["qty"], "days": calc.get("days"), "need": calc.get("need"),
                               "step": calc.get("step"), "category": cat.get(str(x["sku"])),
+                              "stock_known": x.get("stock_known", True), "stock_date": x.get("stock_date"),
                               "warnings": x.get("warnings") or []}
     return out
