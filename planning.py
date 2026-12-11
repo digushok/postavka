@@ -8,6 +8,7 @@
 «Отправить до» = кончится − lead_time_days − plan_buffer_days. Все правила — `docs/Правила_расчёта_Поставки.md`.
 """
 import math
+import re
 import sqlite3
 from datetime import date, timedelta
 
@@ -83,6 +84,51 @@ def batch_starts(c, shop):
     if not NB._has_table(c, "batch_start"):
         return {}
     return {k: d for k, d in c.execute("SELECT group_key, start_date FROM batch_start WHERE shop = ?", (shop,)) if d}
+
+
+_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}|\d{1,2}\.\d{1,2}\.\d{2,4}")
+
+
+def line_of(key):
+    """Линейка партии по ключу группы: «13микро» → «микро», «6сд» → «сд», «1микро128» → «микро»,
+    «Карта памяти 20.11.2026» → «карта памяти». Пусто — сам ключ."""
+    s = _DATE_RE.sub(" ", str(key or "").lower().replace("ё", "е"))
+    s = re.sub(r"^[\s\d#№._-]+|[\s\d#№._-]+$", "", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    return s or str(key or "")
+
+
+def line_title(ln):
+    """«сд» → «СД», «микро» → «Микро»."""
+    return ln.upper() if len(ln) <= 3 else ln[:1].upper() + ln[1:]
+
+
+def batch_no(key):
+    """Номер партии из ключа: «13микро» → 13; нет номера — None."""
+    m = re.match(r"\s*(\d+)", str(key or ""))
+    return int(m.group(1)) if m else None
+
+
+def top_sales(c, shop, skus, since):
+    """Продано штук (FBO, без отмен) с since по каждому SKU: {sku: шт}."""
+    if not skus:
+        return {}
+    q = ",".join("?" * len(skus))
+    st = "AND COALESCE(status, '') != 'cancelled' " if "status" in DM._columns(c, "hist_posting_item") else ""
+    return {str(s): float(n or 0) for s, n in c.execute(
+        f"SELECT sku, SUM(quantity) FROM hist_posting_item WHERE shop = ? AND scheme = 'FBO' AND date_msk >= ? {st}"
+        f"AND sku IN ({q}) GROUP BY sku", (shop, since, *[int(x) for x in skus]))}
+
+
+def group_stock(c, shop, skus, last):
+    """Остаток группы в последнем снимке: (на складах, в пути / в заявках)."""
+    if not skus or not last:
+        return 0, 0
+    q = ",".join("?" * len(skus))
+    row = c.execute(f"SELECT SUM(COALESCE(available, 0) + COALESCE(valid, 0)), SUM(COALESCE(transit, 0) + "
+                    f"COALESCE(requested, 0) + COALESCE(replenishment, 0)) FROM snap_stock_cluster WHERE shop = ? AND "
+                    f"date_msk = ? AND sku IN ({q})", (shop, last, *[int(x) for x in skus])).fetchone()
+    return int(row[0] or 0), int(row[1] or 0)
 
 
 def seller_price(c, shop, skus, since):
@@ -609,7 +655,7 @@ def _finish(it, rules, today, manual, inbound, sup=None):
     nxt = None
     if manual and manual.get("date"):
         nxt = {"date": manual["date"], "qty": int(manual.get("qty") or 0), "note": manual.get("note") or "",
-               "cluster": manual.get("cluster"), "src": "manual"}
+               "cluster": manual.get("cluster"), "src": manual.get("src") or "manual"}
         m = _match_order(manual, it, sup)
         if m:                                       # заявка уже в Озоне — её штуки в «в пути», второй раз не считаем
             nxt["in_ozon"] = m
@@ -647,6 +693,8 @@ def _finish(it, rules, today, manual, inbound, sup=None):
     it["order_now"] = False
     if it["stock"]["total"] <= 0 and it["rate"] > 0:  # товара нет — отправлять сейчас
         it["order_by"], it["order_now"] = t, True
+    # отправить сегодня-«до» → приедет через срок поставки (поздно — от сегодня)
+    it["arrive"] = _add(max(it["order_by"], t), lead) if it["order_by"] else None
     # статус
     why = []
     if it["stock"]["total"] <= 0 and it["rate"] > 0:
@@ -657,7 +705,12 @@ def _finish(it, rules, today, manual, inbound, sup=None):
         why.append(f"разрыв {gap} дн. до следующей поставки")
     elif it["order_by"] and it["order_by"] < t and not it["order_now"]:
         st = "red"
-        why.append("отправить уже поздно — приедет после того, как кончится")
+        if it["arrive"] and runout_all and it["arrive"] <= runout_all and it["pct_note"]:
+            pc = int(rules["plan_next_batch_pct"])
+            why.append(f"отправить сейчас — приедет ≈ {_dm(it['arrive'])}: позже {pc}% проданного "
+                       f"({_dm(it['pct_dates'].get(pc))}), но до конца партии ({_dm(runout_all)})")
+        else:
+            why.append("отправить уже поздно — приедет после того, как кончится")
     elif it["order_by"] and _days_between(t, it["order_by"]) <= int(rules["plan_warn_days"]):
         st = "yellow"
         why.append(f"отправить до {_dm(it['order_by'])} (через {_days_between(t, it['order_by'])} дн.)")
@@ -734,6 +787,16 @@ def shop_plan(profile, clusters=None, manual=None, inbound=None, today=None, pat
             if DM.is_batch_kind(name) and grp.get(s):
                 batches.setdefault(grp[s], []).append(s)
         done = {s for ss in batches.values() for s in ss}
+        # линейки партий (по всем группам, где когда-либо продавались карты / флешки): карточки их будущих
+        # партий (созданы, ещё без продаж и названия) — не отдельные товары, а «следующая партия» линейки
+        blines = {line_of(k) for k in batches}
+        if grp:
+            for k, nm in c.execute("SELECT g.group_key, MAX(i.name) FROM sku_groups g JOIN hist_posting_item i "
+                                   "ON i.shop = g.shop AND i.sku = g.sku WHERE g.shop = ? GROUP BY g.group_key, g.sku",
+                                   (shop,)):
+                if k and DM.is_batch_kind(nm):
+                    blines.add(line_of(k))
+            done |= {s for s in skus if grp.get(s) and line_of(grp[s]) in blines}
         since7 = _iso(today - timedelta(days=7))
         gnames = {g["key"]: g["name"] for g in NB.groups({"client_id": None}, None, _conn=c, _shop=shop)["groups"]} \
             if batches else {}
@@ -762,6 +825,8 @@ def shop_plan(profile, clusters=None, manual=None, inbound=None, today=None, pat
             it.update(key="s:" + s, title=prod.get("short") or (name or s)[:40], name=name or s, skus=[s], warnings=w,
                       price_rub=seller_price(c, shop, [s], since7))
             items.append(it)
+        _lines(c, shop, items, last, sup, manual, today)
+        _top(c, shop, items, rules, today)
     except sqlite3.Error as e:
         raise DM.DemandError(f"База «Статистики Ozon» не читается: {e}")
     finally:
@@ -775,7 +840,8 @@ def shop_plan(profile, clusters=None, manual=None, inbound=None, today=None, pat
                 inb[k] = inb.get(k, 0) + int(x["qty"])
         inb = [{"date": d, "what": w, "batch": bt, "order_id": o or None, "cluster_id": cl or None, "qty": q}
                for (d, w, bt, o, cl), q in sorted(inb.items())]
-        _finish(it, rules, today, manual.get(it["key"]), inb, sup)
+        _finish(it, rules, today, manual.get(it["key"]) or it.pop("auto_next", None), inb, sup)
+        it.pop("auto_next", None)
     items.sort(key=lambda x: (x["order_by"] or "9999", x["title"]))
     return {"shop": shop, "profile_id": profile.get("id"), "profile": profile.get("name") or shop,
             "stock_date": last, "stale": stale if last else True, "rules": {k: rules[k] for k in rules
@@ -785,12 +851,90 @@ def shop_plan(profile, clusters=None, manual=None, inbound=None, today=None, pat
             "lead_all": sup["lead_all"] if sup else None}
 
 
+def _lines(c, shop, items, last, sup, manual, today):
+    """Партии по линейкам («13микро», «12микро» → «микро»): в линейке видна только текущая (последняя по старту)
+    партия; старые с остатком — хвосты (`tail_of`, в списке и «Что сделать» не показываются), уже созданные
+    следующие группы той же линейки без продаж — «следующая создана» (`created_next`): остаток, что едет, дата
+    приезда; дата приезда без ручной записи — следующая партия в прогнозе (`auto_next`)."""
+    by = {}
+    for it in items:
+        if it["kind"] == "batch":
+            by.setdefault(line_of(it["group"]), []).append(it)
+    if not by:
+        return
+    allg = {}
+    for k, s in c.execute("SELECT group_key, sku FROM sku_groups WHERE shop = ? AND group_key IS NOT NULL", (shop,)):
+        allg.setdefault(k, []).append(str(s))
+    have = {it["group"] for it in items if it["kind"] == "batch"}
+    for ln, its in by.items():
+        its.sort(key=lambda x: (x["start"] or "", batch_no(x["group"]) or 0))
+        cur = its[-1]
+        cur["line"] = ln
+        cur["tails"] = []
+        for x in its[:-1]:
+            x["tail_of"] = "l:" + ln
+            cur["tails"].append({"group": x["group"], "key": x["key"], "now": x["stock"]["now"],
+                                 "way": x["stock"]["way"], "total": x["stock"]["total"]})
+        n0 = batch_no(cur["group"])
+        d0 = _DATE_RE.search(cur["group"])
+        nxt = []
+        for k, ss in allg.items():
+            if k in have or line_of(k) != ln:
+                continue
+            n, d = batch_no(k), _DATE_RE.search(k)
+            newer = (n is not None and n0 is not None and n > n0) or \
+                (d is not None and d0 is not None and _date_key(d.group()) > _date_key(d0.group()))
+            if not newer:
+                continue
+            now, way = group_stock(c, shop, ss, last)
+            arr = [x["date"] for x in (sup or {}).get("open", []) if x["date"] and any(s in x["items"] for s in ss)]
+            nxt.append({"group": k, "skus": ss, "now": now, "way": way, "date": min(arr) if arr else None})
+        if not nxt:
+            cur["created_next"] = None
+            continue
+        nxt.sort(key=lambda x: (batch_no(x["group"]) or 0, x["group"]))
+        cn = nxt[0]
+        cn.pop("skus")
+        cur["created_next"] = cn
+        if not manual.get(cur["key"]) and (cn["date"] or cn["now"] > 0):
+            cur["auto_next"] = {"date": cn["date"] or _iso(today), "qty": cn["now"] + cn["way"],
+                                "note": cn["group"], "src": "created"}
+
+
+def _date_key(s):
+    if "-" in s:
+        return s
+    d, m, y = s.split(".")
+    return f"{('20' + y) if len(y) == 2 else y}-{int(m):02d}-{int(d):02d}"
+
+
+def _top(c, shop, items, rules, today):
+    """Самые продаваемые товары (не партии) за plan_top_days дней: `top_units`, `top_rank` (1…plan_top_n; дальше —
+    None, в списке скрыты). plan_top_n = 0 — показывать все."""
+    cards = [it for it in items if it["kind"] == "card"]
+    since = _iso(today - timedelta(days=int(rules["plan_top_days"])))
+    sold = top_sales(c, shop, [s for it in cards for s in it["skus"]], since)
+    for it in cards:
+        it["top_units"] = round(sum(sold.get(s, 0) for s in it["skus"]))
+    n = int(rules["plan_top_n"])
+    cards.sort(key=lambda x: (-x["top_units"], x["title"]))
+    for i, it in enumerate(cards):
+        it["top_rank"] = i + 1 if (not n or i < n) else None
+
+
+def visible(it):
+    """В списке и «Что сделать»: текущие партии линеек и топ товаров."""
+    if it["kind"] == "batch":
+        return not it.get("tail_of")
+    return it.get("top_rank") is not None
+
+
 def todo(shops, today=None):
     """«Что сделать сегодня»: красные и жёлтые строки всех магазинов, самые срочные сверху."""
     out = []
     for sp in shops:
         for it in sp.get("items", []):
-            if it["status"] == "green":
+            if it["status"] == "green" or not visible(it):
                 continue
             if it["gap"]:
                 act = f"разрыв {it['gap']} дн. ({_dm(it['runout'])} → {_dm(it['next']['date'])})"
@@ -798,12 +942,15 @@ def todo(shops, today=None):
             elif it["stock"]["total"] <= 0:
                 act = "товара нет — срочно поставка"
             elif it["order_by"] and it["order_by"] < _iso(today or date.today()):
-                act = f"кончится {_dm(it['runout'])}, отправить уже поздно — отправить как можно скорее"
+                act = f"кончится {_dm(it['runout'])}, " + (it["why"] if it["why"].startswith("отправить сейчас") else
+                                                           "отправить уже поздно — отправить как можно скорее")
             else:
                 act = f"отправить до {_dm(it['order_by'])} (кончится {_dm(it['runout'])})"
+                if it.get("arrive"):
+                    act += f", приедет ≈ {_dm(it['arrive'])}"
             if it.get("suggest") and it["suggest"].get("qty") and not it["gap"]:
                 act += f", ≈ {it['suggest']['qty']} шт на {it['suggest']['days']} дн."
-            out.append({"key": it["key"], "shop": sp["profile"], "profile_id": sp["profile_id"], "title": it["title"],
+            out.append({"key": it["key"], "shop": sp["profile"], "profile_id": sp["profile_id"], "title": (f"{line_title(it['line'])} · {it['title']}" if it.get("line") else it["title"]),
                         "status": it["status"], "text": act, "order_by": it["order_by"] or ""})
     out.sort(key=lambda x: (x["status"] != "red", x["order_by"]))
     return out

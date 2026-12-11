@@ -143,15 +143,22 @@
   <!-- ======================= ПЛАНИРОВАНИЕ ======================= -->
   <section id="tab-plan" class="tab hidden">
     <div class="card">
-      <div class="card-h"><div><h2>Планирование</h2><p class="sub">Когда кончится товар и когда отправлять следующую поставку — по данным «Статистики Ozon», по всем магазинам</p></div>
+      <div class="card-h"><div><h2>Планирование</h2><p class="sub">Когда кончится товар, когда отправлять следующую поставку и когда она приедет — по данным «Статистики Ozon»</p></div>
         <div class="row" style="margin:0"><select id="plShop"><option value="all">Все магазины</option></select><button class="btn soft" id="plRefresh">Обновить</button></div></div>
       <div id="plInfo" class="muted small"></div>
+      <div id="plKpi" class="pl-kpi"></div>
       <div id="plTodo"></div>
-      <div id="plTable"></div>
+    </div>
+    <div class="card" id="plLinesCard">
+      <div class="card-h"><div><h2>Партии по линейкам</h2><p class="sub">Карты памяти и флешки: какая партия продаётся сейчас, когда кончится, когда отправить следующую и когда она приедет</p></div></div>
+      <div id="plLines"></div>
+    </div>
+    <div class="card" id="plTopCard">
+      <div class="card-h"><div><h2 id="plTopH">Самые продаваемые товары</h2><p class="sub" id="plTopSub"></p></div></div>
+      <div id="plTop"></div>
     </div>
     <div class="card">
-      <div class="card-h"><div><h2>Календарь</h2><p class="sub">Полоса — товар есть; ◆ — отправить до; ▲ — приезд поставки (вручную или заявка этой программы); ★ — старт следующей партии (при % проданного из настроек); красное — разрыв</p></div></div>
-      <div id="plCal"></div>
+      <details id="plTableBox"><summary><b>Подробно таблицей</b> <span class="muted small">— все цифры по каждой строке</span></summary><div id="plTable"></div></details>
     </div>
   </section>
 
@@ -261,6 +268,8 @@
           <label class="fld">«Заморожено» — запас в кластере больше, дней<input id="plF" type="number" min="1" step="1"></label>
           <label class="fld">Мало товара (объём партии проседает в поиске), шт<input id="plL" type="number" min="0" step="1"></label>
           <label class="fld">Запускать следующую партию при % проданного<input id="plP" type="number" min="1" max="100" step="1"></label>
+          <label class="fld">Сколько самых продаваемых товаров показывать (0 — все)<input id="plN" type="number" min="0" step="1"></label>
+          <label class="fld">«Самые продаваемые» — за последние, дней<input id="plND" type="number" min="1" step="1"></label>
         </div>
         <p class="muted small" style="margin:4px 0 8px">«Отправить до» = день, когда товар кончится, − срок доставки − запас дней. Красный — уже поздно или следующая поставка приедет после того, как кончится текущая; жёлтый — до «Отправить до» осталось не больше указанного.</p>
         <div class="row"><button class="btn soft" id="plSave">Сохранить</button></div>
