@@ -491,21 +491,38 @@ const layoutCount = (l) => (l || []).reduce((a, [n]) => a + n, 0);
 const layoutText = (l) => (l || []).map(([n, q]) => (n > 1 ? `${n}×${q}` : `${q}`)).join("+");
 const cellLayout = (r, sku, qty) => { const l = r.fixed && r.layout && r.layout[sku]; return l && layoutTotal(l) === qty ? l : null; };
 /* окно «Коробки»: по каждому товару строки «коробок × по шт». Возвращает {sku: [[n, q], …]} или null */
-async function boxEditor(title, items, note) {
+// opts.add — можно добавить товар (список opts.products: [{sku, name, box}]) и убрать товар целиком; opts.top — поля над товарами
+async function boxEditor(title, items, note, opts = {}) {
   const row = (n, q) => `<div class="bx-r"><input type="number" min="0" class="bx-n" value="${n}"><span>коробок по</span><input type="number" min="0" class="bx-q" value="${q}"><span>шт</span><button class="x bx-del" title="Убрать строку">×</button></div>`;
-  const html = `<h3>${title}</h3>${note ? `<p class="muted small">${note}</p>` : ""}<div class="bx">` + items.map((it) => `<div class="bx-s" data-sku="${esc(it.sku)}">
-      <div class="bx-h"><b>${esc(it.name)}</b> <span class="muted small">SKU ${esc(it.sku)}</span><span class="bx-t muted small"></span></div>
+  const sec = (it) => `<div class="bx-s" data-sku="${esc(it.sku)}">
+      <div class="bx-h"><b>${esc(it.name)}</b> <span class="muted small">SKU ${esc(it.sku)}</span><span class="bx-t muted small"></span>${opts.add ? '<button class="link small bx-rm" title="Убрать этот товар из поставки">убрать товар</button>' : ""}</div>
       <div class="bx-rows">${(it.lines.length ? it.lines : [[1, 0]]).map(([n, q]) => row(n, q)).join("")}</div>
-      <button class="link small bx-add">+ ещё размер коробки</button></div>`).join("") + `</div>`;
+      <button class="link small bx-add">+ ещё размер коробки</button></div>`;
+  const plist = opts.products || [];
+  const addHtml = opts.add ? `<div class="bx-new"><b class="small">Добавить товар</b><div class="row">
+      <select class="bx-pick"><option value="">— товар из партии или магазина —</option>${plist.map((p) => `<option value="${esc(p.sku)}">${esc(p.name)} · ${esc(p.sku)}</option>`).join("")}</select>
+      <input class="bx-sku" inputmode="numeric" placeholder="или SKU" style="width:130px"><button class="btn soft sm bx-plus">+ Добавить</button></div></div>` : "";
+  const html = `<h3>${title}</h3>${opts.top || ""}${note ? `<p class="muted small">${note}</p>` : ""}<div class="bx">` + items.map(sec).join("") + `</div>` + addHtml;
   const total = () => $$("#modalBody .bx-s").forEach((sec) => {
     const l = [...sec.querySelectorAll(".bx-r")].map((r) => [+r.querySelector(".bx-n").value || 0, +r.querySelector(".bx-q").value || 0]).filter(([n, q]) => n > 0 && q > 0);
-    const it = items.find((x) => x.sku === sec.dataset.sku);
+    const it = items.find((x) => x.sku === sec.dataset.sku) || {};
     const t = layoutTotal(l);
-    sec.querySelector(".bx-t").innerHTML = ` · ${layoutCount(l)} кор., <b>${fmt(t)}</b> шт` + (it.qty !== undefined && t !== it.qty ? ` <span class="warn-text">(было ${fmt(it.qty)})</span>` : "");
+    sec.querySelector(".bx-t").innerHTML = ` · ${layoutCount(l)} кор., <b>${fmt(t)}</b> шт` + (it.qty !== undefined && t !== it.qty ? ` <span class="warn-text">(было ${fmt(it.qty)})</span>` : it.qty === undefined && opts.add && items.length ? ' <span class="warn-text">новый</span>' : "");
   });
   const onClick = (e) => {
     if (e.target.classList.contains("bx-add")) { e.target.previousElementSibling.insertAdjacentHTML("beforeend", row(1, 0)); total(); }
     if (e.target.classList.contains("bx-del")) { e.target.closest(".bx-r").remove(); total(); }
+    if (e.target.classList.contains("bx-rm")) { e.target.closest(".bx-s").remove(); total(); }
+    if (e.target.classList.contains("bx-plus")) {
+      const box = e.target.closest(".bx-new");
+      const sku = (box.querySelector(".bx-sku").value || box.querySelector(".bx-pick").value || "").replace(/\D/g, "");
+      if (!sku) return toast("Выберите товар или впишите SKU", true);
+      if ($(`#modalBody .bx-s[data-sku="${sku}"]`)) return toast("Этот товар уже есть в поставке", true);
+      const p = plist.find((x) => x.sku === sku) || {};
+      $("#modalBody .bx").insertAdjacentHTML("beforeend", sec({ sku, name: p.name || `SKU ${sku}`, lines: [[1, p.box || 0]] }));
+      box.querySelector(".bx-sku").value = ""; box.querySelector(".bx-pick").value = "";
+      total();
+    }
   };
   setTimeout(() => { $("#modalBody").addEventListener("click", onClick); $("#modalBody").addEventListener("input", total); total(); }, 0);
   const ok = await confirmBox(html, "Сохранить");
@@ -1058,6 +1075,7 @@ function renderBatch(b) {
       ${busy && b.phase !== "cancelling" ? '<button class="btn" id="bStop">Остановить</button>' : ""}
       ${!busy && ["error", "partial", "stopped", "new"].includes(b.phase) ? '<button class="btn primary" id="bResume">Продолжить</button>' : ""}
       ${!busy && b.phase !== "cancelled" && ships.some((s) => s.order_id && !s.cancelled) ? '<button class="btn soft" id="bSync">Сверить с Озоном</button>' : ""}
+      ${!["cancelling", "cancelled", "new", "drafts", "await_slot"].includes(b.phase) ? '<button class="btn soft" id="bNewSup" title="Создать в Озоне ещё одну поставку и добавить её в партию: кластер, товары, коробки">+ Новая поставка</button>' : ""}
       ${!["cancelling", "cancelled"].includes(b.phase) ? '<button class="btn soft" id="bAddSup" title="Добавить в партию поставку, уже созданную в Озоне: её грузоместа, этикетки и штрихкоды войдут в партию">+ Поставка по номеру</button>' : ""}
       ${!busy && (b.phase === "cancelled" || b.phase === "error") ? '<button class="btn primary" id="bAgain">Создать заново</button>' : ""}
       <button class="btn soft" id="bFolder">Открыть папку</button>
@@ -1081,9 +1099,9 @@ function renderBatch(b) {
   if (b.phase === "await_slot" && !b.running) h += slotPicker(b);
 
   h += `<div class="card"><div class="card-h"><div><h2>Поставки</h2></div></div><div class="scroll"><table class="grid"><thead><tr><th>Кластер</th><th>По данным Озона</th><th>Статус</th><th>Заявка</th><th class="r">Коробок</th><th class="r">Шт</th><th>Таймслот</th><th>Примечания</th><th></th></tr></thead><tbody>` +
-    ships.map((s) => { const cl = s.actual_cluster || s.ozon_cluster_name || s.cluster_name || "—"; return `<tr class="${s.mismatch && !s.cancelled ? "mismatch" : ""} ${s.cancelled ? "dim" : ""}"><td class="full ttl"><b>${esc(s.name)}</b>${s.imported ? ' <span class="chip plain" title="Поставка создана не этой партией — добавлена по номеру">добавлена</span>' : ""}</td><td class="small" data-l="По данным Озона">${esc(cl)}${s.mismatch ? ' <span class="err-text">не тот кластер!</span>' : ""}</td><td data-l="Статус">${tag(SST, s.status)}</td><td data-l="Заявка">${esc(s.order_number || s.order_id || "—")}</td><td class="r" data-l="Коробок">${s.boxes.length}</td><td class="r" data-l="Шт">${fmt(units(s))}</td><td class="small" data-l="Таймслот">${s.slot ? esc(humanSlot(s.slot)) : s.no_slot && s.order_id ? '<span class="warn-text">без таймслота</span>' : "—"}</td>
+    ships.map((s) => { const cl = s.actual_cluster || s.ozon_cluster_name || s.cluster_name || "—"; return `<tr class="${s.mismatch && !s.cancelled ? "mismatch" : ""} ${s.cancelled ? "dim" : ""}"><td class="full ttl"><b>${esc(s.name)}</b>${s.imported ? ' <span class="chip plain" title="Поставка создана не этой партией — добавлена по номеру">добавлена</span>' : ""}${s.added ? ' <span class="chip plain" title="Поставка создана из партии кнопкой «+ Новая поставка»">новая</span>' : ""}</td><td class="small" data-l="По данным Озона">${esc(cl)}${s.mismatch ? ' <span class="err-text">не тот кластер!</span>' : ""}</td><td data-l="Статус">${tag(SST, s.status)}</td><td data-l="Заявка">${esc(s.order_number || s.order_id || "—")}</td><td class="r" data-l="Коробок">${s.boxes.length}</td><td class="r" data-l="Шт">${fmt(units(s))}</td><td class="small" data-l="Таймслот">${s.slot ? esc(humanSlot(s.slot)) : s.no_slot && s.order_id ? '<span class="warn-text">без таймслота</span>' : "—"}</td>
       <td class="full">${typeof s.verified === "number" ? `<div class="good small">✓ состав подтверждён Озоном</div>` : ""}${s.error ? `<div class="err-text">${esc(s.error)}</div>` : ""}${(s.warn || []).filter((w) => !w.startsWith("Заявка создана без таймслота")).map((w) => `<div class="warn-text">${esc(w.replace(" (отдельной заявкой)", ""))}</div>`).join("")}</td>
-      <td class="r full"><div class="acts">${!s.cancelled && s.status !== "merged" && b.phase !== "cancelling" ? `<button class="btn soft sm" data-relay="${esc(skey(s))}" title="Задать свои коробки этой поставки">Коробки</button>` : ""}${!busy && (!b.multi || s.imported) && s.order_id && !s.cancelled ? `<button class="btn danger sm" data-cancel="${esc(skey(s))}">Отменить</button>` : ""}${canReplace(s) && b.phase !== "cancelling" ? `<span class="row-acts"><button class="btn soft sm icon-sm" data-retry="${esc(skey(s))}" title="Повторить попытку в этот же кластер" aria-label="Повторить попытку"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button>${s.limit ? `<button class="btn primary sm" data-limit="${esc(skey(s))}" title="Создать поставку на столько, сколько пускает Озон">На сколько пускают</button>` : ""}<button class="btn soft sm" data-repl="${esc(skey(s))}">Заменить кластер</button></span>` : ""}</div></td></tr>`; }).join("") + `</tbody></table></div>${b.synced_at ? `<div class="muted small" style="margin-top:8px">Сверено с Озоном ${esc(b.synced_at)}</div>` : ""}</div>`;
+      <td class="r full"><div class="acts">${!s.cancelled && s.status !== "merged" && b.phase !== "cancelling" ? `<button class="btn soft sm" data-relay="${esc(skey(s))}" title="Изменить состав поставки: количество, коробки, добавить или убрать товар">Изменить</button>` : ""}${!busy && (!b.multi || s.imported) && s.order_id && !s.cancelled ? `<button class="btn danger sm" data-cancel="${esc(skey(s))}">Отменить</button>` : ""}${canReplace(s) && b.phase !== "cancelling" ? `<span class="row-acts"><button class="btn soft sm icon-sm" data-retry="${esc(skey(s))}" title="Повторить попытку в этот же кластер" aria-label="Повторить попытку"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button>${s.limit ? `<button class="btn primary sm" data-limit="${esc(skey(s))}" title="Создать поставку на столько, сколько пускает Озон">На сколько пускают</button>` : ""}<button class="btn soft sm" data-repl="${esc(skey(s))}">Заменить кластер</button></span>` : ""}</div></td></tr>`; }).join("") + `</tbody></table></div>${b.synced_at ? `<div class="muted small" style="margin-top:8px">Сверено с Озоном ${esc(b.synced_at)}</div>` : ""}</div>`;
 
   h += barcodesCard(b);
   const groups = b.groups || [];
@@ -1131,9 +1149,9 @@ function renderBatch(b) {
       return { sku, name: p.short || p.name || sku, qty: +s.items[sku] || 0,
                lines: Object.entries(m).sort((a, z) => z[0] - a[0]).map(([q, n]) => [n, +q]) };
     });
-    const res = await boxEditor(`Коробки: ${esc(s.name)}`, items, s.order_id
-      ? "Заявка уже создана: грузоместа этой поставки будут созданы в Озоне заново — <b>все её этикетки нужно перепечатать</b>. Если изменится количество, программа изменит и состав заявки (если Озон не даст — коробки не поменяются, будет ошибка)."
-      : "Заявка ещё не создана — коробки просто заменятся.");
+    const res = await boxEditor(`Изменить поставку: ${esc(s.name)}`, items, s.order_id
+      ? "Заявка уже создана: грузоместа этой поставки будут созданы в Озоне заново — <b>все её этикетки нужно перепечатать</b>. Если изменится количество или товары, программа изменит и состав заявки в Озоне (можно не позже чем за 2 дня до отгрузки курьером или за час до таймслота; новый товар склад может не принять). Если Озон не даст — ничего не поменяется, будет ошибка с причиной."
+      : "Заявка ещё не создана — состав и коробки просто заменятся.", { add: true, products: addableProducts(b) });
     if (!res) return;
     try {
       const r = await api("/api/batch/relayout", { id: b.id, key: skey(s), layout: res });
@@ -1141,6 +1159,7 @@ function renderBatch(b) {
     } catch (e) { toast(e.message, true); }
     showBatch(b.id);
   }));
+  $("#bNewSup") && ($("#bNewSup").onclick = () => askNewSupply(b));
   $("#bAddSup") && ($("#bAddSup").onclick = async () => {
     promptBox._v = "";
     const ok = await confirmBox(`<h3>Добавить поставку по номеру</h3>
@@ -1260,6 +1279,44 @@ function renderBatch(b) {
 const skey = (s) => s.key || String(s.cluster_id);
 const canReplace = (s) => !s.cancelled && !s.order_id && (s.status === "error" || s.excluded);
 const PROMPTED = new Set();
+// товары, которые можно добавить в поставку: сначала товары партии, затем сохранённые в магазине
+function addableProducts(b) {
+  const out = [], seen = new Set();
+  for (const p of b.products || []) { seen.add(p.sku); out.push({ sku: p.sku, name: p.short || p.name || p.sku, box: p.box_size || 0 }); }
+  for (const [sku, p] of Object.entries(APP.profile.products || {})) {
+    if (seen.has(sku) || !/^\d+$/.test(sku)) continue;
+    out.push({ sku, name: p.short || p.name || sku, box: p.box_size || 0 });
+  }
+  return out;
+}
+/* «+ Новая поставка»: кластер, товары по коробкам, таймслот как у партии или без таймслота */
+async function askNewSupply(b) {
+  if (!(APP.clusters || []).length) await loadClusters();
+  const inBatch = new Set(b.shipments.filter((x) => !x.cancelled).map((x) => String(x.cluster_id)));
+  const all = APP.clusters || [];
+  const opt = (c) => `<option value="${esc(c.id)}">${esc(c.name)}</option>`;
+  const noSlotBatch = b.mode === "none";
+  const top = `<div class="row" style="gap:8px;align-items:center;flex-wrap:wrap"><label class="small">Кластер</label>
+    <select id="nsCl" style="min-width:240px"><option value="">— выберите —</option>
+      <optgroup label="Нет в партии">${all.filter((c) => !inBatch.has(String(c.id))).map(opt).join("")}</optgroup>
+      <optgroup label="Уже есть в партии — будет ещё одна заявка">${all.filter((c) => inBatch.has(String(c.id))).map(opt).join("")}</optgroup>
+    </select></div>
+    ${noSlotBatch ? '<p class="muted small">Партия «Без таймслота» — заявка тоже без таймслота.</p>' : `<label class="small" style="display:flex;gap:6px;align-items:center;margin-top:8px"><input type="checkbox" id="nsNoSlot" style="width:auto;margin:0"> Без таймслота (слот выбрать потом в кабинете Озона)</label>
+    <p class="muted small">Иначе таймслот — ${b.chosen_slot ? `как у партии (${esc(humanSlot(b.chosen_slot))}) или ближайший к нему свободный` : "по правилам партии"}.</p>`}`;
+  const res = await boxEditor("Новая поставка в партию", [], "Добавьте товары и коробки. Программа создаст заявку в Озоне, грузоместа и этикетки — поставка войдёт в «Этикетки», «По товарам» и лист сборки.",
+    { add: true, products: addableProducts(b), top });
+  if (!res) return;
+  const cid = $("#nsCl") && $("#nsCl").value;
+  if (!cid) return toast("Не выбран кластер — поставка не создана", true);
+  if (!Object.values(res).some((l) => l.length)) return toast("Нет ни одной коробки — поставка не создана", true);
+  const c = all.find((x) => String(x.id) === cid) || {};
+  const noslot = noSlotBatch || !!($("#nsNoSlot") && $("#nsNoSlot").checked);
+  try {
+    const r = await api("/api/batch/new_supply", { id: b.id, cluster_id: cid, cluster_name: c.name, name: c.name, layout: res, noslot });
+    toast(r.queued ? `«${c.name}»: войдёт в текущий запуск` : `Создаю поставку в «${c.name}»…`);
+  } catch (e) { toast(e.message, true); }
+  showBatch(b.id);
+}
 async function askReplace(b, s) {
   if (!s) return;
   if (!(APP.clusters || []).length) await loadClusters();

@@ -394,6 +394,10 @@ body.server #bFolder, body.server #bLabelsFolder { display: none !important; }
 .bx-r span { color: var(--ink2); font-size: 13px; }
 .bx .bx-add { border: 0; background: none; color: var(--accent); cursor: pointer; padding: 2px 0; font: inherit; font-size: 13px; }
 .bx .bx-del { border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 16px; }
+.bx .bx-rm { border: 0; background: none; color: var(--muted); cursor: pointer; font: inherit; font-size: 12px; margin-left: 8px; text-decoration: underline; }
+.bx-new { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line, #e5e5e5); }
+.bx-new .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 6px; }
+.bx-new select { flex: 1; min-width: 200px; }
 .acts { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; }
 .acts > .btn { flex: 1 0 auto; text-align: center; }
 
