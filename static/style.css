@@ -166,6 +166,13 @@ select { cursor: pointer; }
 .grid .x { border: 0; background: none; color: #b5b9c6; cursor: pointer; font-size: 18px; line-height: 1; padding: 4px 6px; border-radius: 6px; }
 .grid .x:hover { color: var(--err); background: var(--err-soft); }
 .grid .empty td { color: var(--muted); padding: 22px 8px; text-align: center; border-top: 1px dashed var(--line); }
+/* «Закуплено»: подписи под полем не сдвигают его — поле посередине строки, как остальные */
+.qty-box { position: relative; }
+.qty-sub { position: absolute; left: 0; top: 100%; margin-top: 2px; white-space: nowrap; line-height: 1.25; }
+.qty-sub a { color: inherit; text-decoration: underline dotted; }
+.qty-sub a:hover { color: var(--accent); }
+#prodTable tr.sub1 td { padding-top: 19px; padding-bottom: 19px; }
+#prodTable tr.sub2 td { padding-top: 35px; padding-bottom: 35px; }
 .pname { color: var(--ink2); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 420px; }
 select.bad { box-shadow: inset 0 0 0 1px var(--err); background: var(--err-soft); }
 .scroll { overflow-x: auto; margin: 0 -4px; padding: 0 4px; }
@@ -475,6 +482,7 @@ body.server #bFolder, body.server #bLabelsFolder { display: none !important; }
 .bc-row.bc-drop, .card.bc-drop { outline: 2px dashed #5b4dfa; outline-offset: 2px; background: rgba(91, 77, 250, .06); }
 
 @media (max-width: 700px) {
+  .qty-sub { position: static; margin-top: 3px; white-space: normal; }
   html, body { font-size: 15px; }
   input, select, textarea { font-size: 16px; }             /* iPhone не увеличивает страницу при вводе */
   .btn { padding: 10px 14px; }

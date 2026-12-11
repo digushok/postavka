@@ -225,13 +225,14 @@ function renderProducts() {
   $("#prodTable tbody").innerHTML = D.products.map((p, i) => {
     const s = saved[p.sku] || {};
     const name = p.name || s.name || "";
-    return `<tr data-i="${i}">
+    const subs = (buyBoxes(p) ? 1 : 0) + (recOf(p) ? 1 : 0);
+    return `<tr data-i="${i}"${subs ? ` class="sub${subs}"` : ""}>
       <td data-l="SKU Ozon"><input class="p-sku" value="${isTmp(p.sku) ? "" : esc(p.sku)}" placeholder="SKU" inputmode="numeric"></td>
       <td class="full"><div class="pname" title="${esc(name)}">${name ? esc(name) : isTmp(p.sku) ? '<span class="muted">новая карточка — впишите SKU, когда создадите</span>' : (p.sku ? '<span class="muted">—</span>' : "")}${p.lookupErr ? ` <span class="err-text">${esc(p.lookupErr)}</span>` : ""}</div></td>
       <td data-l="Коротко"><input class="p-short" value="${esc(p.short || "")}" placeholder="${esc(shortGuess(name))}"></td>
       <td data-l="В коробке, шт"><input class="p-box" type="number" min="0" value="${p.box_size || ""}" placeholder="—"></td>
       <td class="c" data-l="Кратно"><input class="p-mult" type="checkbox" ${p.multiple ? "checked" : ""} ${p.box_size ? "" : "disabled"}></td>
-      <td data-l="Закуплено, шт"><input class="p-qty" type="text" inputmode="numeric" value="${buyBoxes(p) ? layoutText(p.boxes) : p.qty || ""}" title="Число штук или коробки закупки: 3×24+42+9×16 — 3 коробки по 24, одна на 42, 9 по 16. Коробки учитываются в «По спросу»">${buyBoxes(p) ? `<div class="muted small">= ${fmt(p.qty)} шт, ${layoutCount(p.boxes)} кор.</div>` : ""}${recHtml(p)}</td>
+      <td data-l="Закуплено, шт">${qtyCell(p)}</td>
       <td><button class="x" title="Убрать">×</button></td></tr>`;
   }).join("") || `<tr class="empty"><td colspan="7">Пока пусто. Нажмите «+ Товар» или вставьте список из Excel.</td></tr>`;
   loadRecs();
@@ -240,12 +241,21 @@ function renderProducts() {
 let REC = {};
 const REC_PEND = new Set();
 const recKey = (p) => `${p.sku}|${p.box_size || 0}|${p.multiple ? 1 : 0}`;
-function recHtml(p) {
-  const r = /^\d+$/.test(p.sku || "") ? REC[recKey(p)] : null;
-  if (!r) return "";
-  const tip = `Сколько купить, чтобы после прихода поставки в каждом кластере хватило на ${r.days} дн. (категория «${r.category}», дни — Настройки → Расчёт по спросу), с учётом того, что уже на Озоне и в пути${r.step > 1 ? `, кратно ${r.step}` : ""}. Нажмите — встанет в «Закуплено»`;
-  if (!r.qty) return `<div class="muted small" title="${esc(tip)}">на ${r.days} дн. хватает — не закупать</div>`;
-  return `<div class="small" title="${esc(tip)}">реком. <a href="#" class="p-rec" data-q="${r.qty}"><b>${fmt(r.qty)} шт</b></a> <span class="muted">на ${r.days} дн.</span></div>`;
+const recOf = (p) => (/^\d+$/.test(p.sku || "") ? REC[recKey(p)] : null);
+// поле «Закуплено»: рекомендация — серым внутри пустого поля, под полем — «рек. на N дн.»;
+// подписи висят под полем (не сдвигают его), строка получает отступы — поле стоит посередине, как остальные
+function qtyCell(p) {
+  const r = recOf(p), bx = buyBoxes(p);
+  const val = bx ? layoutText(bx) : p.qty || "";
+  const subs = [];
+  if (bx) subs.push(`<div class="muted">= ${fmt(p.qty)} шт, ${layoutCount(bx)} кор.</div>`);
+  if (r) subs.push(recHtml(p, r));
+  return `<div class="qty-box"><input class="p-qty" type="text" inputmode="numeric" value="${val}"${r ? ` placeholder="${fmt(r.qty)}"` : ""} title="Число штук или коробки закупки: 3×24+42+9×16 — 3 коробки по 24, одна на 42, 9 по 16. Коробки учитываются в «По спросу»">${subs.length ? `<div class="qty-sub small">${subs.join("")}</div>` : ""}</div>`;
+}
+function recHtml(p, r) {
+  const tip = `Сколько купить, чтобы после прихода поставки в каждом кластере хватило на ${r.days} дн. (категория «${r.category}», дни — Настройки → Расчёт по спросу), с учётом того, что уже на Озоне и в пути${r.step > 1 ? `, кратно ${r.step}` : ""}. Серое число в пустом поле — рекомендация; нажмите на подпись — оно встанет в «Закуплено»`;
+  const shown = p.qty && p.qty !== r.qty ? ` ${fmt(r.qty)} шт` : "";      // своё число вписано — рекомендацию показать в подписи
+  return `<div class="muted" title="${esc(tip)}"><a href="#" class="p-rec" data-q="${r.qty}">${r.qty ? `рек.${shown} на ${r.days} дн.` : `хватает на ${r.days} дн.`}</a></div>`;
 }
 async function loadRecs() {
   const need = D.products.filter((p) => /^\d+$/.test(p.sku || "") && !(recKey(p) in REC) && !REC_PEND.has(recKey(p)));
@@ -265,6 +275,7 @@ $("#prodTable").addEventListener("click", (e) => {
   const a = e.target.closest(".p-rec"); if (!a) return;
   e.preventDefault();
   const p = D.products[+a.closest("tr").dataset.i];
+  if (p.qty === +a.dataset.q && !buyBoxes(p)) return;
   p.qty = +a.dataset.q; delete p.boxes;
   saveDraft(); renderProducts(); replan();
 });
