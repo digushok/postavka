@@ -154,7 +154,7 @@ function newDraft() {
   return {
     products: [], template: tpl ? tpl.name : "",
     rows: rowsFromTemplate(tpl), mode: "share",
-    method: P.method || "remainder_city", remCity: P.remainder_city || "largest",
+    method: "remainder_city", remCity: "largest",
     tsmode: ts.mode || "auto",
     ts: { d1: addDays(ts.days_from ?? 2), t1: ts.time_from || "10:00" },
     passOn: !!(P.pass && P.pass.enabled), dropoff: P.dropoff || null, multi: false, cv: 2,
@@ -661,11 +661,7 @@ const rowKey = (r) => (r.cluster_id ? String(r.cluster_id) : "?" + (r.match || r
 function renderDistControls() {
   const P = APP.profile;
   $("#tplSel").innerHTML = P.templates.map((t) => `<option ${t.name === D.template ? "selected" : ""}>${esc(t.name)}</option>`).join("");
-  $("#method").value = D.method;
-  $("#remCityWrap").classList.toggle("hidden", D.method === "floor");
-  $("#remCity").innerHTML = `<option value="largest">с наибольшей долей</option>` +
-    D.rows.filter((r) => r.cluster_id).map((r) => `<option value="${esc(r.cluster_id)}" ${String(D.remCity) === String(r.cluster_id) ? "selected" : ""}>${esc(rowName(r))}</option>`).join("");
-  if (![...$("#remCity").options].some((o) => o.selected)) $("#remCity").value = "largest";
+  D.method = "remainder_city"; D.remCity = "largest";   // 3.4.0: остаток всегда весь в кластер с наибольшей долей
   const used = new Set(D.rows.map((r) => String(r.cluster_id)));
   const pos = new Map(clusterOrder().map((id, i) => [id, i]));
   const free = (APP.clusters || []).filter((c) => !used.has(String(c.id))).sort((a, b) => (pos.get(String(a.id)) ?? 1e6) - (pos.get(String(b.id)) ?? 1e6));
@@ -844,8 +840,7 @@ $("#addClusterBtn").onclick = async () => {
   toast(`«${c ? c.name : id}» добавлен — укажите долю`);
 };
 $("#restBtn").onclick = () => {
-  const target = D.remCity !== "largest" ? D.rows.find((r) => String(r.cluster_id) === String(D.remCity))
-    : [...D.rows].sort((a, b) => (+b.share || 0) - (+a.share || 0))[0];
+  const target = [...D.rows].sort((a, b) => (+b.share || 0) - (+a.share || 0))[0];
   if (!target) return;
   const k = rowKey(target); const M = PLAN?.matrix || {};
   const col = {}; for (const r of D.rows) for (const [s, v] of Object.entries(M[rowKey(r)] || {})) col[s] = (col[s] || 0) + v;
@@ -854,8 +849,6 @@ $("#restBtn").onclick = () => {
   for (const p of prodsOf()) target.fixed[p.sku] = Math.max(0, (target.fixed[p.sku] || 0) + (p.qty || 0) - (col[p.sku] || 0));
   saveDraft(); replan(); toast(`Остаток добавлен в «${rowName(target)}»`);
 };
-$("#method").onchange = (e) => { D.method = e.target.value; saveDraft(); replan(); };
-$("#remCity").onchange = (e) => { D.remCity = e.target.value; saveDraft(); replan(); };
 // «→ 100%»: доли строк «по доле» пропорционально, чтобы вместе со строками «вручную» было ровно 100%
 $("#dist").addEventListener("click", (e) => {
   if (!e.target.closest("#shareNorm")) return;
@@ -1098,7 +1091,7 @@ function renderBatch(b) {
   if (b.phase === "await_slot" && !b.running) h += slotPicker(b);
 
   h += `<div class="card"><div class="card-h"><div><h2>Поставки</h2></div></div><div class="scroll"><table class="grid"><thead><tr><th>Кластер</th><th>По данным Озона</th><th>Статус</th><th>Заявка</th><th class="r">Коробок</th><th class="r">Шт</th><th>Таймслот</th><th>Примечания</th><th></th></tr></thead><tbody>` +
-    ships.map((s) => { const cl = s.actual_cluster || s.ozon_cluster_name || s.cluster_name || "—"; return `<tr class="${s.mismatch && !s.cancelled ? "mismatch" : ""} ${s.cancelled ? "dim" : ""}"><td class="full ttl"><b>${esc(s.name)}</b>${s.imported ? ' <span class="chip plain" title="Поставка создана не этой партией — добавлена по номеру">добавлена</span>' : ""}${s.added ? ' <span class="chip plain" title="Поставка создана из партии кнопкой «+ Новая поставка»">новая</span>' : ""}</td><td class="small" data-l="По данным Озона">${esc(cl)}${s.mismatch ? ' <span class="err-text">не тот кластер!</span>' : ""}</td><td data-l="Статус">${tag(SST, s.status)}</td><td data-l="Заявка">${esc(s.order_number || s.order_id || "—")}</td><td class="r" data-l="Коробок">${s.boxes.length}</td><td class="r" data-l="Шт">${fmt(units(s))}</td><td class="small" data-l="Таймслот">${s.slot ? esc(humanSlot(s.slot)) : s.no_slot && s.order_id ? '<span class="warn-text">без таймслота</span>' : "—"}</td>
+    ships.map((s) => { const cl = s.actual_cluster || s.ozon_cluster_name || s.cluster_name || "—"; return `<tr class="${s.mismatch && !s.cancelled ? "mismatch" : ""} ${s.cancelled ? "dim" : ""}"><td class="full ttl"><b>${esc(s.name)}</b>${s.imported ? ' <span class="chip plain" title="Поставка создана не этой партией — добавлена по номеру">добавлена</span>' : ""}${s.added ? ' <span class="chip plain" title="Поставка создана из партии кнопкой «+ Новая поставка»">новая</span>' : ""}</td><td class="small" data-l="По данным Озона">${esc(cl)}${s.mismatch ? ' <span class="err-text">не тот кластер!</span>' : ""}</td><td data-l="Статус">${tag(SST, s.status)}</td><td data-l="Заявка">${esc(s.order_number || s.order_id || "—")}</td><td class="r" data-l="Коробок">${s.boxes.length}</td><td class="r" data-l="Шт">${fmt(units(s))}</td><td class="small" data-l="Таймслот">${s.slot ? esc(humanSlot(s.slot)) : s.no_slot && s.order_id ? `<span class="warn-text" title="${s.slot_watch_off ? "Заявка закрыта — таймслот больше не проверяется" : "Раз в 10 минут программа смотрит в Озоне, не выбран ли таймслот в кабинете, и подтягивает его"}">без таймслота</span>` : "—"}</td>
       <td class="full">${typeof s.verified === "number" ? `<div class="good small">✓ состав подтверждён Озоном</div>` : ""}${s.error ? `<div class="err-text">${esc(s.error)}</div>` : ""}${(s.warn || []).filter((w) => !w.startsWith("Заявка создана без таймслота")).map((w) => `<div class="warn-text">${esc(w.replace(" (отдельной заявкой)", ""))}</div>`).join("")}</td>
       <td class="r full"><div class="acts">${!s.cancelled && s.status !== "merged" && b.phase !== "cancelling" ? `<button class="btn soft sm" data-relay="${esc(skey(s))}" title="Изменить состав поставки: количество, коробки, добавить или убрать товар">Изменить</button>` : ""}${!busy && (!b.multi || s.imported) && s.order_id && !s.cancelled ? `<button class="btn danger sm" data-cancel="${esc(skey(s))}">Отменить</button>` : ""}${canReplace(s) && b.phase !== "cancelling" ? `<span class="row-acts"><button class="btn soft sm icon-sm" data-retry="${esc(skey(s))}" title="Повторить попытку в этот же кластер" aria-label="Повторить попытку"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button>${s.limit ? `<button class="btn primary sm" data-limit="${esc(skey(s))}" title="Создать поставку на столько, сколько пускает Озон">На сколько пускают</button>` : ""}<button class="btn soft sm" data-repl="${esc(skey(s))}">Заменить кластер</button></span>` : ""}</div></td></tr>`; }).join("") + `</tbody></table></div>${b.synced_at ? `<div class="muted small" style="margin-top:8px">Сверено с Озоном ${esc(b.synced_at)}</div>` : ""}</div>`;
 

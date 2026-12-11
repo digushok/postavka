@@ -110,4 +110,27 @@ wait(bid)
 b, e = ship(bid, "Екатеринбург")
 check(e["status"] == "done" and str(e["order_id"]) != str(b["order"]["order_id"]), f"Екатеринбург {e['status']}, своя заявка")
 
+print("== 8. без таймслота: через 10 минут программа подтягивает таймслот, выбранный в кабинете")
+bid = A.api_batch_create({"products": [{"sku": S1, "qty": 48, "box_size": 24}],
+                          "cities": [{"cluster_id": 4039, "name": "Москва"}, {"cluster_id": 4042, "name": "Казань"}],
+                          "matrix": {"4039": {S1: 24}, "4042": {S1: 24}}, "mode": "none"})["id"]
+wait(bid)
+b, m = ship(bid, "Москва")
+check(m.get("no_slot") and not m.get("slot") and m.get("slot_checked_at"), f"Москва без слота: {m['status']}")
+check(W.pull_slots(PID, bid) == 0, "сразу после создания Озон не спрашиваем")
+check(W.pull_slots(PID, bid, now=time.time() + 601) == 0, "через 10 минут: в кабинете слот ещё не выбран")
+cab = ["2026-12-20T10:00:00", "2026-12-20T11:00:00"]
+MOCK.orders[int(m["order_id"])]["timeslot"] = {"from_in_timezone": cab[0], "to_in_timezone": cab[1]}
+check(W.pull_slots(PID, bid, now=time.time() + 700) == 0, "проверка была меньше 10 минут назад — ждём")
+check(W.pull_slots(PID, bid, now=time.time() + 1300) == 1, "ещё через 10 минут — подтянут")
+b, m = ship(bid, "Москва")
+b, k = ship(bid, "Казань")
+check(m["slot"] == cab and not m.get("no_slot") and k.get("no_slot"), f"Москва {m['slot']}, Казань всё ещё без слота")
+check("20.12" in b["chosen_slot_human"] and "без таймслота — 1" in b["chosen_slot_human"], b["chosen_slot_human"])
+MOCK.orders[int(k["order_id"])]["state"] = "CANCELLED"
+W.pull_slots(PID, bid, force=True)
+b, k = ship(bid, "Казань")
+check(k.get("slot_watch_off"), "отменённую заявку больше не проверяем")
+check(W.slot_watch_tick(now=time.time() + 5000) == 0, "общий проход по магазинам работает")
+
 print("\nИТОГ:", "ошибок нет" if not bad else f"ошибок: {bad}")

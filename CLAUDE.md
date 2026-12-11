@@ -21,7 +21,9 @@
 - `worker.py` — создание партии в потоке (`Run`): черновики → заявки → конвейер грузомест/этикеток (`_pipe_step`).
   Очереди действий во время работы: `REPLACE`, `ADD` (поставка по номеру), `MERGE` (объединить кластеры),
   `RELAYOUT` (свои коробки и состав: «Изменить» — добавить/убрать товар, `_new_products` в app.py), `NEWSUP` («+ Новая поставка»,
-  `add_new_supply`, `want_noslot`) — разбираются в `take_replacements`. Состояние партии — `batch.json`, сохраняется после каждого шага.
+  `add_new_supply`, `want_noslot`) — разбираются в `take_replacements`.
+  Без таймслота — фоновая `start_slot_watch` (раз в минуту `slot_watch_tick`, по поставке раз в `SLOT_CHECK_EVERY` = 10 мин
+  `pull_slots`: таймслот из `/v3/supply-order/get` → `orders[].timeslot.timeslot`, 3.4.0). Состояние партии — `batch.json`, сохраняется после каждого шага.
 - `planner.py` — распределение по долям, коробки (`build_boxes`, раскладка `parse_layout` «10×24+14+10»).
 - `labels.py` — файлы этикеток, «По товарам» (штрихкоды, «Грузоместа» с «N шт», `_cargo_row`/`_stamp_qty`), проверка.
 - `storage.py` — данные: магазины, партии, отметки «Готово» (`labels_done.json`), этикетки товаров.
