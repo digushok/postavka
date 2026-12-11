@@ -2214,7 +2214,7 @@ function plWatch(started) {
   }, 1000);
 }
 function plProgress(job, have) {
-  const when = PLN && PLN.computed_at ? `Посчитано ${dmy(PLN.computed_at.slice(0, 10)).slice(0, 5)} в ${PLN.computed_at.slice(11, 16)}` : "Ещё не считалось";
+  const when = PLN && PLN.computed_at ? `Посчитано ${dmy(PLN.computed_at.slice(0, 10)).slice(0, 5)} в ${PLN.computed_at.slice(11, 16)}${PLN.same ? " (данные с прошлого расчёта не менялись — взят он)" : ""}` : "Ещё не считалось";
   const auto = `сам считает в ${(job.times || []).join(" и ")} по Москве`;
   $("#plRefresh").disabled = !!job.running;
   $("#plStatus").innerHTML = job.running

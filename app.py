@@ -867,6 +867,26 @@ def _plan_one(p, today, progress=None):
             "todo": PL.todo([sp] if not sp.get("error") else [], today)}
 
 
+def _plan_sig(p, today):
+    """Отпечаток всего, от чего зависит расчёт: база «Статистики Ozon» (время и размер файла и его журнала -wal),
+    настройки и ручные записи магазина, поставки этой программы, день, версия. Не изменился — считать заново незачем."""
+    import hashlib
+    import demand as DM
+    path = DM.db_path(p)
+    files = []
+    for f in (path, path + "-wal"):
+        try:
+            st = os.stat(f)
+            files.append([st.st_mtime_ns, st.st_size])
+        except OSError:
+            files.append(None)
+    keep = {k: p.get(k) for k in ("calc_rules", "plan_manual", "products", "ozon_data_db", "ozon_data_shop",
+                                   "client_id")}
+    raw = json.dumps([VERSION, today.isoformat(), path, files, keep, _plan_inbound(p["id"], today)],
+                     sort_keys=True, default=str, ensure_ascii=False)
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()
+
+
 def _plan_job(pids, why):
     """Считает «Планирование» магазинов pids по очереди, результат — в DATA/plan/<id>.json."""
     try:
@@ -878,7 +898,12 @@ def _plan_job(pids, why):
             def prog(done, total, i=i):
                 PLAN_JOB["done"] = (i + (done / total if total else 1)) / len(profs)
             try:
-                res = _plan_one(p, today, prog)
+                sig = _plan_sig(p, today)
+                old = _plan_cached(p["id"])
+                if old and old.get("sig") == sig and not old["shops"][0].get("error"):
+                    res = dict(old, computed_at=_msk_now().strftime("%Y-%m-%d %H:%M"), same=True)  # данные те же
+                else:
+                    res = dict(_plan_one(p, today, prog), sig=sig, same=False)
             except Exception as e:                   # один магазин не должен ронять остальные
                 traceback.print_exc()
                 res = {"today": today.isoformat(), "computed_at": _msk_now().strftime("%Y-%m-%d %H:%M"), "todo": [],

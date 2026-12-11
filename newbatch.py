@@ -25,8 +25,11 @@
   7. по кластерам: спрос по заказам всех образцов (cluster_map, надбавки, мин. доли — как в «По спросу»),
      запаса нет — «долив» сводится к пропорции.
 """
+import copy
+import json
 import re
 import sqlite3
+import threading
 from datetime import date, datetime, timedelta
 
 import demand as DM
@@ -114,7 +117,54 @@ def groups(profile, path=None, _conn=None, _shop=None, with_empty=False):
     return {"shop": shop, "groups": res}
 
 
+_MEMO = threading.local()
+
+
+class memo:
+    """На время одного расчёта (например, всего «Планирования» магазина) запоминает прочитанные группы и профили
+    образцов: у нескольких партий одни и те же образцы — второй раз из базы не читаются и не считаются.
+    Только в своём потоке; вне `with memo():` ничего не запоминается."""
+    def __enter__(self):
+        self.prev = getattr(_MEMO, "d", None)
+        _MEMO.d = {} if self.prev is None else self.prev
+        return self
+
+    def __exit__(self, *a):
+        _MEMO.d = self.prev
+
+
+def _memo_get(key, fn, cp=copy.deepcopy):
+    d = getattr(_MEMO, "d", None)
+    if d is None:
+        return fn()
+    if key not in d:
+        d[key] = fn()
+    return cp(d[key])
+
+
+def _copy_group(G):
+    """Копия группы без глубокого копирования строк заказов (кортежи не меняются)."""
+    if G is None:
+        return None
+    return {"skus": list(G["skus"]), "orders": list(G["orders"]),
+            "stock": {k: dict(v) for k, v in G["stock"].items()},
+            "stock_cl": {k: {d: dict(x) for d, x in v.items()} for k, v in G["stock_cl"].items()},
+            "offers": dict(G["offers"])}
+
+
+def _copy_profile(pw):
+    """(профиль, предупреждения): заказы образца (кортежи) — без глубокого копирования, остальное — копия."""
+    p, w = pw
+    if p is None:
+        return None, list(w)
+    return {k: (list(v) if k == "cluster_orders" else copy.deepcopy(v)) for k, v in p.items()}, list(w)
+
+
 def _load_group(c, shop, key):
+    return _memo_get(("group", shop, key), lambda: _load_group_db(c, shop, key), _copy_group)
+
+
+def _load_group_db(c, shop, key):
     rows = c.execute("SELECT sku, offer_id FROM sku_groups WHERE shop = ? AND group_key = ?", (shop, key)).fetchall()
     skus = [r[0] for r in rows]
     if not skus:
@@ -728,7 +778,22 @@ def events_for(evs, G, key, rules):
 
 
 def profile_of(G, rules, key, today, warnings, c=None, shop=None, evs=None):
-    """Продажи образца по дням от старта, кривая, доли объёмов (shares_window)."""
+    """Продажи образца по дням от старта, кривая, доли объёмов (shares_window). В `memo()` — один раз на образец
+    (те же правила, день и события)."""
+    if getattr(_MEMO, "d", None) is None:
+        return _profile_of(G, rules, key, today, warnings, c, shop, evs)
+    mk = ("profile", shop, key, str(today), json.dumps(rules, sort_keys=True, default=str),
+          json.dumps(evs, sort_keys=True, default=str), c is not None)
+
+    def calc():
+        w = []
+        return _profile_of(G, rules, key, today, w, c, shop, evs), w
+    p, w = _memo_get(mk, calc, _copy_profile)
+    warnings.extend(w)
+    return p
+
+
+def _profile_of(G, rules, key, today, warnings, c=None, shop=None, evs=None):
     names = {}
     for sku, d, _, price, qty, name, *_ in G["orders"]:
         names.setdefault(str(sku), name)
