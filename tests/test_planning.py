@@ -268,7 +268,7 @@ def test_no_supply_tables_hint_and_unknown_dates():
     assert [x for x in it["inbound"] if x["src"] == "snapshot"][0]["date"] is None
 
 
-# --- исправления 2.19.1 ---
+# --- исправления после проверки (3.0.0) ---
 def test_batch_order_by_from_75_pct_on_day2():
     """Партия на д2: «отправить до» — от даты 75% проданного, раньше, чем от конца партии."""
     T = date(2026, 12, 5)
