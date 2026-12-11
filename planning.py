@@ -755,10 +755,11 @@ def _finish(it, rules, today, manual, inbound, sup=None):
     return it
 
 
-def shop_plan(profile, clusters=None, manual=None, inbound=None, today=None, path=None):
+def shop_plan(profile, clusters=None, manual=None, inbound=None, today=None, path=None, progress=None):
     """Планирование одного магазина. manual — {ключ: {date, qty, note}}, ключ — «s:SKU» или «g:группа»;
     inbound — [{date, sku, qty, what, batch}] — поставки этой программы с датой сдачи (уже в «в заявках / в пути»
-    снимков Озона — показываются, в запас второй раз не добавляются)."""
+    снимков Озона — показываются, в запас второй раз не добавляются). progress(сделано, всего) — для полосы
+    прогресса (по партиям и товарам)."""
     rules = DM.check_rules((profile or {}).get("calc_rules") or {})
     today = today or date.today()
     path = path or DM.db_path(profile)
@@ -800,7 +801,16 @@ def shop_plan(profile, clusters=None, manual=None, inbound=None, today=None, pat
         since7 = _iso(today - timedelta(days=7))
         gnames = {g["key"]: g["name"] for g in NB.groups({"client_id": None}, None, _conn=c, _shop=shop)["groups"]} \
             if batches else {}
+        steps = len(batches) + sum(1 for s in skus if s not in done and not DM.is_batch_kind(skus[s]))
+        step = 0
+
+        def tick():
+            nonlocal step
+            step += 1
+            if progress:
+                progress(step, steps)
         for key, ss in batches.items():
+            tick()
             G_names = {}
             for s, nm in c.execute(f"SELECT sku, MAX(name) FROM hist_posting_item WHERE shop = ? AND sku IN "
                                    f"({','.join('?' * len(ss))}) GROUP BY sku", (shop, *[int(x) for x in ss])):
@@ -817,6 +827,7 @@ def shop_plan(profile, clusters=None, manual=None, inbound=None, today=None, pat
         for s, name in skus.items():
             if s in done or DM.is_batch_kind(name):
                 continue
+            tick()
             w = []
             prod = (profile.get("products") or {}).get(s) or {}
             it = plan_card(c, shop, s, name, prod, clusters, rules, today, last, stale, w, sup)

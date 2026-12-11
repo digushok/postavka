@@ -73,7 +73,9 @@
   (orders ≥ 3). Линейки партий (3.5.0): `line_of` («13микро» → «микро»), текущая партия линейки, хвосты `tail_of`,
   созданная следующая `created_next`/`auto_next`; топ товаров `plan_top_n`/`plan_top_days` (`_top`, `visible`);
   `arrive` — «приедет ≈». Интерфейс: плитки `#plKpi`, карточки линеек `plLineCard`, шкалы `plTrack` (3/6 недель),
-  таблица — в «Подробно таблицей». Схема в тестах — `SUPPLY_DDL` (копия `ozondata/db.py`). Товар кончается, когда кластеры без товара
+  таблица — в «Подробно таблицей». С 3.6.0 — только магазин, выбранный сверху; расчёт в фоне (`app.py`: `PLAN_JOB`,
+  `start_plan_job`, расписание `PLAN_TIMES` 07:00/19:00 МСК — `start_plan_watch`/`plan_tick`, результат —
+  `DATA/plan/<id>.json`, `/api/plan/run`, `/api/plan/status`; `shop_plan(progress=…)`, полоса `plProgress`). Схема в тестах — `SUPPLY_DDL` (копия `ozondata/db.py`). Товар кончается, когда кластеры без товара
   дают ≥ `soldout_out_share` спроса (`days_all` — весь остаток); партия: «отправить до» от даты `plan_next_batch_pct` %,
   «продано» без отмен. Тесты — `tests/test_planning.py`.
 - `xlsx.py` — импорт/шаблон Excel без зависимостей. `ozon_api.py` — клиент Озона. `mock_ozon.py` — демо-Озон.
