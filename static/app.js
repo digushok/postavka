@@ -1075,8 +1075,7 @@ function renderBatch(b) {
       ${busy && b.phase !== "cancelling" ? '<button class="btn" id="bStop">Остановить</button>' : ""}
       ${!busy && ["error", "partial", "stopped", "new"].includes(b.phase) ? '<button class="btn primary" id="bResume">Продолжить</button>' : ""}
       ${!busy && b.phase !== "cancelled" && ships.some((s) => s.order_id && !s.cancelled) ? '<button class="btn soft" id="bSync">Сверить с Озоном</button>' : ""}
-      ${!["cancelling", "cancelled", "new", "drafts", "await_slot"].includes(b.phase) ? '<button class="btn soft" id="bNewSup" title="Создать в Озоне ещё одну поставку и добавить её в партию: кластер, товары, коробки">+ Новая поставка</button>' : ""}
-      ${!["cancelling", "cancelled"].includes(b.phase) ? '<button class="btn soft" id="bAddSup" title="Добавить в партию поставку, уже созданную в Озоне: её грузоместа, этикетки и штрихкоды войдут в партию">+ Поставка по номеру</button>' : ""}
+      ${!["cancelling", "cancelled"].includes(b.phase) ? '<button class="btn soft" id="bNewSup" title="Добавить в партию поставку: создать новую или взять уже созданную в Озоне по номеру">+ Новая поставка</button>' : ""}
       ${!busy && (b.phase === "cancelled" || b.phase === "error") ? '<button class="btn primary" id="bAgain">Создать заново</button>' : ""}
       <button class="btn soft" id="bFolder">Открыть папку</button>
       ${b.phase !== "cancelling" && ships.some((s) => s.order_id && !s.cancelled) ? `<button class="btn danger" id="bCancel">${busy ? "Остановить и отменить заявки" : "Отменить заявки"}</button>` : ""}
@@ -1159,8 +1158,17 @@ function renderBatch(b) {
     } catch (e) { toast(e.message, true); }
     showBatch(b.id);
   }));
-  $("#bNewSup") && ($("#bNewSup").onclick = () => askNewSupply(b));
-  $("#bAddSup") && ($("#bAddSup").onclick = async () => {
+  const canCreate = !["new", "drafts", "await_slot"].includes(b.phase);
+  $("#bNewSup") && ($("#bNewSup").onclick = async () => {
+    const pick = await choiceBox(`<h3>Новая поставка в партию</h3>
+      <div class="choice">
+        <button class="btn soft" data-choice="create" ${canCreate ? "" : "disabled"}><b>Создать новую</b><span>${canCreate ? "выбрать кластер, товары и коробки — программа создаст заявку в Озоне, грузоместа и этикетки" : "станет доступно, когда партия создаст заявки (после выбора таймслота)"}</span></button>
+        <button class="btn soft" data-choice="number"><b>Добавить по номеру</b><span>поставка уже создана в Озоне — её грузоместа, этикетки и штрихкоды войдут в партию</span></button>
+      </div>`);
+    if (pick === "create") return askNewSupply(b);
+    if (pick === "number") return addByNumber();
+  });
+  const addByNumber = async () => {
     promptBox._v = "";
     const ok = await confirmBox(`<h3>Добавить поставку по номеру</h3>
       <input id="promptIn" placeholder="Например: 2000075570670" autocomplete="off">
@@ -1175,7 +1183,7 @@ function renderBatch(b) {
       toast(`Добавлено: ${r.added.join(", ")}` + (r.errors.length ? `. Не добавлено: ${r.errors.join("; ")}` : ""), !!r.errors.length);
     } catch (e) { toast(e.message, true); }
     showBatch(b.id);
-  });
+  };
   $("#bRename").onclick = async () => {
     promptBox._v = b.title || "";
     const ok = await confirmBox(`<h3>Название партии</h3><input id="promptIn" maxlength="120" placeholder="Например: Карты памяти, неделя 48" value="${esc(b.title || "")}"><p class="muted small">Пустое название — снова «Партия от ${esc(b.created)}».</p>`, "Сохранить");
