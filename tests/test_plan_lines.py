@@ -6,7 +6,9 @@ import tempfile
 from datetime import date, timedelta
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import planning as PL                  # noqa: E402
+import ozon_data_fixture as F          # noqa: E402
 
 T = date(2026, 12, 11)
 CL = [("4039", "Москва, МО и Дальние регионы"), ("4040", "Екатеринбург")]
@@ -14,7 +16,7 @@ CLS = [{"id": i, "name": n} for i, n in CL]
 V6 = ["32 ГБ", "64 ГБ", "128 ГБ", "256 ГБ", "512 ГБ", "1 ТБ"]
 
 
-def build(folder, shop, groups, cards=()):
+def build(folder, shop, groups, cards=(), accepted=True):
     """groups: [{key, name, vars, offers?, start (дней назад), days (дней продаж), rate (шт/день на вариант),
     stock (шт на вариант в последнем снимке), way}]; cards: [(sku, name, шт/день, остаток)]."""
     path = os.path.join(folder, "ozon.db")
@@ -69,6 +71,8 @@ def build(folder, shop, groups, cards=()):
     c.close()
     with open(os.path.join(folder, "shops.json"), "w", encoding="utf-8") as f:
         f.write('{"shops": [{"code": "%s", "name": "%s", "client_id": "1"}]}' % (shop, shop))
+    if accepted:                                   # всё принято на склад 20 дней назад
+        F.accept_all(path, (T - timedelta(days=20)).isoformat())
     return path
 
 
