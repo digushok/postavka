@@ -457,6 +457,16 @@ def test_plan_job_saves_result_and_progress():
         res = A._plan_cached(p["id"])
         assert res and res["why"] == "тест" and res["shops"][0]["items"][0]["kind"] == "card"
         assert A._plan_status()["done"] == 100 and not A.PLAN_JOB["running"]
+        assert res["same"] is False and res["sig"]
+        assert A.start_plan_job([p["id"]], "ещё раз")                   # ничего не менялось — берётся прошлый
+        for _ in range(200):
+            if not A.PLAN_JOB["running"]:
+                break
+            _t.sleep(0.05)
+        res2 = A._plan_cached(p["id"])
+        assert res2["same"] is True and res2["shops"] == res["shops"]
+        p["plan_manual"] = {"s:%d" % SKU: {"date": T.isoformat(), "qty": 10}}  # ручная запись — считать заново
+        assert A._plan_sig(p, A._msk_now().date()) != res["sig"]
         ov = A.api_plan_overview({}) if ST.get_profile()["id"] == p["id"] else None
         assert ov is None or ov["plan"]["computed_at"] == res["computed_at"]
         # по расписанию: свежий расчёт не пересчитывается

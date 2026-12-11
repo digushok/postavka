@@ -427,7 +427,8 @@ def _num(v):
 
 # ------------------------------------------------------------------ партия
 def plan_batch(c, shop, key, skus, names, profile, path, clusters, rules, today, last, stale, warnings, starts,
-               sup=None):
+               sup=None, light=False):
+    """light — старая партия линейки (хвост): без кривой образцов (самое долгое), прогноз от последних 3 дней."""
     W = int(rules["demand_window_days"])
     since, until = _iso(today - timedelta(days=W)), _iso(today - timedelta(days=1))
     G = NB._load_group(c, shop, key)
@@ -482,6 +483,8 @@ def plan_batch(c, shop, key, skus, names, profile, path, clusters, rules, today,
     prods = [{"sku": s, "name": names.get(s) or var[s], "full_name": names.get(s) or ""} for s in G["skus"]]
     curve, shares_ref, ref_keys, size_next, nb_err = None, {}, [], None, None
     try:
+        if light:
+            raise DM.DemandError("старая партия линейки")
         r = NB.plan(dict(profile, calc_rules=rules), prods, clusters, [], rules=rules, today=today, path=path)
         curve, ref_keys, size_next = r["curve"], r["size_refs"], r["size"]
         shares_ref = {v: x / 100 for v, x in r["shares_avg"].items()}
@@ -502,7 +505,7 @@ def plan_batch(c, shop, key, skus, names, profile, path, clusters, rules, today,
             base = curve[n] if n < len(curve) else tail_lvl * decay ** (n - len(curve) + 1)
             return k * base
         return recent * decay ** (j + 1)              # образцов нет — от последних 3 дней, со спадом
-    if nb_err:
+    if nb_err and not light:
         warnings.append(f"Кривая образцов не посчитана ({nb_err}) — прогноз от продаж последних 3 дней со спадом "
                         f"× {_num(decay)} в день")
     # доли объёмов: свои за последние 3 дня (≥ 100 шт), иначе образцов
@@ -767,6 +770,8 @@ def shop_plan(profile, clusters=None, manual=None, inbound=None, today=None, pat
     manual, inbound = manual or {}, inbound or []
     c = DM.connect(path)
     items, warnings = [], []
+    mm = NB.memo()
+    mm.__enter__()
     try:
         last = stock_dates(c, shop)
         if not clusters:
@@ -799,8 +804,16 @@ def shop_plan(profile, clusters=None, manual=None, inbound=None, today=None, pat
                     blines.add(line_of(k))
             done |= {s for s in skus if grp.get(s) and line_of(grp[s]) in blines}
         since7 = _iso(today - timedelta(days=7))
-        gnames = {g["key"]: g["name"] for g in NB.groups({"client_id": None}, None, _conn=c, _shop=shop)["groups"]} \
-            if batches else {}
+        gl = NB.groups({"client_id": None}, None, _conn=c, _shop=shop)["groups"] if batches else []
+        gnames = {g["key"]: g["name"] for g in gl}
+        # в линейке подробно (по кривой образцов) считается только самая свежая партия, старые — хвосты
+        gfirst = {g["key"]: g["first"] or "" for g in gl}
+        newest = {}
+        for k in batches:
+            ln = line_of(k)
+            if ln not in newest or (gfirst.get(k, ""), batch_no(k) or 0) > (gfirst.get(newest[ln], ""),
+                                                                            batch_no(newest[ln]) or 0):
+                newest[ln] = k
         steps = len(batches) + sum(1 for s in skus if s not in done and not DM.is_batch_kind(skus[s]))
         step = 0
 
@@ -817,7 +830,7 @@ def shop_plan(profile, clusters=None, manual=None, inbound=None, today=None, pat
                 G_names[str(s)] = nm or ""
             w = []
             it = plan_batch(c, shop, key, ss, G_names, profile, path, clusters, rules, today, last, stale, w, starts,
-                            sup)
+                            sup, light=newest.get(line_of(key)) != key)
             if not it or it["stock"]["total"] <= 0:       # распроданная партия — не планируется
                 continue
             it.update(key="g:" + key, title=key, skus=[x for v in it["volumes"] for x in v["skus"]],
@@ -841,6 +854,7 @@ def shop_plan(profile, clusters=None, manual=None, inbound=None, today=None, pat
     except sqlite3.Error as e:
         raise DM.DemandError(f"База «Статистики Ozon» не читается: {e}")
     finally:
+        mm.__exit__()
         c.close()
     for it in items:
         inb = {}
