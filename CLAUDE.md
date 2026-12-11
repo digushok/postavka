@@ -64,6 +64,12 @@
   Без карточек: шаг 1 пуст или только «Коротко» → товары с временным SKU `~64 ГБ` (`isTmp`), настоящий SKU
   вписывают потом (ключи в `D.rows[].fixed/layout` переименовываются); создать поставки с `~` нельзя.
   «Найти SKU» — `api_find_new` (последние карточки `/v3/product/list` + `/v3/product/info/list`, по объёму и дню создания).
+- Остатки и поступления в «По спросу» (3.8.0): `plan_sku` считает запас по дням (`stock_at`, приход дня — до продаж,
+  не ниже 0); свои заявки с датой — `load_inflows` (через `planning.supply_data`, mart_supply_eta), не сверх «в пути» снимка;
+  остальное — допущение `undated_transit` now/never (`plan(undated=…)`, окно `.dm-way`, `alt` — количество при другом);
+  поздние приходы — `need_one`/`fill_level(later)`. Нет снимка SKU — `stock_state` none/stale → «остаток неизвестен»
+  (`stock_known`), `load_sku(asof=)`. Возвраты — `returns_share`: товар → `returns_by_kind` (`returns_kind`, birshop —
+  `SHOP_RETURNS`) → `returns_factor`. Тесты — `tests/test_demand_stock.py`.
 - Рекомендованное количество в шаге 1 (3.1.0): `demand.recommend` = «По спросу» на N дней, N — `rec_days_by_cat` по категории
   (`dim_product`+`dim_category.type_name`, иначе `category_of` по названию) или `rec_days`; `/api/demand/recommend`, `recHtml`/`loadRecs`.
   «Новая партия» — последние карточки вида: `/api/products/latest_kind` (`latest_kind_cards`, без Озона — `db_recent_cards`), `ndLatest`.
