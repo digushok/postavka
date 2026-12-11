@@ -1188,13 +1188,34 @@ function renderBatch(b) {
   $("#bcFile") && ($("#bcFile").onchange = async (e) => {
     const f = e.target.files[0], sku = e.target.dataset.sku; e.target.value = "";
     if (!f) return;
-    try {
-      const data = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(",")[1] || ""); r.onerror = rej; r.readAsDataURL(f); });
-      const r = await api("/api/product_label/upload", { sku, data });
-      toast(`Этикетка загружена (${r.size[0]}×${r.size[1]} мм)`);
-    } catch (err) { toast(err.message, true); }
+    await uploadLabel(sku, f);
     showBatch(b.id);
   });
+  // этикетку товара можно перетащить на его строку (или на карточку — товар узнаётся по SKU / артикулу в имени файла)
+  const bcCard = $(".bc-list") && $(".bc-list").closest(".card");
+  if (bcCard) {
+    const rowOf = (e) => e.target.closest && e.target.closest(".bc-row[data-sku]");
+    const clear = () => $$(".bc-drop").forEach((x) => x.classList.toggle("bc-drop", false));
+    bcCard.addEventListener("dragover", (e) => {
+      if (![...(e.dataTransfer.types || [])].includes("Files")) return;
+      e.preventDefault(); clear(); (rowOf(e) || bcCard).classList.add("bc-drop");
+    });
+    bcCard.addEventListener("dragleave", (e) => { if (!bcCard.contains(e.relatedTarget)) clear(); });
+    bcCard.addEventListener("drop", async (e) => {
+      e.preventDefault(); clear();
+      const files = [...e.dataTransfer.files].filter((f) => /\.pdf$/i.test(f.name) || f.type === "application/pdf");
+      if (!files.length) return toast("Нужен PDF с этикеткой товара", true);
+      const row = rowOf(e), list = b.barcodes || [];
+      const skuOf = (f) => { const n = f.name.toLowerCase(); const x = list.find((y) => n.includes(String(y.sku))) || list.find((y) => y.offer_id && n.includes(String(y.offer_id).toLowerCase())); return x ? String(x.sku) : null; };
+      const pairs = row && files.length === 1 ? [[row.dataset.sku, files[0]]] : files.map((f) => [skuOf(f), f]);
+      const lost = pairs.filter(([sku]) => !sku).map(([, f]) => f.name);
+      let n = 0;
+      for (const [sku, f] of pairs) if (sku && (await uploadLabel(sku, f, true))) n++;
+      if (lost.length) toast(`Не понял, к какому товару: ${lost.join(", ")} — перетащите файл на строку товара`, true);
+      else if (n) toast(n === 1 ? "Этикетка загружена" : `Загружено этикеток: ${n}`);
+      showBatch(b.id);
+    });
+  }
   $$("[data-done]").forEach((el) => (el.onchange = async () => {
     try { await api("/api/batch/label_done", { id: b.id, group: el.dataset.done, done: el.checked }); }
     catch (e) { toast(e.message, true); }
@@ -1354,15 +1375,24 @@ function recreate(b) {
   saveDraft(); closeBatch(); showTab("new"); renderNew();
   toast("Форма заполнена данными партии — проверьте и нажмите «Создать поставки»");
 }
+// загрузить PDF-этикетку товара (кнопка «Загрузить этикетку» или перетаскивание)
+async function uploadLabel(sku, f, quiet) {
+  try {
+    const data = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(",")[1] || ""); r.onerror = rej; r.readAsDataURL(f); });
+    const r = await api("/api/product_label/upload", { sku, data });
+    if (!quiet) toast(`Этикетка загружена (${r.size[0]}×${r.size[1]} мм)`);
+    return true;
+  } catch (err) { toast(`${f.name}: ${err.message}`, true); return false; }
+}
 function barcodesCard(b) {
   const list = b.barcodes || [];
   if (!list.length) return "";
   const done = b.labels_done || {};
   const nDone = list.filter((x) => done["sku:" + x.sku]).length;
-  return `<div class="card"><div class="card-h"><div><h2>По товарам</h2><p class="sub">Штрихкоды и этикетки грузомест одного товара. Страницы в обратном порядке и перевёрнуты: в начале файла — город с самым большим количеством.</p></div><div class="actions"><span class="muted small nowrap">${nDone === list.length ? '<span class="good">✓ Все наклеены</span>' : `Готово: ${nDone} из ${list.length}`}</span></div></div>
+  return `<div class="card"><div class="card-h"><div><h2>По товарам</h2><p class="sub">Штрихкоды и этикетки грузомест одного товара. Страницы в обратном порядке и перевёрнуты: в начале файла — город с самым большим количеством. Этикетку товара (PDF) можно перетащить мышкой на его строку.</p></div><div class="actions"><span class="muted small nowrap">${nDone === list.length ? '<span class="good">✓ Все наклеены</span>' : `Готово: ${nDone} из ${list.length}`}</span></div></div>
     <div class="bc-list">${list.map((x) => {
       const dn = done["sku:" + x.sku];
-      return `<div class="bc-row ${dn ? "done" : ""}">
+      return `<div class="bc-row ${dn ? "done" : ""}" data-sku="${esc(x.sku)}">
         <div class="bc-n"><b>${esc(x.name)}</b> <span class="muted small">SKU ${esc(x.sku)}${x.offer_id ? " · " + esc(x.offer_id) : ""}</span></div>
         <div class="muted small bc-m">${fmt(x.units)} шт · ${x.cities} ${x.cities % 10 === 1 && x.cities % 100 !== 11 ? "город" : [2, 3, 4].includes(x.cities % 10) && ![12, 13, 14].includes(x.cities % 100) ? "города" : "городов"}${(x.failed || []).length ? `<div class="warn-text" title="Пока заявки в Озоне нет, город в штрихкоды и грузоместа не входит. Как только заявка создастся (или кластер заменят), файлы сами станут полными">пока без: ${x.failed.map(esc).join(", ")} — заявка не создана</div>` : ""}${dn && dn.sig !== undefined && dn.sig !== x.sig ? `<div class="err-text" title="Отметка «Готово» стояла на прежнем составе">состав изменился после отметки — скачайте и допечатайте штрихкоды</div>` : ""}</div>
         <div class="bc-a">${x.has_label && !x.cities

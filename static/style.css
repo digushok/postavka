@@ -417,6 +417,8 @@ body.server #bFolder, body.server #bLabelsFolder { display: none !important; }
 .pl-cal .pl-load td.busy { color: var(--err); font-weight: 600; }
 .pl-chart { width: 100%; height: auto; display: block; margin: 4px 0 10px; }
 
+.bc-row.bc-drop, .card.bc-drop { outline: 2px dashed #5b4dfa; outline-offset: 2px; background: rgba(91, 77, 250, .06); }
+
 @media (max-width: 700px) {
   html, body { font-size: 15px; }
   input, select, textarea { font-size: 16px; }             /* iPhone не увеличивает страницу при вводе */
