@@ -14,6 +14,10 @@
      манифесту ghcr (`/v2/digushok/postavka/manifests/X.Y.Z` → 200).
   4. Пользователю сказать: OMV → Compose → Files → `postavka` → **Pull**, затем **Up**.
 - Перед выпуском: `python -m pytest -q tests` и `python tools/scenarios/run_all.py` (демо-Озон, все сценарии).
+- Параллельные задачи (несколько чатов в одном репозитории): номер версии брать только прямо перед PR —
+  `git fetch origin main`, rebase на свежий main, следующий свободный номер; в `version.py` и `CHANGELOG.md` сохранить
+  записи обеих задач (своя — сверху). Перед merge ещё раз `git fetch`: main сдвинулся — снова rebase, перенумеровать
+  версию, прогнать тесты, обновить ветку PR.
 - GitHub: MCP-инструменты GitHub могут быть недоступны — тогда `gh api` (REST) для PR и merge.
 
 ## Код
@@ -70,9 +74,12 @@
   `/api/plan/overview`, `/api/plan/manual` (`plan_manual` в магазине); настройки `plan_*` в `DEFAULT_RULES`.
   Заявки «Статистики Ozon» 1.9.0 — `supply_data`: поставка = (order_id, supply_id), JOIN состава по (shop, order_id,
   supply_id), `is_closed`, `eta_date`, `accepted_date`; что едет — витрина `mart_supply_eta`, срок — `supply_lead_time`
-  (orders ≥ 3). Линейки партий (3.5.0): `line_of` («13микро» → «микро»), текущая партия линейки, хвосты `tail_of`,
-  созданная следующая `created_next`/`auto_next`; топ товаров `plan_top_n`/`plan_top_days` (`_top`, `visible`);
-  `arrive` — «приедет ≈». Интерфейс: плитки `#plKpi`, карточки линеек `plLineCard`, шкалы `plTrack` (3/6 недель),
+  (orders ≥ 3). Линейки (3.7.0): ровно `LINES` Микро/Юсб/ПБ; группа в линейке — `group_line`: выбор `plan_lines`
+  ({группа: micro|usb|pb|""}) или шаблон `plan_line_rules` (по умолчанию `DEFAULT_LINE_RULES`), подсказка
+  `guess_line` (само не включает); настройки — `line_settings`, `/api/plan/lines(/save)`, `loadLineSet`. Текущая партия
+  линейки, хвосты `tail_of` (без «отправить до»), созданная следующая `created_next`/`auto_next`, `sp["lines"]`.
+  ПБ — `plan_batch(pb=…)`: цвет `color_of`, кривая/доли `pb_curve`. Товары — только `products[sku].in_plan`
+  (+ `plan_top_n`, по умолчанию 0). `arrive` — «приедет ≈». Интерфейс: плитки `#plKpi`, карточки линеек `plLineCard`, шкалы `plTrack` (3/6 недель),
   таблица — в «Подробно таблицей». С 3.6.0 — только магазин, выбранный сверху; расчёт в фоне (`app.py`: `PLAN_JOB`,
   `start_plan_job`, расписание `PLAN_TIMES` 07:00/19:00 МСК — `start_plan_watch`/`plan_tick`, результат —
   `DATA/plan/<id>.json`, `/api/plan/run`, `/api/plan/status`; `shop_plan(progress=…)`, полоса `plProgress`).

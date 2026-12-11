@@ -151,7 +151,7 @@
       <div id="plTodo"></div>
     </div>
     <div class="card" id="plLinesCard">
-      <div class="card-h"><div><h2>Партии по линейкам</h2><p class="sub">Карты памяти и флешки: какая партия продаётся сейчас, когда кончится, когда отправить следующую и когда она приедет</p></div></div>
+      <div class="card-h"><div><h2>Партии по линейкам</h2><p class="sub">Микро, Юсб и ПБ: какая партия продаётся сейчас, когда кончится, когда отправить следующую и когда она приедет. Какие группы входят в линейку — Настройки → Планирование → «Линейки»</p></div></div>
       <div id="plLines"></div>
     </div>
     <div class="card" id="plTopCard">
@@ -210,6 +210,7 @@
       <div class="card">
         <div class="card-h"><div><h2>Товары</h2><p class="sub">Запоминаются сами, когда вы вводите их в новой поставке</p></div></div>
         <table class="grid" id="sProducts"></table>
+        <div class="row" style="margin-top:10px"><input id="spPlanSku" placeholder="SKU товара" style="max-width:200px" inputmode="numeric"><button class="btn soft" id="spPlanAdd" title="Добавить товар в список и отметить «В планировании»">+ В планирование</button></div>
       </div>
 
       <div class="card">
@@ -269,11 +270,14 @@
           <label class="fld">«Заморожено» — запас в кластере больше, дней<input id="plF" type="number" min="1" step="1"></label>
           <label class="fld">Мало товара (объём партии проседает в поиске), шт<input id="plL" type="number" min="0" step="1"></label>
           <label class="fld">Запускать следующую партию при % проданного<input id="plP" type="number" min="1" max="100" step="1"></label>
-          <label class="fld">Сколько самых продаваемых товаров показывать (0 — все)<input id="plN" type="number" min="0" step="1"></label>
+          <label class="fld">Ещё самых продаваемых товаров, кроме отмеченных «В планировании» (0 — никого)<input id="plN" type="number" min="0" step="1"></label>
           <label class="fld">«Самые продаваемые» — за последние, дней<input id="plND" type="number" min="1" step="1"></label>
         </div>
         <p class="muted small" style="margin:4px 0 8px">«Отправить до» = день, когда товар кончится, − срок доставки − запас дней. Красный — уже поздно или следующая поставка приедет после того, как кончится текущая; жёлтый — до «Отправить до» осталось не больше указанного.</p>
         <div class="row"><button class="btn soft" id="plSave">Сохранить</button></div>
+        <h3 style="margin-top:20px">Линейки</h3>
+        <p class="muted small" style="margin:2px 0 8px">В «Планировании» только три линейки: Микро (карты памяти), Юсб (флешки), ПБ (повербанки партиями). Группа SKU попадает в линейку по шаблону ключа группы или по вашему выбору ниже; группа без линейки («—») в планировании не участвует. Шаблон — регулярное выражение по ключу группы (без учёта регистра): «^\s*\d+\s*(микро|сд)» — в начале число, потом «микро» или «сд»; пусто — по умолчанию.</p>
+        <div id="plLineSet" class="pl-lset"></div>
       </div>
 
       <div class="card">

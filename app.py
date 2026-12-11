@@ -881,7 +881,7 @@ def _plan_sig(p, today):
         except OSError:
             files.append(None)
     keep = {k: p.get(k) for k in ("calc_rules", "plan_manual", "products", "ozon_data_db", "ozon_data_shop",
-                                   "client_id")}
+                                   "client_id", "plan_lines", "plan_line_rules")}
     raw = json.dumps([VERSION, today.isoformat(), path, files, keep, _plan_inbound(p["id"], today)],
                      sort_keys=True, default=str, ensure_ascii=False)
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()
@@ -980,6 +980,42 @@ def api_plan_run(b):
     cur = ST.get_profile()
     started = start_plan_job([cur["id"]], "вручную")
     return {"started": started, "job": _plan_status()}
+
+
+def api_plan_lines(b):
+    """Настройки → Планирование → «Линейки»: шаблоны и все группы SKU магазина с линейкой."""
+    import demand as DM
+    import planning as PL
+    try:
+        return PL.line_settings(ST.get_profile())
+    except DM.DemandError as e:
+        raise OzonError(str(e))
+
+
+def api_plan_lines_save(b):
+    """Сохранить шаблоны линеек (пусто — по умолчанию) и выбор линейки у групп ({группа: micro|usb|pb|""};
+    None — снова по шаблону). Затем пересчёт планирования."""
+    import demand as DM
+    import planning as PL
+    p = ST.get_profile()
+    if "rules" in b:
+        rules = {k: str(v or "").strip() for k, v in (b.get("rules") or {}).items() if k in PL.LINE_TITLE}
+        try:
+            PL.check_line_rules({k: v for k, v in rules.items() if v})
+        except DM.DemandError as e:
+            raise OzonError(str(e))
+        p["plan_line_rules"] = {k: v for k, v in rules.items() if v and v != PL.DEFAULT_LINE_RULES[k]}
+    if "manual" in b:
+        m = dict(p.get("plan_lines") or {})
+        for k, v in (b.get("manual") or {}).items():
+            if v is None:
+                m.pop(k, None)
+            elif v in PL.LINE_TITLE or v == "":
+                m[k] = v
+        p["plan_lines"] = m
+    ST.save_profile(p)
+    start_plan_job([p["id"]], "линейки изменены")
+    return api_plan_lines({})
 
 
 def api_plan_status(b):
@@ -1517,7 +1553,7 @@ ROUTES = {
     "/api/batch/stop": api_batch_stop, "/api/batch/cancel": api_batch_cancel,
     "/api/batch/rebuild": api_batch_rebuild,
     "/api/batch/ack": api_batch_ack, "/api/matrix/import": api_matrix_import, "/api/batch/rename": api_batch_rename, "/api/product_label/upload": api_product_label_upload, "/api/batch/label_done": api_batch_label_done, "/api/batch/check_labels": api_batch_check_labels,
-    "/api/batch/relabel": api_batch_relabel, "/api/batch/replace": api_batch_replace, "/api/batch/retry": api_batch_retry, "/api/batch/limit": api_batch_limit, "/api/demand/status": api_demand_status, "/api/demand/settings": api_demand_settings, "/api/demand/plan": api_demand_plan, "/api/demand/groups": api_demand_groups, "/api/demand/bind": api_demand_bind, "/api/demand/top": api_demand_top, "/api/plan/overview": api_plan_overview, "/api/plan/run": api_plan_run, "/api/plan/status": api_plan_status, "/api/plan/manual": api_plan_manual, "/api/demand/newplan": api_demand_newplan, "/api/drafts": api_drafts, "/api/draft/save": api_draft_save, "/api/draft/load": api_draft_load, "/api/draft/delete": api_draft_delete, "/api/products/find_new": api_find_new, "/api/products/latest_kind": api_latest_kind, "/api/demand/recommend": api_demand_recommend, "/api/demand/categories": api_demand_categories, "/api/batch/delete": api_batch_delete,
+    "/api/batch/relabel": api_batch_relabel, "/api/batch/replace": api_batch_replace, "/api/batch/retry": api_batch_retry, "/api/batch/limit": api_batch_limit, "/api/demand/status": api_demand_status, "/api/demand/settings": api_demand_settings, "/api/demand/plan": api_demand_plan, "/api/demand/groups": api_demand_groups, "/api/demand/bind": api_demand_bind, "/api/demand/top": api_demand_top, "/api/plan/overview": api_plan_overview, "/api/plan/run": api_plan_run, "/api/plan/lines": api_plan_lines, "/api/plan/lines/save": api_plan_lines_save, "/api/plan/status": api_plan_status, "/api/plan/manual": api_plan_manual, "/api/demand/newplan": api_demand_newplan, "/api/drafts": api_drafts, "/api/draft/save": api_draft_save, "/api/draft/load": api_draft_load, "/api/draft/delete": api_draft_delete, "/api/products/find_new": api_find_new, "/api/products/latest_kind": api_latest_kind, "/api/demand/recommend": api_demand_recommend, "/api/demand/categories": api_demand_categories, "/api/batch/delete": api_batch_delete,
     "/api/export": api_export, "/api/import": api_import,
     "/api/legacy/find": api_legacy_find, "/api/legacy/import": api_legacy_import, "/api/batch/sync": api_batch_sync, "/api/open": api_open_folder,
 }
