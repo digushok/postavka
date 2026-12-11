@@ -57,6 +57,9 @@
   Без карточек: шаг 1 пуст или только «Коротко» → товары с временным SKU `~64 ГБ` (`isTmp`), настоящий SKU
   вписывают потом (ключи в `D.rows[].fixed/layout` переименовываются); создать поставки с `~` нельзя.
   «Найти SKU» — `api_find_new` (последние карточки `/v3/product/list` + `/v3/product/info/list`, по объёму и дню создания).
+- Рекомендованное количество в шаге 1 (3.1.0): `demand.recommend` = «По спросу» на N дней, N — `rec_days_by_cat` по категории
+  (`dim_product`+`dim_category.type_name`, иначе `category_of` по названию) или `rec_days`; `/api/demand/recommend`, `recHtml`/`loadRecs`.
+  «Новая партия» — последние карточки вида: `/api/products/latest_kind` (`latest_kind_cards`, без Озона — `db_recent_cards`), `ndLatest`.
 - Черновики формы на сервере: `storage.*_draft`, `/api/drafts`, `/api/draft/*`; у формы `D.draft_id` — автосохранение (`syncDraft`).
   Дальше по плану: мониторинг после запуска и бэктест.
 - `planning.py` — вкладка «Планирование» (3.0.0): `shop_plan` по магазину (товар — `plan_card` по кластерам, партия —

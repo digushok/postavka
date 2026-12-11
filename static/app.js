@@ -231,10 +231,43 @@ function renderProducts() {
       <td data-l="Коротко"><input class="p-short" value="${esc(p.short || "")}" placeholder="${esc(shortGuess(name))}"></td>
       <td data-l="В коробке, шт"><input class="p-box" type="number" min="0" value="${p.box_size || ""}" placeholder="—"></td>
       <td class="c" data-l="Кратно"><input class="p-mult" type="checkbox" ${p.multiple ? "checked" : ""} ${p.box_size ? "" : "disabled"}></td>
-      <td data-l="Закуплено, шт"><input class="p-qty" type="text" inputmode="numeric" value="${buyBoxes(p) ? layoutText(p.boxes) : p.qty || ""}" title="Число штук или коробки закупки: 3×24+42+9×16 — 3 коробки по 24, одна на 42, 9 по 16. Коробки учитываются в «По спросу»">${buyBoxes(p) ? `<div class="muted small">= ${fmt(p.qty)} шт, ${layoutCount(p.boxes)} кор.</div>` : ""}</td>
+      <td data-l="Закуплено, шт"><input class="p-qty" type="text" inputmode="numeric" value="${buyBoxes(p) ? layoutText(p.boxes) : p.qty || ""}" title="Число штук или коробки закупки: 3×24+42+9×16 — 3 коробки по 24, одна на 42, 9 по 16. Коробки учитываются в «По спросу»">${buyBoxes(p) ? `<div class="muted small">= ${fmt(p.qty)} шт, ${layoutCount(p.boxes)} кор.</div>` : ""}${recHtml(p)}</td>
       <td><button class="x" title="Убрать">×</button></td></tr>`;
   }).join("") || `<tr class="empty"><td colspan="7">Пока пусто. Нажмите «+ Товар» или вставьте список из Excel.</td></tr>`;
+  loadRecs();
 }
+/* ---- рекомендованное количество: «По спросу» на N дней, N — по категории товара (Настройки → Расчёт по спросу) ---- */
+let REC = {};
+const REC_PEND = new Set();
+const recKey = (p) => `${p.sku}|${p.box_size || 0}|${p.multiple ? 1 : 0}`;
+function recHtml(p) {
+  const r = /^\d+$/.test(p.sku || "") ? REC[recKey(p)] : null;
+  if (!r) return "";
+  const tip = `Сколько купить, чтобы после прихода поставки в каждом кластере хватило на ${r.days} дн. (категория «${r.category}», дни — Настройки → Расчёт по спросу), с учётом того, что уже на Озоне и в пути${r.step > 1 ? `, кратно ${r.step}` : ""}. Нажмите — встанет в «Закуплено»`;
+  if (!r.qty) return `<div class="muted small" title="${esc(tip)}">на ${r.days} дн. хватает — не закупать</div>`;
+  return `<div class="small" title="${esc(tip)}">реком. <a href="#" class="p-rec" data-q="${r.qty}"><b>${fmt(r.qty)} шт</b></a> <span class="muted">на ${r.days} дн.</span></div>`;
+}
+async function loadRecs() {
+  const need = D.products.filter((p) => /^\d+$/.test(p.sku || "") && !(recKey(p) in REC) && !REC_PEND.has(recKey(p)));
+  if (!need.length) return;
+  const keys = need.map(recKey);
+  keys.forEach((k) => REC_PEND.add(k));
+  try {
+    if (!(APP.clusters || []).length) await loadClusters();
+    const r = await api("/api/demand/recommend", { products: need.map((p) => ({ sku: p.sku, box_size: p.box_size || null, multiple: !!p.multiple })),
+      clusters: (APP.clusters || []).map((c) => ({ id: c.id, name: c.name })) });
+    need.forEach((p, i) => { REC[keys[i]] = r.items[p.sku] || null; });
+  } catch (e) { keys.forEach((k) => { REC[k] = null; }); }      // нет базы «Статистики Ozon» — просто без подсказки
+  finally { keys.forEach((k) => REC_PEND.delete(k)); }
+  renderProducts();
+}
+$("#prodTable").addEventListener("click", (e) => {
+  const a = e.target.closest(".p-rec"); if (!a) return;
+  e.preventDefault();
+  const p = D.products[+a.closest("tr").dataset.i];
+  p.qty = +a.dataset.q; delete p.boxes;
+  saveDraft(); renderProducts(); replan();
+});
 function shortGuess(name) {
   const m = String(name || "").match(/(\d+\s?(ГБ|ТБ|GB|TB|Гб|Тб))/i);
   return m ? m[1].replace(/\s/, " ") : "";
@@ -1406,13 +1439,15 @@ async function renderDemandSettings() {
   $("#dmRules").value = JSON.stringify(DM.rules, null, 2);
   $("#dmMinUnits").value = DM.rules.min_units_per_cluster ?? 0;
   $("#dmStep").value = DM.rules.purchase_step ?? 1;
+  $("#dmRecDays").value = DM.rules.rec_days ?? 30;
+  renderRecCats();
   renderPlanSettings();
   renderSkipClusters();
   $("#dmHelp").innerHTML = Object.entries(DM.help).map(([k, v]) => `<div><code>${esc(k)}</code> — ${esc(v)}</div>`).join("");
   $("#dmLog").innerHTML = DM.log.length ? `<h4 style="margin:14px 0 6px">Журнал правил</h4>` + DM.log.map((l) => `<div class="small" style="margin-bottom:6px"><b>${esc(l.at)}</b> · ${esc(l.keys.join(", "))}${l.why ? ` — ${esc(l.why)}` : ""}<div class="muted">${l.keys.map((k) => `${esc(k)}: ${esc(JSON.stringify(l.before[k]))} → ${esc(JSON.stringify(l.after[k]))}`).join("<br>")}</div></div>`).join("") : "";
 }
 async function saveDemand(body) {
-  try { await api("/api/demand/settings", body); await loadState(); await renderDemandSettings(); toast("Сохранено"); }
+  try { await api("/api/demand/settings", body); REC = {}; await loadState(); await renderDemandSettings(); toast("Сохранено"); }
   catch (e) { toast(e.message, true); }
 }
 $("#dmSaveSrc").onclick = () => saveDemand({ path: $("#dmPath").value.trim(), shop: $("#dmShop").value });
@@ -1443,8 +1478,25 @@ $("#dmSaveCl").onclick = () => {
   const step = parseInt($("#dmStep").value, 10);
   if (!(step >= 1)) return toast("Кратность — целое число не меньше 1", true);
   const skip = [...document.querySelectorAll("#dmSkip input:checked")].map((i) => i.dataset.skipcl);
-  saveDemand({ rules: { ...DM.rules, skip_clusters: skip, min_units_per_cluster: min, purchase_step: step }, why: "Настройки → Закупка и кластеры" });
+  const rec = parseInt($("#dmRecDays").value, 10);
+  if (!(rec >= 1 && rec <= 365)) return toast("Дней рекомендации — от 1 до 365", true);
+  const byCat = {};
+  for (const i of document.querySelectorAll("#dmRecCats input")) {
+    const v = parseInt(i.value, 10);
+    if (i.value.trim() && !(v >= 1 && v <= 365)) return toast(`«${i.dataset.cat}»: дней — от 1 до 365`, true);
+    if (v >= 1) byCat[i.dataset.cat] = v;
+  }
+  saveDemand({ rules: { ...DM.rules, skip_clusters: skip, min_units_per_cluster: min, purchase_step: step, rec_days: rec, rec_days_by_cat: byCat }, why: "Настройки → Закупка и кластеры" });
 };
+// дни рекомендованного количества по категориям (тип товара Озона из «Статистики Ozon»)
+async function renderRecCats() {
+  const box = $("#dmRecCats"), by = DM.rules.rec_days_by_cat || {};
+  let cats = [];
+  try { cats = (await api("/api/demand/categories")).categories; } catch (e) { /* нет базы — только сохранённые */ }
+  const names = [...cats.map((c) => c.name), ...Object.keys(by).filter((k) => !cats.some((c) => c.name === k))];
+  box.innerHTML = names.length ? names.map((n) => { const c = cats.find((x) => x.name === n); return `<label class="fld">${esc(n)} <span class="muted small">${c ? `${c.skus} SKU` : "нет в базе"}</span><input type="number" min="1" max="365" step="1" data-cat="${esc(n)}" value="${by[n] ?? ""}" placeholder="${DM.rules.rec_days ?? 30}"></label>`; }).join("")
+    : '<span class="muted small">Категории появятся, когда «Статистика Ozon» соберёт товары.</span>';
+}
 $("#dmReset").onclick = () => { if (DM) $("#dmRules").value = JSON.stringify(DM.defaults, null, 2); };
 
 /* ---- расчёт по спросу: кнопка «По спросу» в новой поставке ---- */
@@ -1517,7 +1569,7 @@ const nbCtx = (r, from) => { r.prods = from.prods; r.refetch = from.refetch; r.s
 // черновик без карточек: вид товара, название, объёмы (по умолчанию — объёмы свежих партий того же вида)
 async function nbNewDraft() {
   let G;
-  try { G = await api("/api/demand/groups"); } catch (e) { toast(e.message, true); return false; }
+  try { G = await api("/api/demand/groups"); } catch (e) { G = { groups: [] }; }   // без групп — всё равно можно взять свежие карточки
   const R = APP.profile.calc_rules || {};
   const since = addDays(-(R.auto_ref_days || 60));
   const vk = (v) => { const m = String(v).match(/^([\d.]+) (ГБ|ТБ)$/); return m ? parseFloat(m[1]) * (m[2] === "ТБ" ? 1024 : 1) : 1e18; };
@@ -1525,14 +1577,28 @@ async function nbNewDraft() {
   const kinds = Object.keys(NB_KINDS).filter((k) => G.groups.some((g) => g.kind === k));
   let kind = D.nb_kind || kinds[0] || "card";
   const volBox = (k) => { const vs = varsOf(k); return vs.length ? vs.map((v) => `<label class="chk" style="margin-right:12px"><input type="checkbox" class="nd-v" value="${esc(v)}" checked> ${esc(v)}</label>`).join("") : '<span class="muted small">у свежих партий этого вида объёмов нет — впишите ниже</span>'; };
-  const ok = await confirmBox(`<h3>Новая партия: черновик (карточек ещё нет)</h3>
+  const okP = confirmBox(`<h3>Новая партия</h3>
+    <label class="fld">Вид товара<select id="ndKind">${Object.entries(NB_KINDS).map(([k, n]) => `<option value="${k}" ${k === kind ? "selected" : ""}>${n}</option>`).join("")}</select></label>
+    <label class="fld" style="margin-top:8px">Название черновика<input id="ndTitle" value="${esc(D.draft_title || "")}" placeholder="например, 13микро"></label>
+    <div id="ndLatest" style="margin-top:8px"><span class="muted small">Ищу последние созданные карточки…</span></div>
+    <div id="ndDraft" style="margin-top:8px">
     <p class="muted small">Сколько закупить, можно решить до создания карточек. Программа сама подберёт прошлые партии того же вида товара, посчитает доли объёмов и размер. SKU привяжете потом — кнопка «Привязать SKU» в шаге 1.</p>
-    <label class="fld">Название черновика<input id="ndTitle" value="${esc(D.draft_title || "")}" placeholder="например, 13микро"></label>
-    <label class="fld" style="margin-top:8px">Вид товара<select id="ndKind">${Object.entries(NB_KINDS).map(([k, n]) => `<option value="${k}" ${k === kind ? "selected" : ""}>${n}</option>`).join("")}</select></label>
     <div style="margin-top:8px"><b class="small">Объёмы</b> <span class="muted small">(по свежим партиям этого вида — уберите лишние)</span><div id="ndVols" style="margin-top:4px">${volBox(kind)}</div></div>
-    <label class="fld" style="margin-top:8px">Добавить объёмы <span class="muted small">(через запятую, например «4 ТБ»)</span><input id="ndMore" placeholder=""></label>`, "Посчитать");
+    <label class="fld" style="margin-top:8px">Добавить объёмы <span class="muted small">(через запятую, например «4 ТБ»)</span><input id="ndMore" placeholder=""></label></div>`, "Посчитать");
+  ndLatest(kind);
+  const ok = await okP;
   if (!ok) return false;
   kind = ($("#ndKind") || {}).value || kind;
+  const use = ND_LATEST && ND_LATEST.kind === kind && ND_LATEST.cards.length && ($("#ndUse") || {}).checked;
+  if (use) {                                           // поставка с последними созданными карточками этого вида
+    D.nb_kind = kind;
+    D.products = ND_LATEST.cards.map((x) => ({ sku: x.sku, name: x.name, short: x.variant, qty: 0 }));
+    renderProducts();
+    await lookup(D.products);
+    const t = (($("#ndTitle") || {}).value || "").trim() || `Новая партия: ${NB_KINDS[kind].toLowerCase()} от ${dmy(ND_LATEST.day)}`;
+    try { if (D.draft_id) { D.draft_title = t; saveDraft(); } else await saveDraftAs(t); } catch (e) { /* не критично */ }
+    return true;
+  }
   const more = (($("#ndMore") || {}).value || "").split(/[,;]/).map((x) => x.trim().replace(/^(\d+(?:[.,]\d+)?)\s*(гб|тб|gb|tb)$/i, (m, n, u) => `${n.replace(",", ".")} ${/т|t/i.test(u) ? "ТБ" : "ГБ"}`)).filter(Boolean);
   const vols = [...new Set([...[...document.querySelectorAll("#modalBody .nd-v:checked")].map((x) => x.value), ...more])].sort((a, b) => vk(a) - vk(b));
   if (!vols.length) { toast("Отметьте хотя бы один объём", true); return false; }
@@ -1543,8 +1609,29 @@ async function nbNewDraft() {
   try { if (D.draft_id) { D.draft_title = title; saveDraft(); } else await saveDraftAs(title); } catch (e) { /* не критично */ }
   return true;
 }
+// последние созданные карточки выбранного вида — предложить партию с ними
+let ND_LATEST = null;
+async function ndLatest(kind) {
+  ND_LATEST = null;
+  const box = $("#ndLatest"); if (!box) return;
+  box.innerHTML = '<span class="muted small">Ищу последние созданные карточки…</span>';
+  let r = null;
+  try { r = await api("/api/products/latest_kind", { kind }); } catch (e) { r = null; }
+  if (($("#ndKind") || {}).value !== kind || !$("#ndLatest")) return;      // вид уже поменяли / окно закрыто
+  ND_LATEST = r && r.cards.length ? Object.assign(r, { kind }) : null;
+  const draft = $("#ndDraft");
+  if (!ND_LATEST) { box.innerHTML = '<span class="muted small">Новых карточек этого вида не нашлось — черновик без карточек:</span>'; draft.classList.remove("hidden"); return; }
+  box.innerHTML = `<label class="chk" style="display:flex;align-items:center;gap:6px"><input type="radio" style="width:auto;margin:0" name="ndMode" id="ndUse" checked> <b>Партия с последними карточками</b> <span class="muted small">(созданы ${esc(dmy(r.day))})</span></label>
+    <div class="small" style="margin:4px 0 6px 22px">${r.cards.map((x) => `<div title="${esc(x.name)}"><b>${esc(x.variant)}</b> — ${esc(x.sku)} <span class="muted">${esc(cutName(x.name, 60))}</span></div>`).join("")}</div>
+    <label class="chk" style="display:flex;align-items:center;gap:6px"><input type="radio" style="width:auto;margin:0" name="ndMode" id="ndNo"> Черновик без карточек (объёмы вручную)</label>`;
+  draft.classList.add("hidden");
+}
+document.addEventListener("change", (e) => {
+  if (e.target.name === "ndMode") $("#ndDraft").classList.toggle("hidden", $("#ndUse").checked);
+});
 document.addEventListener("change", (e) => {                 // вид товара в черновике — объёмы того же вида
   if (e.target.id !== "ndKind") return;
+  ndLatest(e.target.value);
   api("/api/demand/groups").then((G) => {
     const R = APP.profile.calc_rules || {}, since = addDays(-(R.auto_ref_days || 60));
     const vk = (v) => { const m = String(v).match(/^([\d.]+) (ГБ|ТБ)$/); return m ? parseFloat(m[1]) * (m[2] === "ТБ" ? 1024 : 1) : 1e18; };

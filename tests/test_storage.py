@@ -60,3 +60,19 @@ def test_find_new_cards(monkeypatch):
     r = A.api_find_new({"variants": ["64 ГБ", "128 ГБ"], "hint": "Карта Kingston"})
     assert r["pick"] == {"64 ГБ": "1", "128 ГБ": "2"} and r["day"] == "2026-12-01"
     assert [x["sku"] for x in r["options"]["64 ГБ"]] == ["3", "1", "4"]
+
+
+def test_latest_kind_cards():
+    import app as A
+    cards = [
+        {"sku": "11", "name": "Карта памяти microSD 64 ГБ", "created": "2026-12-10"},
+        {"sku": "12", "name": "Карта памяти microSD 128 ГБ", "created": "2026-12-10"},
+        {"sku": "13", "name": "Карта памяти microSD 32 ГБ", "created": "2026-12-10"},
+        {"sku": "9", "name": "Карта памяти microSD 64 ГБ", "created": "2026-11-01"},
+        {"sku": "20", "name": "Флешка USB 64 ГБ", "created": "2026-12-11"},
+        {"sku": "30", "name": "Камера Wi-Fi", "created": "2026-12-11"}]
+    r = A.latest_kind_cards("card", cards)
+    assert r["day"] == "2026-12-10" and [x["sku"] for x in r["cards"]] == ["13", "11", "12"]
+    assert [x["variant"] for x in r["cards"]] == ["32 ГБ", "64 ГБ", "128 ГБ"]
+    assert [x["sku"] for x in A.latest_kind_cards("flash", cards)["cards"]] == ["20"]
+    assert A.latest_kind_cards("flash", cards[:4]) == {"day": None, "cards": []}
