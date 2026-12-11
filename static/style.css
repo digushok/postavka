@@ -285,6 +285,18 @@ button.link:disabled { opacity: .5; cursor: default; }
 
 /* ---------- настройки ---------- */
 .settings { max-width: 900px; }
+/* «Товары» в настройках (3.7.2): помещается в ширину карточки */
+#sProducts { table-layout: fixed; }
+#sProducts th { white-space: normal; line-height: 1.25; vertical-align: bottom; }
+#sProducts th:nth-child(2) { width: 96px; }
+#sProducts th:nth-child(3) { width: 92px; }
+#sProducts th:nth-child(5), #sProducts th:nth-child(6) { width: 80px; }
+#sProducts th:nth-child(4), #sProducts th:nth-child(7) { width: 58px; }
+#sProducts th:nth-child(8) { width: 34px; }
+#sProducts td { padding-left: 5px; padding-right: 5px; }
+#sProducts td input:not([type=checkbox]) { padding: 6px 7px; }
+#sProducts .sp-name .pname { max-width: none; color: var(--ink); }
+#sProducts .sp-name .small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .shops { display: flex; flex-direction: column; gap: 8px; }
 .shop-row { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-radius: var(--r-sm); background: var(--field); }
 .shop-row .acts { margin-left: auto; display: flex; gap: 14px; }
@@ -522,6 +534,7 @@ body.server #bFolder, body.server #bLabelsFolder { display: none !important; }
   .grid td[data-l]::before { content: attr(data-l); display: block; margin-bottom: 3px; font-size: 11px; font-weight: 600;
                              color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
   .grid td.full { flex-basis: 100%; }
+  #sProducts .sp-name { padding-right: 30px !important; }
   .grid td.c input[type=checkbox] { width: 22px; height: 22px; }
   .grid tbody tr:hover td { background: none; }
   .grid .x { position: absolute; top: 4px; right: 4px; font-size: 22px; padding: 6px 10px; }
