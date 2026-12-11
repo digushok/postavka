@@ -272,7 +272,10 @@ class MockOzon:
             sup = [{"supply_id": s, "state": "DATA_FILLING", "macrolocal_cluster_id": self.supplies[s]["cluster"],
                     "bundle_id": f"sb-{s}", "storage_warehouse": {"name": "Демо-склад"}}
                    for s in o["supplies"]] if o["polls"] > 1 else []
-            out.append({"order_id": oid, "order_number": o["order_number"], "state": o["state"], "supplies": sup})
+            ts = o.get("timeslot") or {}
+            slot = {"timeslot": {"from": ts["from_in_timezone"], "to": ts["to_in_timezone"]}} if ts.get("from_in_timezone") else None
+            out.append({"order_id": oid, "order_number": o["order_number"], "state": o["state"], "supplies": sup,
+                        "timeslot": slot})
         return {"orders": out}
 
     # ---- грузоместа

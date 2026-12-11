@@ -495,6 +495,7 @@ class Run:
         s["order_id"] = order_id
         s["slot"] = None
         s["no_slot"] = True
+        s["slot_checked_at"] = time.time()     # через SLOT_CHECK_EVERY спросим Озон, не выбран ли слот в кабинете
         self.batch["chosen_slot_human"] = self.slot_summary()
         self.save()
         self.log(f"Заявка создана, id {order_id}, без таймслота", s)
@@ -1575,6 +1576,8 @@ class Run:
                 s["order_id"] = M["order_id"]
                 s["slot"] = slot
                 s["no_slot"] = not slot
+                if not slot:
+                    s["slot_checked_at"] = time.time()
             if slot:
                 self.log(f"Заявка создана, id {M['order_id']}, {len(live)} городов, таймслот {S.human(slot)}")
             else:
@@ -2235,6 +2238,114 @@ def add_new_supply(batch, s, prods):
     s.setdefault("warn", []).append("Добавлена из программы после создания партии")
     batch["shipments"].append(s)
     return s
+
+
+# ------------------------------------------------------------------ таймслот, выбранный потом в кабинете
+SLOT_CHECK_EVERY = 600       # поставку без таймслота проверяем раз в 10 минут
+SLOT_WATCH_DAYS = 30         # и не дольше месяца после создания партии
+_SLOT_DONE_STATES = ("CANCEL", "COMPLETED", "ACCEPTED", "REJECTED", "OVERDUE")
+
+
+def slot_waiting(s):
+    return (not s.get("cancelled") and s.get("order_id") and s.get("no_slot") and not s.get("slot")
+            and not s.get("slot_watch_off"))
+
+
+def pull_slots(pid, bid, force=False, now=None):
+    """Поставки партии, созданные без таймслота: спрашиваем Озон (/v3/supply-order/get), не выбран ли таймслот
+    в кабинете. Выбран — записываем его в партию (у общей заявки — всем её поставкам). Возвращает, сколько подтянули."""
+    now = now or time.time()
+    if is_running(bid):
+        return 0                         # партия сохраняется своим потоком — проверим в следующий раз
+    b = ST.load_batch(pid, bid)
+    if not b:
+        return 0
+    due = [s for s in b["shipments"] if slot_waiting(s)
+           and (force or now - float(s.get("slot_checked_at") or 0) >= SLOT_CHECK_EVERY)]
+    if not due:
+        return 0
+    oids = sorted({int(s["order_id"]) for s in due})
+    found, states, lf = {}, {}, None
+    try:
+        api, lf = _batch_api(pid, bid)
+        for i in range(0, len(oids), 50):
+            r = api.post("/v3/supply-order/get", {"order_ids": oids[i:i + 50]})
+            for o in r.get("orders") or []:
+                oid = str(o.get("order_id"))
+                states[oid] = str(o.get("state") or "")
+                t = (o.get("timeslot") or {}).get("timeslot") or {}
+                if t.get("from") and t.get("to"):
+                    found[oid] = [t["from"], t["to"]]
+    except Exception as e:               # нет связи, нет ключа — отметим проверку и спросим через 10 минут
+        if lf:
+            lf.write(time.strftime("%H:%M:%S ") + f"проверка таймслота: {e}\n")
+        found = None
+    finally:
+        if lf:
+            lf.close()
+    n = 0
+    with _save_lock:
+        if is_running(bid):
+            return 0
+        b = ST.load_batch(pid, bid)
+        for s in b["shipments"]:
+            if not slot_waiting(s) or int(s["order_id"]) not in oids:
+                continue
+            s["slot_checked_at"] = now
+            if found is None:
+                continue
+            oid = str(s["order_id"])
+            if oid in found:
+                s["slot"] = found[oid]
+                s.pop("no_slot", None)
+                s.setdefault("warn", []).append(f"Таймслот выбран в кабинете Озона: {S.human(found[oid])}")
+                _batch_log(b, f"Таймслот выбран в кабинете Озона — подтянут: {S.human(found[oid])}", s)
+                n += 1
+            elif any(x in states.get(oid, "") for x in _SLOT_DONE_STATES):
+                s["slot_watch_off"] = True   # заявка отменена или уже принята — слот больше не ждём
+        if (b.get("order") or {}).get("order_id") and str(b["order"]["order_id"]) in (found or {}):
+            b["order"]["slot"] = found[str(b["order"]["order_id"])]
+        if n:
+            act = [x for x in b["shipments"] if not x.get("cancelled")]
+            txt = S.summary([x.get("slot") for x in act if x.get("slot")])
+            k = sum(1 for x in act if x.get("no_slot") and x.get("order_id"))
+            b["chosen_slot_human"] = txt + (f" · без таймслота — {k}" if k else "")
+        ST.save_batch(pid, b)
+    return n
+
+
+def slot_watch_tick(now=None):
+    """Один проход по всем магазинам и партиям (не старше SLOT_WATCH_DAYS)."""
+    now = now or time.time()
+    total = 0
+    for p in ST.load_profiles()["profiles"]:
+        root = os.path.dirname(ST.batch_dir(p["id"], "x"))
+        if not os.path.isdir(root):
+            continue
+        for bid in os.listdir(root):
+            try:
+                try:                         # id партии — время создания «ГГГГММДД-ЧЧММСС»
+                    made = time.mktime(time.strptime(bid[:15], "%Y%m%d-%H%M%S"))
+                except ValueError:
+                    made = os.path.getmtime(os.path.join(root, bid))
+                if now - made > SLOT_WATCH_DAYS * 86400:
+                    continue
+                total += pull_slots(p["id"], bid, now=now)
+            except Exception:
+                traceback.print_exc()
+    return total
+
+
+def start_slot_watch(every=60):
+    """Фоновая проверка: раз в минуту смотрим, каким поставкам без таймслота пора спросить Озон."""
+    def loop():
+        while not SHUTTING_DOWN.is_set():
+            try:
+                slot_watch_tick()
+            except Exception:
+                traceback.print_exc()
+            SHUTTING_DOWN.wait(every)
+    threading.Thread(target=loop, daemon=True, name="slot-watch").start()
 
 
 def start_cancel(pid, bid, cluster_ids=None):

@@ -53,7 +53,7 @@
         <div class="row"><button class="btn primary" id="pasteApply">Добавить</button><button class="btn ghost" id="pasteCancel">Отмена</button></div>
       </div>
       <table class="grid" id="prodTable">
-        <thead><tr><th style="width:130px">SKU Ozon</th><th>Товар</th><th style="width:150px">Коротко<span class="hint" title="Как товар называется в таблице и в файлах этикеток">?</span></th><th class="r" style="width:110px">В коробке, шт<span class="hint" title="Сколько штук этого товара в одном грузоместе. Пусто — весь товар города в одну коробку.">?</span></th><th style="width:80px" class="c">Кратно<span class="hint" title="Распределять по городам целыми коробками (остаток штук — в город для остатка)">?</span></th><th class="r" style="width:120px">Закуплено, шт</th><th style="width:36px"></th></tr></thead>
+        <thead><tr><th style="width:130px">SKU Ozon</th><th>Товар</th><th style="width:150px">Коротко<span class="hint" title="Как товар называется в таблице и в файлах этикеток">?</span></th><th class="r" style="width:110px">В коробке, шт<span class="hint" title="Сколько штук этого товара в одном грузоместе. Пусто — весь товар города в одну коробку.">?</span></th><th style="width:80px" class="c">Кратно<span class="hint" title="Распределять по городам целыми коробками (остаток штук — в кластер с наибольшей долей)">?</span></th><th class="r" style="width:120px">Закуплено, шт</th><th style="width:36px"></th></tr></thead>
         <tbody></tbody>
       </table>
     </div>
@@ -69,13 +69,6 @@
         </div>
       </div>
       <div class="opts">
-        <label class="inl" id="methodWrap">Остаток при округлении
-          <select id="method">
-            <option value="remainder_city">весь в один кластер</option>
-            <option value="fair">справедливо (по наибольшему остатку)</option>
-            <option value="floor">округлить вниз (не отправлять)</option>
-          </select></label>
-        <label class="inl" id="remCityWrap"><span id="remCityLbl">Кластер для остатка</span> <select id="remCity"></select></label>
         <span id="editedNote" class="chip warn hidden">есть ручные правки</span>
         <button class="btn ghost sm" id="recalc">↺ Пересчитать всё по долям</button>
         <button class="btn ghost sm hidden" id="orderReset" title="Вернуть порядок кластеров по умолчанию: Москва, Екатеринбург, СПб, Ростов…">↺ Порядок по умолчанию</button>
@@ -85,7 +78,7 @@
       <div class="row">
         <select id="addCluster" class="pill-select"></select>
         <button class="btn soft sm" id="addClusterBtn">+ Кластер</button>
-        <button class="btn ghost sm hidden" id="restBtn">Остаток → в кластер для остатка</button>
+        <button class="btn ghost sm hidden" id="restBtn">Остаток → в кластер с наибольшей долей</button>
       </div>
       <div id="distWarn"></div>
     </div>

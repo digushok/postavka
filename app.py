@@ -376,9 +376,8 @@ def api_plan(b):
             for r in b.get("rows") or []]
     order = [r["cluster_id"] for r in rows]
     names = {r["cluster_id"]: r["name"] for r in rows}
-    rem = b.get("remainder_city")
-    calc, unassigned = P.distribute(products, rows, b.get("method") or P.METHOD_REMAINDER_CITY,
-                                    None if rem in (None, "", "largest") else rem)
+    # остаток при округлении — всегда весь в кластер с наибольшей долей (настройку убрали в 3.4.0)
+    calc, unassigned = P.distribute(products, rows, P.METHOD_REMAINDER_CITY, None)
     matrix = {}
     for r in rows:
         fixed = r.get("fixed")
@@ -1537,6 +1536,7 @@ def serve_server_mode(port):
     os.makedirs(ST.DATA, exist_ok=True)
     migrate_clusters()
     _mark_interrupted()
+    W.start_slot_watch()
     global SERVER
     SERVER = ThreadingHTTPServer((host, port), H)
     SERVER.daemon_threads = True
@@ -1601,6 +1601,7 @@ def main():
         webbrowser.open(f"http://127.0.0.1:{port}/")
         return
     _mark_interrupted()
+    W.start_slot_watch()
     srv = None
     for p in range(port, port + 20):
         try:
