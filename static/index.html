@@ -158,6 +158,9 @@
       <div class="card-h"><div><h2 id="plTopH">Самые продаваемые товары</h2><p class="sub" id="plTopSub"></p></div></div>
       <div id="plTop"></div>
     </div>
+    <div class="card hidden" id="plHidCard">
+      <details id="plHidBox"><summary><b>Скрыто из планирования</b> <span class="muted small" id="plHidSum"></span></summary><div id="plHid"></div></details>
+    </div>
     <div class="card">
       <details id="plTableBox"><summary><b>Подробно таблицей</b> <span class="muted small">— все цифры по каждой строке</span></summary><div id="plTable"></div></details>
     </div>
@@ -273,6 +276,7 @@
           <label class="fld">Запускать следующую партию при % проданного<input id="plP" type="number" min="1" max="100" step="1"></label>
           <label class="fld">Ещё самых продаваемых товаров, кроме отмеченных «В планировании» (0 — никого)<input id="plN" type="number" min="0" step="1"></label>
           <label class="fld">«Самые продаваемые» — за последние, дней<input id="plND" type="number" min="1" step="1"></label>
+          <label class="fld">Только товары, принятые на склад Озона за последние, календарных месяцев<input id="plSM" type="number" min="1" step="1"></label>
         </div>
         <p class="muted small" style="margin:4px 0 8px">«Отправить до» = день, когда товар кончится, − срок доставки − запас дней. Красный — уже поздно или следующая поставка приедет после того, как кончится текущая; жёлтый — до «Отправить до» осталось не больше указанного.</p>
         <div class="row"><button class="btn soft" id="plSave">Сохранить</button></div>

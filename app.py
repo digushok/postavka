@@ -831,6 +831,7 @@ PLAN_TIMES = ("07:00", "19:00")            # сам считает 2 раза в
 PLAN_JOB = {"running": False, "done": 0.0, "profiles": [], "what": "", "started": None, "finished": None,
             "error": None}
 PLAN_LOCK = threading.Lock()
+PLAN_AGAIN = {}          # просили пересчитать, пока шёл другой расчёт: {id магазина: зачем} — посчитать сразу после
 
 
 def _msk_now():
@@ -882,7 +883,7 @@ def _plan_sig(p, today):
         except OSError:
             files.append(None)
     keep = {k: p.get(k) for k in ("calc_rules", "plan_manual", "products", "ozon_data_db", "ozon_data_shop",
-                                   "client_id", "plan_lines", "plan_line_rules")}
+                                   "client_id", "plan_lines", "plan_line_rules", "plan_hidden")}
     raw = json.dumps([VERSION, today.isoformat(), path, files, keep, _plan_inbound(p["id"], today)],
                      sort_keys=True, default=str, ensure_ascii=False)
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()
@@ -917,13 +918,28 @@ def _plan_job(pids, why):
         traceback.print_exc()
         PLAN_JOB["error"] = str(e)
     finally:
-        PLAN_JOB.update(running=False, finished=_msk_now().strftime("%Y-%m-%d %H:%M"))
+        with PLAN_LOCK:                          # просили ещё во время расчёта — сразу следующий, без паузы
+            again = dict(PLAN_AGAIN)
+            PLAN_AGAIN.clear()
+            if again:
+                PLAN_JOB.update(done=0.0, profiles=list(again), what="", error=None,
+                                started=_msk_now().strftime("%Y-%m-%d %H:%M"), finished=None)
+            else:
+                PLAN_JOB.update(running=False, finished=_msk_now().strftime("%Y-%m-%d %H:%M"))
+        if again:
+            threading.Thread(target=_plan_job, args=(list(again), next(iter(again.values()))), daemon=True,
+                             name="plan").start()
 
 
-def start_plan_job(pids, why):
-    """Запускает расчёт в фоне; уже идёт — ничего не делает. → True, если запущен."""
+def start_plan_job(pids, why, queue=True):
+    """Запускает расчёт в фоне. Уже идёт — с queue магазины посчитаются сразу после него (изменили настройки или
+    скрыли товар во время расчёта). → True, если запущен."""
     with PLAN_LOCK:
-        if PLAN_JOB["running"] or not pids:
+        if not pids:
+            return False
+        if PLAN_JOB["running"]:
+            for pid in (pids if queue else []):
+                PLAN_AGAIN.setdefault(pid, why)
             return False
         PLAN_JOB.update(running=True, done=0.0, profiles=list(pids), what="", error=None,
                         started=_msk_now().strftime("%Y-%m-%d %H:%M"), finished=None)
@@ -947,7 +963,7 @@ def plan_tick():
     stale = [p["id"] for p in ST.load_profiles()["profiles"]
              if (_plan_cached(p["id"]) or {}).get("computed_at", "") < slot]
     if stale:
-        start_plan_job(stale, "по расписанию")
+        start_plan_job(stale, "по расписанию", queue=False)
 
 
 def start_plan_watch(every=60):
@@ -1047,6 +1063,26 @@ def api_plan_manual(b):
     p["plan_manual"] = m
     ST.save_profile(p)
     return {"ok": True, "plan_manual": m}
+
+
+def api_plan_hide(b):
+    """Планирование: «Убрать из планирования» (hide=true) / «Вернуть» (hide=false) строку по ключу «s:SKU» или
+    «g:группа». Хранится в магазине (plan_hidden) — переживает пересчёт и перезапуск; история товара и образцы для
+    «Новой партии» не меняются. После — пересчёт."""
+    d = ST.load_profiles()
+    p = next((x for x in d["profiles"] if x["id"] == b.get("profile_id")), None)
+    key = str(b.get("key") or "")
+    if not p or not re.match(r"^[sg]:.+", key):
+        raise OzonError("Не найден магазин или товар")
+    h = dict(p.get("plan_hidden") or {})
+    if b.get("hide", True):
+        h[key] = {"at": date.today().isoformat(), "title": str(b.get("title") or "")[:120]}
+    else:
+        h.pop(key, None)
+    p["plan_hidden"] = h
+    ST.save_profile(p)
+    start_plan_job([p["id"]], "скрытие")
+    return {"ok": True, "plan_hidden": h}
 
 
 def api_demand_top(b):
@@ -1554,7 +1590,7 @@ ROUTES = {
     "/api/batch/stop": api_batch_stop, "/api/batch/cancel": api_batch_cancel,
     "/api/batch/rebuild": api_batch_rebuild,
     "/api/batch/ack": api_batch_ack, "/api/matrix/import": api_matrix_import, "/api/batch/rename": api_batch_rename, "/api/product_label/upload": api_product_label_upload, "/api/batch/label_done": api_batch_label_done, "/api/batch/check_labels": api_batch_check_labels,
-    "/api/batch/relabel": api_batch_relabel, "/api/batch/replace": api_batch_replace, "/api/batch/retry": api_batch_retry, "/api/batch/limit": api_batch_limit, "/api/demand/status": api_demand_status, "/api/demand/settings": api_demand_settings, "/api/demand/plan": api_demand_plan, "/api/demand/groups": api_demand_groups, "/api/demand/bind": api_demand_bind, "/api/demand/top": api_demand_top, "/api/plan/overview": api_plan_overview, "/api/plan/run": api_plan_run, "/api/plan/lines": api_plan_lines, "/api/plan/lines/save": api_plan_lines_save, "/api/plan/status": api_plan_status, "/api/plan/manual": api_plan_manual, "/api/demand/newplan": api_demand_newplan, "/api/drafts": api_drafts, "/api/draft/save": api_draft_save, "/api/draft/load": api_draft_load, "/api/draft/delete": api_draft_delete, "/api/products/find_new": api_find_new, "/api/products/latest_kind": api_latest_kind, "/api/demand/recommend": api_demand_recommend, "/api/demand/categories": api_demand_categories, "/api/batch/delete": api_batch_delete,
+    "/api/batch/relabel": api_batch_relabel, "/api/batch/replace": api_batch_replace, "/api/batch/retry": api_batch_retry, "/api/batch/limit": api_batch_limit, "/api/demand/status": api_demand_status, "/api/demand/settings": api_demand_settings, "/api/demand/plan": api_demand_plan, "/api/demand/groups": api_demand_groups, "/api/demand/bind": api_demand_bind, "/api/demand/top": api_demand_top, "/api/plan/overview": api_plan_overview, "/api/plan/run": api_plan_run, "/api/plan/lines": api_plan_lines, "/api/plan/lines/save": api_plan_lines_save, "/api/plan/status": api_plan_status, "/api/plan/hide": api_plan_hide, "/api/plan/manual": api_plan_manual, "/api/demand/newplan": api_demand_newplan, "/api/drafts": api_drafts, "/api/draft/save": api_draft_save, "/api/draft/load": api_draft_load, "/api/draft/delete": api_draft_delete, "/api/products/find_new": api_find_new, "/api/products/latest_kind": api_latest_kind, "/api/demand/recommend": api_demand_recommend, "/api/demand/categories": api_demand_categories, "/api/batch/delete": api_batch_delete,
     "/api/export": api_export, "/api/import": api_import,
     "/api/legacy/find": api_legacy_find, "/api/legacy/import": api_legacy_import, "/api/batch/sync": api_batch_sync, "/api/open": api_open_folder,
 }

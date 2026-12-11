@@ -7,6 +7,7 @@
   продажам текущей партии (во сколько раз она идёт быстрее / медленнее образцов), по объёмам — доли.
 «Отправить до» = кончится − lead_time_days − plan_buffer_days. Все правила — `docs/Правила_расчёта_Поставки.md`.
 """
+import calendar
 import math
 import re
 import sqlite3
@@ -335,6 +336,83 @@ def supply_data(c, shop, today, clusters):
     allx = [d for xs in raw.values() for d in xs]
     overall = (_median(allx), len(allx)) if len(allx) >= 3 else None
     return {"open": open_, "lead": med, "lead_all": overall, "all": list(sups.values())}
+
+
+NOT_ARRIVED = ("CANCELLED", "REJECTED_AT_SUPPLY_WAREHOUSE", "OVERDUE")   # заявка не доехала — не поставка
+
+
+def months_back(today, n):
+    """Тот же день n календарных месяцев назад (11.12 − 2 → 11.10; 30.04 − 2 → 28.02)."""
+    y, m = today.year, today.month - int(n)
+    while m <= 0:
+        m += 12
+        y -= 1
+    return date(y, m, min(today.day, calendar.monthrange(y, m)[1]))
+
+
+def last_acceptance(c, shop, today):
+    """Последняя подтверждённая приёмка на складе Озона по SKU: {sku: "ГГГГ-ММ-ДД"} — день приёмки поставки
+    (hist_supply_order.accepted_date, иначе supply_arrival.acceptance_started_date), в которой этот SKU был.
+    Не считаются: отменённые, отклонённые и просроченные заявки, SKU, которого по акту принято 0 шт, приёмка позже
+    дня расчёта. Продажи и возвраты срок не продлевают — их здесь нет. Таблиц заявок нет — None."""
+    if not NB._has_table(c, "hist_supply_order") or not NB._has_table(c, "hist_supply_order_item"):
+        return None
+    oc, ic = DM._columns(c, "hist_supply_order"), DM._columns(c, "hist_supply_order_item")
+    if any(x not in oc for x in ("order_id", "supply_id")) or "sku" not in ic:
+        return None
+    t = _iso(today)
+    out = {}
+    bad = ",".join("?" * len(NOT_ARRIVED))
+    cond, args = ["o.shop = ?"], [shop]
+    for col in ("state", "supply_state"):
+        if col in oc:
+            cond.append(f"COALESCE(o.{col}, '') NOT IN ({bad})")
+            args += list(NOT_ARRIVED)
+    if "qty_accepted" in ic:
+        cond.append("(i.qty_accepted IS NULL OR i.qty_accepted > 0)")
+    if "accepted_date" in oc:
+        for sku, d in c.execute(
+                "SELECT i.sku, MAX(substr(o.accepted_date, 1, 10)) FROM hist_supply_order o JOIN hist_supply_order_item i "
+                "ON i.shop = o.shop AND i.order_id = o.order_id AND i.supply_id = o.supply_id "
+                f"WHERE {' AND '.join(cond)} AND o.accepted_date IS NOT NULL AND substr(o.accepted_date, 1, 10) <= ? "
+                "GROUP BY i.sku", args + [t]):
+            if d:
+                out[str(sku)] = d
+    if NB._has_table(c, "supply_arrival") and "acceptance_started_date" in DM._columns(c, "supply_arrival"):
+        ac = DM._columns(c, "supply_arrival")
+        st = f"AND COALESCE(a.state, '') NOT IN ({bad}) " if "state" in ac else ""
+        for sku, d in c.execute(
+                "SELECT a.sku, MAX(substr(a.acceptance_started_date, 1, 10)) FROM supply_arrival a WHERE a.shop = ? "
+                f"{st}AND a.acceptance_started_date IS NOT NULL AND substr(a.acceptance_started_date, 1, 10) <= ? "
+                "GROUP BY a.sku", [shop] + (list(NOT_ARRIVED) if st else []) + [t]):
+            if d and d > out.get(str(sku), ""):
+                # приёмка началась, но акт сказал «0 шт» — такую поставку не считаем
+                if "qty_accepted" in ic and c.execute(
+                        "SELECT 1 FROM hist_supply_order_item i JOIN supply_arrival a ON a.shop = i.shop AND "
+                        "a.order_id = i.order_id AND a.supply_id = i.supply_id AND a.sku = i.sku WHERE a.shop = ? "
+                        "AND a.sku = ? AND substr(a.acceptance_started_date, 1, 10) = ? AND i.qty_accepted = 0",
+                        (shop, sku, d)).fetchone():
+                    continue
+                out[str(sku)] = d
+    return out
+
+
+def offer_ids(c, shop, prods=None):
+    """Артикул продавца по SKU: из заявок, групп «Статистики Ozon», товаров магазина."""
+    out = {}
+    for s_, p in (prods or {}).items():
+        if p.get("offer_id"):
+            out[str(s_)] = str(p["offer_id"])
+    for tbl in ("sku_groups", "hist_supply_order_item"):
+        if NB._has_table(c, tbl) and "offer_id" in DM._columns(c, tbl):
+            for sku, off in c.execute(f"SELECT sku, MAX(offer_id) FROM {tbl} WHERE shop = ? AND offer_id IS NOT NULL "
+                                      "AND offer_id <> '' GROUP BY sku", (shop,)):
+                out[str(sku)] = str(off)
+    return out
+
+
+def _offers_text(offs, n=3):
+    return ", ".join(offs[:n]) + (f" и ещё {len(offs) - n}" if len(offs) > n else "")
 
 
 def lead_for(sup, rules, cid=None):
@@ -947,6 +1025,49 @@ def shop_plan(profile, clusters=None, manual=None, inbound=None, today=None, pat
         gl = NB.groups({"client_id": None}, None, _conn=c, _shop=shop, with_empty=True)["groups"] if allg else []
         gnames = {g["key"]: g["name"] for g in gl}
         gfirst = {g["key"]: g["first"] or "" for g in gl}
+        # кого вообще планировать: только принятое на склад Озона за plan_supply_months календарных месяцев (по
+        # последней подтверждённой приёмке SKU) и не убранное вручную — до всех расчётов, графиков и «Что сделать»
+        months = int(rules.get("plan_supply_months") or 2)
+        cut = _iso(months_back(today, months))
+        acc = last_acceptance(c, shop, today)
+        prods = profile.get("products") or {}
+        offers = offer_ids(c, shop, prods)
+        man_h = profile.get("plan_hidden") or {}
+        hidden, hid_keys = [], set()
+        if acc is None:
+            warnings.append("В «Статистике Ozon» нет заявок на поставку — не видно, когда товар принимали на склад; "
+                            "нужна «Статистика Ozon» 1.9 или новее")
+
+        def last_of(ss):
+            ds = [acc[x] for x in ss if acc and acc.get(x)]
+            return max(ds) if ds else None
+
+        def out_why(key, ss):
+            if key in man_h:
+                return "убрано вручную"
+            if acc is None:
+                return "нет данных о поставках в «Статистике Ozon»"
+            d = last_of(ss)
+            if not d:
+                return "нет подтверждённой приёмки на складе Озона"
+            if d < cut:
+                return f"последняя поставка {_dmy(d)} — больше {months} мес. назад (раньше {_dmy(cut)})"
+            return None
+
+        def hide(key, ss, why, src, title="", name=""):
+            if key in hid_keys:
+                return
+            hid_keys.add(key)
+            offs = sorted({offers[x] for x in ss if offers.get(x)})
+            hidden.append({"key": key, "kind": "batch" if key.startswith("g:") else "card", "title": title or key[2:],
+                           "name": name, "skus": list(ss), "offer_id": _offers_text(offs), "last_supply": last_of(ss),
+                           "reason": why, "manual": key in man_h, "src": src})
+        for k in sorted(batches):
+            why = out_why("g:" + k, allg.get(k) or batches[k])
+            if why:
+                hide("g:" + k, allg.get(k) or batches[k], why, "партия линейки " + LINE_TITLE[gline[k]], k,
+                     gnames.get(k, k))
+                batches.pop(k)
         # в линейке подробно (по кривой образцов) считается только самая свежая партия, старые — хвосты
         newest = {}
         for k in batches:
@@ -955,14 +1076,36 @@ def shop_plan(profile, clusters=None, manual=None, inbound=None, today=None, pat
                                                                             batch_no(newest[ln]) or 0):
                 newest[ln] = k
         # прочие товары — только отмеченные «В планировании» (+ plan_top_n самых продаваемых, по умолчанию 0)
-        prods = profile.get("products") or {}
-        cards = {s_ for s_, p in prods.items() if p.get("in_plan") and s_ not in line_skus}
+        cards = set()
+        for s_ in sorted(s_ for s_, p in prods.items() if p.get("in_plan") and s_ not in line_skus):
+            why = out_why("s:" + s_, [s_])
+            if why:
+                hide("s:" + s_, [s_], why, "отмечен «В планировании»")
+            else:
+                cards.add(s_)
         n_top = int(rules["plan_top_n"])
-        if n_top:
+        if n_top:                                   # топ — из того, что можно планировать: убранное не вернётся
             sold = top_sales(c, shop, [s_ for s_ in skus if s_ not in line_skus],
                              _iso(today - timedelta(days=int(rules["plan_top_days"]))))
-            cards |= {s_ for s_, _q in sorted(sold.items(), key=lambda x: -x[1])[:n_top] if _q > 0}
-        missing = [s_ for s_ in cards if not skus.get(s_)]
+            got = 0
+            for s_, _q in sorted(sold.items(), key=lambda x: (-x[1], x[0])):
+                if got >= n_top or _q <= 0:
+                    break
+                if s_ in cards:
+                    got += 1
+                    continue
+                why = out_why("s:" + s_, [s_])
+                if why:
+                    hide("s:" + s_, [s_], why, "топ продаж")
+                    continue
+                cards.add(s_)
+                got += 1
+        for key, v in man_h.items():                # убранные вручную, которых сейчас нет среди кандидатов
+            if key not in hid_keys and key[:2] in ("s:", "g:"):
+                ss = allg.get(key[2:], []) if key.startswith("g:") else [key[2:]]
+                hide(key, ss, "убрано вручную", "", (v or {}).get("title") or key[2:])
+        missing = [s_ for s_ in set(cards) | {x["skus"][0] for x in hidden if x["kind"] == "card"}
+                   if not skus.get(s_)]
         if missing:
             for s_, nm in c.execute(f"SELECT sku, MAX(name) FROM hist_posting_item WHERE shop = ? AND sku IN "
                                     f"({','.join('?' * len(missing))}) GROUP BY sku",
@@ -994,7 +1137,11 @@ def shop_plan(profile, clusters=None, manual=None, inbound=None, today=None, pat
                 continue
             it.update(key="g:" + key, title=key, skus=[x for v in it["volumes"] for x in v["skus"]],
                       name=gnames.get(key, key), warnings=w, line=ln, line_title=LINE_TITLE[ln], pb=pb is not None,
-                      price_rub=seller_price(c, shop, ss, since7))
+                      price_rub=seller_price(c, shop, ss, since7),
+                      offer_id=_offers_text(sorted({offers[x] for x in ss if offers.get(x)})),
+                      last_supply=last_of(allg.get(key) or ss))
+            for v in it["volumes"]:
+                v["offer_id"] = _offers_text(sorted({offers[x] for x in v["skus"] if offers.get(x)}))
             items.append(it)
         for s_ in sorted(cards):
             tick()
@@ -1006,9 +1153,16 @@ def shop_plan(profile, clusters=None, manual=None, inbound=None, today=None, pat
                 continue
             it.update(key="s:" + s_, title=prod.get("short") or (name or s_)[:40], name=name or s_, skus=[s_],
                       warnings=w, in_plan=bool(prod.get("in_plan")),
-                      price_rub=seller_price(c, shop, [s_], since7))
+                      price_rub=seller_price(c, shop, [s_], since7), offer_id=offers.get(s_) or "",
+                      last_supply=last_of([s_]))
             items.append(it)
         lines = _lines(c, shop, items, last, sup, manual, today, gline, allg, gfirst)
+        for x in hidden:
+            if x["kind"] == "card":
+                x["name"] = skus.get(x["skus"][0]) or x["name"] or ""
+                pr = prods.get(x["skus"][0]) or {}
+                if x["title"] == x["skus"][0] and (pr.get("short") or x["name"]):
+                    x["title"] = pr.get("short") or x["name"][:40]
     except sqlite3.Error as e:
         raise DM.DemandError(f"База «Статистики Ozon» не читается: {e}")
     finally:
@@ -1033,7 +1187,8 @@ def shop_plan(profile, clusters=None, manual=None, inbound=None, today=None, pat
             "stock_date": last, "stale": stale if last else True, "rules": {k: rules[k] for k in rules
                                                                               if k.startswith("plan_") or k in (
                                                                                   "lead_time_days", "returns_factor")},
-            "items": items, "lines": lines, "warnings": warnings, "supply_orders": sup is not None,
+            "items": items, "lines": lines, "hidden": sorted(hidden, key=lambda x: (not x["manual"], x["title"])),
+            "supply_cut": cut, "supply_months": months, "warnings": warnings, "supply_orders": sup is not None,
             "lead_all": sup["lead_all"] if sup else None}
 
 

@@ -189,3 +189,48 @@ def build_rows(folder, orders, snaps=(), shop="M1", client_id="123", name="Те�
     with open(os.path.join(folder, "shops.json"), "w", encoding="utf-8") as f:
         json.dump({"shops": [{"code": shop, "name": "Тестовый", "client_id": client_id}]}, f, ensure_ascii=False)
     return path
+
+
+SUPPLY_MIN_DDL = """
+    CREATE TABLE IF NOT EXISTS hist_supply_order (shop TEXT, order_id INTEGER, supply_id INTEGER, order_number TEXT,
+        created_at TEXT, created_date_msk TEXT, state TEXT, state_updated_at TEXT, supply_state TEXT,
+        state_history TEXT, dropoff_warehouse_id INTEGER, dropoff_warehouse_name TEXT, storage_warehouse_id INTEGER,
+        storage_warehouse_name TEXT, cluster_id INTEGER, cluster_name TEXT, bundle_id TEXT, timeslot_from TEXT,
+        timeslot_to TEXT, timeslot_tz_offset INTEGER, eta_date TEXT, arrival_date TEXT, accepted_at TEXT,
+        accepted_date TEXT, accepted_source TEXT, items_count INTEGER, qty_declared INTEGER, qty_accepted INTEGER,
+        is_closed INTEGER, first_seen_at TEXT, collected_at TEXT, PRIMARY KEY (shop, order_id, supply_id));
+    CREATE TABLE IF NOT EXISTS hist_supply_order_item (shop TEXT, order_id INTEGER, supply_id INTEGER, sku INTEGER,
+        offer_id TEXT, product_id INTEGER, qty_declared INTEGER, qty_accepted INTEGER, collected_at TEXT,
+        PRIMARY KEY (shop, order_id, supply_id, sku));
+"""
+_ACC_ID = [900000]
+
+
+def accept(path, shop, sku, day, state="COMPLETED", qty_accepted=100, offer_id=None):
+    """Принятая поставка SKU в день day (как «Статистика Ozon» 1.9+: hist_supply_order + состав). Без даты создания
+    и таймслота — на срок поставки и «что едет» не влияет."""
+    c = sqlite3.connect(path)
+    c.executescript(SUPPLY_MIN_DDL)
+    _ACC_ID[0] += 1
+    oid = _ACC_ID[0]
+    c.execute("INSERT INTO hist_supply_order (shop, order_id, supply_id, order_number, state, supply_state, "
+              "accepted_at, accepted_date, qty_declared, qty_accepted, is_closed) VALUES (?,?,?,?,?,?,?,?,?,?,1)",
+              (shop, oid, oid, f"T{oid}", state, state, day and day + "T09:00:00Z", day, 100, qty_accepted))
+    c.execute("INSERT INTO hist_supply_order_item (shop, order_id, supply_id, sku, offer_id, qty_declared, "
+              "qty_accepted) VALUES (?,?,?,?,?,?,?)", (shop, oid, oid, int(sku), offer_id, 100, qty_accepted))
+    c.commit()
+    c.close()
+
+
+def accept_all(path, day):
+    """Всем SKU базы (продажи, снимки, группы) — принятая поставка в день day: «Планирование» берёт только
+    принятое за 2 последних месяца."""
+    c = sqlite3.connect(path)
+    have = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    pairs = set()
+    for t in ("hist_posting_item", "snap_stock_cluster", "sku_groups"):
+        if t in have:
+            pairs |= set(c.execute(f"SELECT DISTINCT shop, sku FROM {t}"))
+    c.close()
+    for shop, sku in sorted(pairs):
+        accept(path, shop, sku, day)

@@ -84,7 +84,10 @@
   ({группа: micro|usb|pb|""}) или шаблон `plan_line_rules` (по умолчанию `DEFAULT_LINE_RULES`), подсказка
   `guess_line` (само не включает); настройки — `line_settings`, `/api/plan/lines(/save)`, `loadLineSet`. Текущая партия
   линейки, хвосты `tail_of` (без «отправить до»), созданная следующая `created_next`/`auto_next`, `sp["lines"]`.
-  ПБ — `plan_batch(pb=…)`: цвет `color_of`, кривая/доли `pb_curve`. Товары — только `products[sku].in_plan`
+  ПБ — `plan_batch(pb=…)`: цвет `color_of`, кривая/доли `pb_curve`. Только принятое на склад за `plan_supply_months` (2) календарных мес. (3.9.0): `last_acceptance`/`months_back`, фильтр в
+  `shop_plan` до всех путей; ручное «Убрать» — `plan_hidden` магазина, `/api/plan/hide` (hide/вернуть), `sp["hidden"]`,
+  у строк `offer_id`/`last_supply` (`plMeta`, `plHideBtn`, `plRenderHidden`); скрыли во время расчёта — `PLAN_AGAIN`.
+  Тесты — `tests/test_plan_hidden.py`, приёмка в фикстурах — `ozon_data_fixture.accept/accept_all`. Товары — только `products[sku].in_plan`
   (+ `plan_top_n`, по умолчанию 0). `arrive` — «приедет ≈». Интерфейс: плитки `#plKpi`, карточки линеек `plLineCard`, шкалы `plTrack` (3/6 недель),
   таблица — в «Подробно таблицей». С 3.6.0 — только магазин, выбранный сверху; расчёт в фоне (`app.py`: `PLAN_JOB`,
   `start_plan_job`, расписание `PLAN_TIMES` 07:00/19:00 МСК — `start_plan_watch`/`plan_tick`, результат —

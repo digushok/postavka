@@ -485,6 +485,12 @@ body.server #bFolder, body.server #bLabelsFolder { display: none !important; }
 #plTableBox summary { cursor: pointer; }
 .pl-line.pl-empty { box-shadow: inset 4px 0 0 var(--line); cursor: default; }
 .pl-tails summary { cursor: pointer; color: var(--muted); }
+.pl-meta { margin-top: 2px; }
+.pl-hide, .pl-unhide { font: inherit; font-size: 11px; font-weight: 400; padding: 1px 7px; border: 1px solid var(--line, #dde1ea); border-radius: 6px; background: transparent; color: var(--muted); cursor: pointer; white-space: nowrap; }
+.pl-hide:hover { color: var(--err); border-color: var(--err); }
+.pl-unhide { color: var(--accent, #5b5bd6); border-color: currentColor; font-size: 12px; padding: 3px 10px; }
+.pl-line-h .pl-hide { margin-left: auto; }
+#plHidBox summary { cursor: pointer; }
 .pl-tails[open] summary { margin-bottom: 4px; }
 .pl-lset .form2 { margin-bottom: 6px; }
 .pl-run { display: flex; flex-direction: column; gap: 6px; padding: 12px 14px; border-radius: var(--r-md); background: var(--accent-soft); }

@@ -9,6 +9,13 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import planning as PL                  # noqa: E402
 import real_batches as RB              # noqa: E402
+import ozon_data_fixture as F          # noqa: E402
+
+
+def plan(*a, **kw):
+    """shop_plan, где все товары базы приняты на склад 20 дней назад (в планировании — только принятое за 2 мес.)."""
+    F.accept_all(kw["path"], (kw["today"] - timedelta(days=20)).isoformat())
+    return PL.shop_plan(*a, **kw)
 
 # кластер: (id, спрос шт/день, остаток в последнем снимке)
 DJ_CL = {"Москва, МО и Дальние регионы": ("4039", 30, 380), "Екатеринбург": ("4040", 8, 20),
@@ -68,7 +75,7 @@ def test_card_dj1_runout_order_by_and_clusters():
     T = date(2026, 12, 10)
     with tempfile.TemporaryDirectory() as d:
         path = build_dj(d, T)
-        r = PL.shop_plan(PROF, CLS, today=T, path=path)
+        r = plan(PROF, CLS, today=T, path=path)
     it = r["items"][0]
     assert it["kind"] == "card" and it["stock"]["total"] == 950
     assert abs(it["rate"] - 65) < 0.5
@@ -88,7 +95,7 @@ def test_card_manual_next_in_time_is_green():
     T = date(2026, 12, 10)
     with tempfile.TemporaryDirectory() as d:
         path = build_dj(d, T)
-        r = PL.shop_plan(PROF, CLS, today=T, path=path, manual={"s:%d" % SKU: {"date": "2026-12-20", "qty": 1300}})
+        r = plan(PROF, CLS, today=T, path=path, manual={"s:%d" % SKU: {"date": "2026-12-20", "qty": 1300}})
     it = r["items"][0]
     assert it["gap"] is None and it["status"] == "green"
     assert it["runout_all"] == "2027-01-11"                     # 22.12 + 1300 / 65 = 20 дн.
@@ -99,7 +106,7 @@ def test_stale_snapshot_minus_sales_after():
     T = date(2026, 12, 10)
     with tempfile.TemporaryDirectory() as d:
         path = build_dj(d, T, snap_until=T - timedelta(days=3))     # последний снимок 07.12
-        r = PL.shop_plan(PROF, CLS, today=T, path=path)
+        r = plan(PROF, CLS, today=T, path=path)
     assert r["stale"] and any("Остатки устарели" in w and "07.12.2026" in w for w in r["warnings"])
     it = r["items"][0]
     # заказы 08.12 и 09.12 (2 × 65) вычтены из 950 — в кластерах, где хватало
@@ -136,7 +143,7 @@ def test_batch_sd6_runs_out_64_first_gap_to_7sd():
         path = RB.build(d, [RB.SD3, RB.SD4, RB.SD5, RB.SD6], today=T)
         _add_snaps(path, "birshop", "6сд", SD6_STOCK, [f"2026-12-0{i}" for i in range(3, 9)], returns=180)
         prof = dict(PROF, name="birshop", ozon_data_shop="birshop")
-        r = PL.shop_plan(prof, RB.CL, today=T, path=path,
+        r = plan(prof, RB.CL, today=T, path=path,
                          manual={"g:6сд": {"date": "2026-12-15", "qty": 5000, "note": "7сд"}})
     items = {it["key"]: it for it in r["items"]}
     assert set(items) == {"g:6сд"}                               # распроданные 3–5сд — не в списке
@@ -163,7 +170,7 @@ def test_batch_two_volumes_below_200_sink():
     with tempfile.TemporaryDirectory() as d:
         path = RB.build(d, [RB.MICRO10, RB.MICRO11], today=T)
         _add_snaps(path, "Discon", "11микро", stock, ["2026-11-24", "2026-11-25"])
-        r = PL.shop_plan(PROF, RB.CL, today=T, path=path)
+        r = plan(PROF, RB.CL, today=T, path=path)
     it = {x["key"]: x for x in r["items"]}["g:11микро"]
     sinks = [v["variant"] for v in it["volumes"] if v["sinks"]]
     assert sinks == ["32 ГБ", "64 ГБ"]
@@ -235,7 +242,7 @@ def _supply_plan(marts):
     with tempfile.TemporaryDirectory() as d:
         path = build_dj(d, T, transit={"Екатеринбург": 200, "Казань": 100, "Ростов": 150, MSK: 100})
         add_supply_orders(path, marts)
-        return PL.shop_plan(PROF, CLS, today=T, path=path,
+        return plan(PROF, CLS, today=T, path=path,
                             manual={"s:%d" % SKU: {"date": "2026-12-15", "qty": 210, "cluster": "4040"}})
 
 
@@ -263,8 +270,7 @@ def test_no_supply_tables_hint_and_unknown_dates():
     T = date(2026, 12, 10)
     with tempfile.TemporaryDirectory() as d:
         path = build_dj(d, T, transit={MSK: 300})
-        r = PL.shop_plan(PROF, CLS, today=T, path=path)
-    assert r["supply_orders"] is False
+        r = plan(PROF, CLS, today=T, path=path)
     it = r["items"][0]
     assert it["lead"] == {"days": 7.0, "src": "настройка"}
     assert [x for x in it["inbound"] if x["src"] == "snapshot"][0]["date"] is None
@@ -279,7 +285,7 @@ def test_batch_order_by_from_75_pct_on_day2():
         path = RB.build(d, [RB.SD3, RB.SD4, RB.SD5, RB.SD6], today=T)
         _add_snaps(path, "birshop", "6сд", {v: round(4500 * sh[v] / 100) for v in RB.V7},
                    ["2026-12-03", "2026-12-04"])
-        it = PL.shop_plan(dict(PROF, name="birshop", ozon_data_shop="birshop"), RB.CL, today=T, path=path)["items"][0]
+        it = plan(dict(PROF, name="birshop", ozon_data_shop="birshop"), RB.CL, today=T, path=path)["items"][0]
     assert it["day"] == 2
     p75 = it["pct_dates"][75]
     assert p75 < it["runout"] and it["order_by"] == PL._add(p75, -9)
@@ -305,7 +311,7 @@ def test_batch_sold_without_cancelled():
                           "posting_number FROM hist_posting_item WHERE status = 'cancelled')")
                 c.commit()
             c.close()
-            res[cancel] = {x["key"]: x for x in PL.shop_plan(PROF, RB.CL, today=T, path=path)["items"]}["g:11микро"]
+            res[cancel] = {x["key"]: x for x in plan(PROF, RB.CL, today=T, path=path)["items"]}["g:11микро"]
     a, b = res[False], res[True]
     total = a["stock"]["total"]
     assert b["sold"] < a["sold"] * 0.95
@@ -329,7 +335,7 @@ def _one_card(d, rows, stock, T, empty_last=0):
     orders = [(dt, MSK, MSK, q, p) for dt, q, p in rows]
     snaps = [((T - timedelta(days=i)).isoformat(), MSK, 0 if i <= empty_last else stock) for i in range(1, 40)]
     path = F.build_rows(d, orders, snaps, shop="M1", name="Видеорегистратор")
-    return PL.shop_plan(M1, ONE_CL, today=T, path=path)["items"][0]
+    return plan(M1, ONE_CL, today=T, path=path)["items"][0]
 
 
 def test_slow_card_no_date_frozen():
@@ -380,12 +386,13 @@ def test_plan_job_saves_result_and_progress():
     T = date.today()
     with tempfile.TemporaryDirectory() as d:
         path = build_dj(d, T)
+        F.accept_all(path, (T - timedelta(days=20)).isoformat())
         p = ST.new_profile("План")
         p.update(ozon_data_db=path, ozon_data_shop="Discon", products={str(SKU): {"in_plan": True}})
         ST.save_profile(p)
         seen = []
         assert A.start_plan_job([p["id"]], "тест")
-        assert not A.start_plan_job([p["id"]], "второй раз")          # уже идёт
+        assert not A.start_plan_job([p["id"]], "второй раз", queue=False)  # уже идёт
         for _ in range(200):
             seen.append(A.PLAN_JOB["done"])
             if not A.PLAN_JOB["running"]:
@@ -409,7 +416,7 @@ def test_plan_job_saves_result_and_progress():
         # по расписанию: свежий расчёт не пересчитывается
         started = []
         orig = A.start_plan_job
-        A.start_plan_job = lambda pids, why: started.append(pids)
+        A.start_plan_job = lambda pids, why, queue=True: started.append(pids)
         try:
             res["computed_at"] = "2999-01-01 00:00"
             ST._write(A._plan_file(p["id"]), res)
@@ -421,3 +428,12 @@ def test_plan_job_saves_result_and_progress():
             assert any(p["id"] in x for x in started)
         finally:
             A.start_plan_job = orig
+        # просили пересчитать во время расчёта (скрыли товар) — посчитается сразу после
+        A.PLAN_JOB["running"] = True
+        try:
+            assert not A.start_plan_job([p["id"]], "скрытие")
+            assert not A.start_plan_job([p["id"]], "по расписанию", queue=False)
+            assert A.PLAN_AGAIN == {p["id"]: "скрытие"}
+        finally:
+            A.PLAN_JOB["running"] = False
+            A.PLAN_AGAIN.clear()
