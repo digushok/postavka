@@ -250,7 +250,7 @@ function qtyCell(p) {
   const subs = [];
   if (bx) subs.push(`<div class="muted">= ${fmt(p.qty)} шт, ${layoutCount(bx)} кор.</div>`);
   if (r) subs.push(recHtml(p, r));
-  return `<div class="qty-box"><input class="p-qty" type="text" inputmode="numeric" value="${val}"${r ? ` placeholder="${fmt(r.qty)}"` : ""} title="Число штук или коробки закупки: 3×24+42+9×16 — 3 коробки по 24, одна на 42, 9 по 16. Коробки учитываются в «По спросу»">${subs.length ? `<div class="qty-sub small">${subs.join("")}</div>` : ""}</div>`;
+  return `<div class="qty-box"><input class="p-qty" type="text" inputmode="numeric" value="${val}"${r ? ` placeholder="${fmt(r.qty)}"` : ""} title="Число штук или коробки закупки: 24×3+42+16×9 — 3 коробки по 24, одна на 42, 9 по 16. Коробки учитываются в «По спросу»">${subs.length ? `<div class="qty-sub small">${subs.join("")}</div>` : ""}</div>`;
 }
 function recHtml(p, r) {
   const tip = `Сколько купить, чтобы после прихода поставки в каждом кластере хватило на ${r.days} дн. (категория «${r.category}», дни — Настройки → Расчёт по спросу), с учётом того, что уже на Озоне и в пути${r.step > 1 ? `, кратно ${r.step}` : ""}. Серое число в пустом поле — рекомендация; нажмите на подпись — оно встанет в «Закуплено»`;
@@ -284,7 +284,7 @@ function shortGuess(name) {
   const m = String(name || "").match(/(\d+\s?(ГБ|ТБ|GB|TB|Гб|Тб))/i);
   return m ? m[1].replace(/\s/, " ") : "";
 }
-// коробки закупки (3×24+42+9×16) — действуют, пока сходятся с «Закуплено»
+// коробки закупки (24×3+42+16×9 — шт × коробок) — действуют, пока сходятся с «Закуплено»
 const buyBoxes = (p) => (p.boxes && p.boxes.length && layoutTotal(p.boxes) === p.qty ? p.boxes : null);
 // короткое имя для таблиц: «Коротко», иначе ГБ/ТБ из названия, иначе начало названия
 function cutName(n, max = 22) { n = String(n || "").trim(); if (n.length <= max) return n; const c = n.slice(0, max); const i = c.lastIndexOf(" "); return (i > 10 ? c.slice(0, i) : c).replace(/[\s,.;:(-]+$/, "") + "…"; }
@@ -490,24 +490,25 @@ $("#pasteApply").onclick = async () => {
 const prodsOf = () => D.products.filter((p) => p.sku);
 // товар новой партии без карточки: SKU временный «~32 ГБ», пока не впишут настоящий
 const isTmp = (sku) => String(sku || "").startsWith("~");
-/* ---- свои коробки: раскладка «10×24+14+10» = 10 коробок по 24, одна на 14, одна на 10 ---- */
+/* ---- свои коробки: раскладка «24×10+14+10» = 10 коробок по 24, одна на 14, одна на 10
+   («шт × коробок», как пишет пользователь: «30×2» — две по 30; «2 по 30» — тоже две по 30) ---- */
 function parseLayout(text) {
   const s = String(text || "").replace(/[\s\u00a0]/g, "");
   if (!s || !/[+*xх×]|по/i.test(s)) return null;           // просто число
   const out = [];
   for (const part of s.split("+")) {
     if (!part) continue;
-    const m = part.match(/^(\d+)(?:[*xх×]|по)(\d+)$/i);
-    if (m) { if (+m[1] && +m[2]) out.push([+m[1], +m[2]]); }
+    const m = part.match(/^(\d+)([*xх×]|по)(\d+)$/i);
+    if (m) { const [n, q] = m[2].toLowerCase() === "по" ? [+m[1], +m[3]] : [+m[3], +m[1]]; if (n && q) out.push([n, q]); }
     else if (/^\d+$/.test(part)) { if (+part) out.push([1, +part]); }
-    else throw new Error(`Не понял «${part}». Пишите так: 10×24+14+10 — 10 коробок по 24, одна на 14, одна на 10`);
+    else throw new Error(`Не понял «${part}». Пишите так: 24×10+14+10 — 10 коробок по 24, одна на 14, одна на 10`);
   }
   if (!out.length) throw new Error("В раскладке нет ни одной коробки");
   return out;
 }
 const layoutTotal = (l) => (l || []).reduce((a, [n, q]) => a + n * q, 0);
 const layoutCount = (l) => (l || []).reduce((a, [n]) => a + n, 0);
-const layoutText = (l) => (l || []).map(([n, q]) => (n > 1 ? `${n}×${q}` : `${q}`)).join("+");
+const layoutText = (l) => (l || []).map(([n, q]) => (n > 1 ? `${q}×${n}` : `${q}`)).join("+");
 const cellLayout = (r, sku, qty) => { const l = r.fixed && r.layout && r.layout[sku]; return l && layoutTotal(l) === qty ? l : null; };
 /* окно «Коробки»: по каждому товару строки «коробок × по шт». Возвращает {sku: [[n, q], …]} или null */
 // opts.add — можно добавить товар (список opts.products: [{sku, name, box}]) и убрать товар целиком; opts.top — поля над товарами
@@ -726,7 +727,7 @@ function renderDist() {
       const off = rt > 0 && buy[p.sku] && Math.abs(skuShare - actual) > 0.5;
       if (off) offCells++;
       const lay = cellLayout(r, p.sku, v);
-      h += `<td data-l="${esc(prodLabel(p))}"><input type="text" inputmode="numeric" value="${v}" data-c="${esc(k)}" data-s="${esc(p.sku)}" ${lay ? `data-lay="${esc(layoutText(lay))}"` : ""} class="${off ? "off" : ""} ${lay ? "lay" : ""}" title="${lay ? `Свои коробки: ${esc(layoutText(lay))} (${layoutCount(lay)} кор.). Можно ввести раскладку, например 10×24+14+10` : off ? `Доля по этому SKU ${pct(skuShare)}%, а по кластеру ${pct(actual)}%` : "Число или раскладка по коробкам: 10×24+14+10"}"></td>`;
+      h += `<td data-l="${esc(prodLabel(p))}"><input type="text" inputmode="numeric" value="${v}" data-c="${esc(k)}" data-s="${esc(p.sku)}" ${lay ? `data-lay="${esc(layoutText(lay))}"` : ""} class="${off ? "off" : ""} ${lay ? "lay" : ""}" title="${lay ? `Свои коробки: ${esc(layoutText(lay))} (${layoutCount(lay)} кор.). Можно ввести раскладку, например 24×10+14+10 (10 коробок по 24)` : off ? `Доля по этому SKU ${pct(skuShare)}%, а по кластеру ${pct(actual)}%` : "Число или раскладка по коробкам: 24×10+14+10 — 10 коробок по 24, одна на 14, одна на 10"}"></td>`;
     }
     h += `<td class="tot" data-l="Всего">${fmt(rt)}</td><td class="boxes" data-l="Коробок"><button class="bx-open" data-bx="${esc(k)}" title="Коробки этого кластера: задать свои размеры">${fmt((PLAN?.boxes || {})[k] || 0)}</button></td><td><button class="x" data-del="${esc(k)}" title="Убрать кластер">×</button></td></tr>`;
   }

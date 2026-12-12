@@ -96,12 +96,13 @@ def split_boxes(qty, box_size):
     return [box] * full + ([rest] if rest else [])
 
 
-LAYOUT_RE = re.compile(r"^(\d+)\s*(?:[*xх×]|по)\s*(\d+)$", re.I)
+LAYOUT_RE = re.compile(r"^(\d+)\s*([*xх×]|по)\s*(\d+)$", re.I)
 
 
 def parse_layout(text):
-    """Раскладка по коробкам: «10×24+14+10» = 10 коробок по 24, одна на 14, одна на 10.
-    «A×B» (или A*B, AxB, «A по B») — A коробок по B шт; число без × — одна коробка.
+    """Раскладка по коробкам: «24×10+14+10» = 10 коробок по 24, одна на 14, одна на 10.
+    «A×B» (или A*B, AxB) — коробки по A шт, B штук коробок (как пишет пользователь: «30×2» — две по 30);
+    «B по A» — B коробок по A шт; число без × — одна коробка.
     Возвращает [[коробок, шт], …] или None, если это просто число (делится по «В коробке, шт»)."""
     s = str(text or "").strip().replace(" ", "").replace("\u00a0", "")
     if not s or not re.search(r"[+*xх×]|по", s, re.I):
@@ -112,11 +113,12 @@ def parse_layout(text):
             continue
         m = LAYOUT_RE.match(part)
         if m:
-            n, q = int(m.group(1)), int(m.group(2))
+            a, b = int(m.group(1)), int(m.group(3))
+            n, q = (a, b) if m.group(2).lower() == "по" else (b, a)
         elif part.isdigit():
             n, q = 1, int(part)
         else:
-            raise ValueError(f"не понял «{part}» — пишите так: 10×24+14+10 (10 коробок по 24, одна на 14, одна на 10)")
+            raise ValueError(f"не понял «{part}» — пишите так: 24×10+14+10 (10 коробок по 24, одна на 14, одна на 10)")
         if n > 0 and q > 0:
             out.append([n, q])
     if not out:
