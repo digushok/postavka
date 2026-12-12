@@ -1772,6 +1772,9 @@ def start(pid, bid):
     def target():
         r = None
         try:
+            f = FILLING.get(bid)
+            if f:                                # «Заполнить таймслоты» ещё идёт — сначала его итог
+                f["thread"].join(timeout=600)
             r = Run(pid, bid, stop)
             r.run()
         except OzonError as e:
@@ -2255,7 +2258,7 @@ def pull_slots(pid, bid, force=False, now=None):
     """Поставки партии, созданные без таймслота: спрашиваем Озон (/v3/supply-order/get), не выбран ли таймслот
     в кабинете. Выбран — записываем его в партию (у общей заявки — всем её поставкам). Возвращает, сколько подтянули."""
     now = now or time.time()
-    if is_running(bid):
+    if is_running(bid) or filling(bid):
         return 0                         # партия сохраняется своим потоком — проверим в следующий раз
     b = ST.load_batch(pid, bid)
     if not b:
@@ -2285,7 +2288,7 @@ def pull_slots(pid, bid, force=False, now=None):
             lf.close()
     n = 0
     with _save_lock:
-        if is_running(bid):
+        if is_running(bid) or filling(bid):
             return 0
         b = ST.load_batch(pid, bid)
         for s in b["shipments"]:
@@ -2312,6 +2315,229 @@ def pull_slots(pid, bid, force=False, now=None):
             b["chosen_slot_human"] = txt + (f" · без таймслота — {k}" if k else "")
         ST.save_batch(pid, b)
     return n
+
+
+# ------------------------------------------------------------------ «Заполнить таймслоты» после создания (3.11.0)
+FILLING = {}                 # batch_id -> {"thread", "done", "total", "text"} — заполнение таймслотов в фоне
+FILL_CACHE = {}              # batch_id -> (время, {order_id: данные /v2/supply-order/timeslot/list})
+FILL_CACHE_TTL = 120         # слоты, показанные в окне, годятся 2 минуты — потом спрашиваем Озон заново
+SLOT_FORBID = {
+    "INVALID_ORDER_STATE": "заявка в таком статусе, что таймслот поменять нельзя",
+    "IS_VIRTUAL": "заявка виртуальная",
+    "SET_TIMESLOT_DEADLINE_EXCEED": "срок выбора таймслота прошёл",
+    "ORDER_DOES_NOT_BELONG_TO_COMPANY": "заявка не из этого кабинета",
+    "ORDER_NOT_BELONG_COMPANY": "заявка не из этого кабинета",
+    "ORDER_NOT_BELONG_CONTRACTOR": "заявка создана другим юрлицом",
+    "INCOMPATIBLE_ORDER_FLOW": "у заявки нельзя выбрать таймслот",
+    "OUT_OF_ALLOWED_RANGE": "таймслот вне допустимого диапазона",
+    "UPDATE_TIMESLOT_ERROR_LIMIT_OF_CHANGING_TIMESLOT_EXCEEDED": "исчерпан лимит изменений таймслота",
+    "UPDATE_TIMESLOT_ERROR_PICKUP_ORDER_LIMIT_EXCEEDED": "превышен суточный лимит заявок",
+}
+
+
+def filling(bid):
+    f = FILLING.get(bid)
+    return bool(f and f["thread"].is_alive())
+
+
+def _reason(codes):
+    codes = [str(c) for c in codes or [] if str(c) and "UNSPECIFIED" not in str(c)]
+    return "; ".join(SLOT_FORBID.get(c.replace("UPDATE_TIMESLOT_ERROR_", ""), SLOT_FORBID.get(c, c)) for c in codes)
+
+
+def fill_targets(b):
+    """Заявки партии без таймслота: {order_id: [поставки]}. Общая заявка — одна на все города."""
+    out = {}
+    for s in b["shipments"]:
+        if s.get("cancelled") or not s.get("order_id") or s.get("slot") or s.get("status") == "merged":
+            continue
+        out.setdefault(str(s["order_id"]), []).append(s)
+    return out
+
+
+def order_slots(api, oid):
+    """Свободные таймслоты созданной заявки: ([[from, to], …], причина, если выбрать нельзя)."""
+    r = api.post("/v2/supply-order/timeslot/list", {"order_id": int(oid)})
+    why = _reason((r.get("timeslot_change_forbidden") or {}).get("error_reasons"))
+    info = r.get("timeslots_info") or {}
+    lim = info.get("limitations") or {}
+    if not why and r.get("limit_exceeded") is not None and not int((r.get("limit_exceeded") or {}).get("changes_limit") or 0):
+        why = SLOT_FORBID["UPDATE_TIMESLOT_ERROR_LIMIT_OF_CHANGING_TIMESLOT_EXCEEDED"]
+    slots = [[t["from"], t["to"]] for t in info.get("timeslots") or [] if t.get("from") and t.get("to")]
+    slots.sort(key=lambda x: S.parse(x[0]))
+    if not why and not slots:
+        why = "свободных таймслотов нет"
+    return slots, why, lim
+
+
+def fill_options(pid, bid):
+    """Для окна «Заполнить таймслоты»: спрашивает Озон о слотах каждой заявки без таймслота."""
+    if is_running(bid) or filling(bid):
+        raise OzonError("Партия сейчас занята — дождитесь окончания и нажмите ещё раз")
+    b = ST.load_batch(pid, bid)
+    targets = fill_targets(b)
+    if not targets:
+        raise OzonError("Заявок без таймслота в партии нет")
+    api, lf = _batch_api(pid, bid)
+    data = {}
+    try:
+        for oid in targets:
+            try:
+                slots, why, _ = order_slots(api, oid)
+            except OzonError as e:
+                slots, why = [], str(e)
+            data[oid] = {"slots": slots, "why": why}
+    finally:
+        lf.close()
+    FILL_CACHE[bid] = (time.time(), data)
+    lists = [d["slots"] for d in data.values() if d["slots"]]
+    orders = [{"order_id": oid, "names": ", ".join(s["name"] for s in targets[oid]),
+               "number": targets[oid][0].get("order_number") or oid, "count": len(data[oid]["slots"]),
+               "why": data[oid]["why"]} for oid in targets]
+    return {"orders": orders, "total": len(lists),
+            "options": [{"slot": sl, "count": n, "human": S.human(sl)} for sl, n in S.slot_counts(lists)],
+            "pref": b.get("slot_pref") if b.get("mode") == "auto" else None}
+
+
+def plan_fill(data, mode, pref=None, slot=None):
+    """Какой таймслот поставить каждой заявке — так же, как при создании партии:
+    auto — желаемые день и время (`choose_for_city`), pick — выбранный слот, где его нет — ближайший к нему."""
+    lists = [d["slots"] for d in data.values() if d["slots"]]
+    cov = {S.key(sl): n for sl, n in S.slot_counts(lists)}
+    out = {}
+    for oid, d in data.items():
+        if not d["slots"]:
+            continue
+        if mode == "pick":
+            same = [x for x in d["slots"] if S.key(x) == S.key(slot)]
+            out[oid] = same[0] if same else S.nearest_to(d["slots"], slot)
+        else:
+            out[oid] = S.choose_for_city(d["slots"], pref, cov)
+    return out
+
+
+def set_order_slot(api, oid, slot, interval=2, timeout=120):
+    """Ставит таймслот заявке. Возвращает "" или причину отказа."""
+    r = api.post("/v1/supply-order/timeslot/update",
+                 {"supply_order_id": int(oid), "timeslot": {"from": slot[0], "to": slot[1]}})
+    why = _reason(r.get("errors"))
+    if why:
+        return why
+    if r.get("operation_id"):
+        st = api.poll("/v1/supply-order/timeslot/status", {"operation_id": r["operation_id"]},
+                      lambda x: str(x.get("status") or "") not in ("", "STATUS_IN_PROGRESS", "IN_PROGRESS",
+                                                                     "STATUS_UNSPECIFIED", "UNSPECIFIED"),
+                      interval=interval, timeout=timeout)
+        if "SUCCESS" not in str(st.get("status")):
+            return _reason(st.get("errors")) or "Озон не поставил таймслот"
+    return ""
+
+
+def start_fill_slots(pid, bid, mode="auto", pref=None, slot=None):
+    """Кнопка «Заполнить таймслоты»: в фоне ставит таймслот всем заявкам партии без таймслота."""
+    if is_running(bid) or filling(bid):
+        raise OzonError("Партия сейчас занята — дождитесь окончания и нажмите ещё раз")
+    if mode == "pick" and not slot:
+        raise OzonError("Выберите таймслот")
+    if mode != "pick" and not (pref or {}).get("date"):
+        raise OzonError("Укажите желаемый день")
+    b = ST.load_batch(pid, bid)
+    if not fill_targets(b):
+        raise OzonError("Заявок без таймслота в партии нет")
+    st = {"done": 0, "total": len(fill_targets(b)), "text": ""}
+    st["thread"] = threading.Thread(target=_fill_job, args=(pid, bid, mode, pref, slot, st), daemon=True)
+    FILLING[bid] = st
+    st["thread"].start()
+    return True
+
+
+def _fill_job(pid, bid, mode, pref, slot, st):
+    api, lf = _batch_api(pid, bid)
+    done, failed = {}, {}
+    try:
+        b = ST.load_batch(pid, bid)
+        targets = fill_targets(b)
+        at, data = FILL_CACHE.pop(bid, (0, {}))
+        if time.time() - at > FILL_CACHE_TTL or set(data) != set(targets):
+            data = {}
+            for oid in targets:
+                try:
+                    slots, why, _ = order_slots(api, oid)
+                except OzonError as e:
+                    slots, why = [], str(e)
+                data[oid] = {"slots": slots, "why": why}
+        for oid, d in data.items():
+            if not d["slots"]:
+                failed[oid] = d["why"] or "свободных таймслотов нет"
+                st["done"] += 1
+        plan = plan_fill(data, mode, pref, slot)
+        for oid, sl in plan.items():
+            tried = set()
+            why = ""
+            for attempt in range(3):          # слот успели занять — следующий по тем же правилам
+                tried.add(S.key(sl))
+                try:
+                    why = set_order_slot(api, oid, sl)
+                except OzonError as e:
+                    why = str(e)
+                if not why:
+                    done[oid] = sl
+                    break
+                if "лимит" in why or attempt == 2:
+                    break
+                try:
+                    rest, w2, _ = order_slots(api, oid)
+                except OzonError:
+                    break
+                rest = [x for x in rest if S.key(x) not in tried]
+                if not rest:
+                    break
+                d = {oid: {"slots": rest}}
+                sl = plan_fill(d, mode, pref, slot)[oid]
+            if oid not in done:
+                failed[oid] = why or "Озон не поставил таймслот"
+            st["done"] += 1
+    except Exception as e:                    # нет связи, нет ключа — то, что успели, всё равно запишем
+        lf.write(time.strftime("%H:%M:%S ") + "таймслоты: " + traceback.format_exc() + "\n")
+        st["error"] = str(e)
+    finally:
+        lf.close()
+        _fill_save(pid, bid, mode, pref, slot, done, failed, st)
+
+
+def _fill_save(pid, bid, mode, pref, slot, done, failed, st):
+    with _save_lock:
+        b = ST.load_batch(pid, bid)
+        how = f"желаемо {S.wanted(pref):%d.%m %H:%M}" if mode != "pick" else f"выбран {S.human(slot)}"
+        for s in b["shipments"]:
+            oid = str(s.get("order_id") or "")
+            if s.get("cancelled") or s.get("slot") or oid not in done and oid not in failed:
+                continue
+            if oid in done:
+                s["slot"] = done[oid]
+                s.pop("no_slot", None)
+                s.pop("slot_fill_error", None)
+                _batch_log(b, f"Таймслот поставлен: {S.human(done[oid])}"
+                              + ("" if mode == "pick" and S.key(done[oid]) == S.key(slot) or mode != "pick"
+                                 and S.day_shift(done[oid], pref) == 0 else " (ближайший свободный)"), s)
+            else:
+                s["slot_fill_error"] = failed[oid]
+                _batch_log(b, f"Таймслот не поставлен: {failed[oid]}", s, "warn")
+        if (b.get("order") or {}).get("order_id") and str(b["order"]["order_id"]) in done:
+            b["order"]["slot"] = done[str(b["order"]["order_id"])]
+        act = [x for x in b["shipments"] if not x.get("cancelled")]
+        txt = S.summary([x.get("slot") for x in act if x.get("slot")])
+        k = sum(1 for x in act if x.get("no_slot") and x.get("order_id"))
+        b["chosen_slot_human"] = txt + (f" · без таймслота — {k}" if k else "")
+        res = f"Таймслоты ({how}): поставлены {len(done)} заявкам"
+        if failed:
+            res += f", не поставлены {len(failed)} — причины в строках поставок"
+        if st.get("error"):
+            res += f". Ошибка: {st['error']}"
+        _batch_log(b, res, None, "warn" if failed or st.get("error") else "info")
+        b["slot_fill"] = {"at": time.strftime("%d.%m %H:%M"), "ok": len(done), "failed": len(failed), "text": res}
+        ST.save_batch(pid, b)
+        st["text"] = res
 
 
 def slot_watch_tick(now=None):
@@ -2350,6 +2576,8 @@ def start_slot_watch(every=60):
 
 def start_cancel(pid, bid, cluster_ids=None):
     """Отмена заявок в фоне. Если поставки ещё создаются — сначала останавливает создание."""
+    if filling(bid):
+        raise OzonError("Сейчас ставятся таймслоты — подождите минуту и нажмите ещё раз")
     if bid in RUNNING and RUNNING[bid][0].is_alive():
         RUNNING[bid][1].set()
         RUNNING[bid][0].join(timeout=90)          # текущий запрос к Озону может идти до минуты

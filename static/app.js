@@ -1069,13 +1069,14 @@ async function showBatch(id) {
   if (openBatch !== id) return;
   renderBatch(b);
   if (b.cancel_result && !b.cancel_result.shown && b.phase !== "cancelling") await showCancelResult(b);
-  if (b.running || ["drafts", "supplies", "cargo", "cancelling"].includes(b.phase)) pollTimer = setTimeout(() => showBatch(id), 1500);
+  if (b.running || b.filling || ["drafts", "supplies", "cargo", "cancelling"].includes(b.phase)) pollTimer = setTimeout(() => showBatch(id), 1500);
   else if (b.phase === "await_slot") pollTimer = setTimeout(() => showBatch(id), 15000);
 }
 
 function renderBatch(b) {
   const ships = b.shipments;
-  const busy = b.running || b.phase === "cancelling";
+  const busy = b.running || !!b.filling || b.phase === "cancelling";
+  const noSlot = ships.filter((s) => s.order_id && !s.cancelled && !s.slot && s.status !== "merged");
   const active = ships.filter((s) => !s.cancelled);
   const units = (s) => s.boxes.reduce((a, x) => a + x.qty, 0);
   const done = active.filter((s) => s.status === "done").length;
@@ -1085,7 +1086,8 @@ function renderBatch(b) {
   let h = `<a class="back" id="backList">← Все партии</a>
     <div class="card"><div class="bhead"><h2>${b.title ? `${esc(b.title)} <span class="muted small bdate">от ${esc(b.created)}</span>` : `Партия от ${esc(b.created)}`}</h2><button class="icon-sm-plain" id="bRename" title="Переименовать партию" aria-label="Переименовать партию"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></button>${busy && b.phase !== "cancelling" ? '<span class="chip run">выполняется</span>' : tag(PHASE, b.phase)}${b.demo ? '<span class="chip plain">демо</span>' : ""}
     <div class="actions">
-      ${busy && b.phase !== "cancelling" ? '<button class="btn" id="bStop">Остановить</button>' : ""}
+      ${b.running && b.phase !== "cancelling" ? '<button class="btn" id="bStop">Остановить</button>' : ""}
+      ${!busy && noSlot.length && b.phase !== "cancelled" ? `<button class="btn primary" id="bFillSlots" title="Поставить таймслот всем заявкам этой партии, у которых его нет — так же, как при создании: по желаемому дню и времени или один слот из списка">Заполнить таймслоты (${new Set(noSlot.map((s) => String(s.order_id))).size})</button>` : ""}
       ${!busy && ["error", "partial", "stopped", "new"].includes(b.phase) ? '<button class="btn primary" id="bResume">Продолжить</button>' : ""}
       ${!busy && b.phase !== "cancelled" && ships.some((s) => s.order_id && !s.cancelled) ? '<button class="btn soft" id="bSync">Сверить с Озоном</button>' : ""}
       ${!["cancelling", "cancelled"].includes(b.phase) ? '<button class="btn soft" id="bNewSup" title="Добавить в партию поставку: создать новую или взять уже созданную в Озоне по номеру">+ Новая поставка</button>' : ""}
@@ -1103,6 +1105,7 @@ function renderBatch(b) {
     </div>
     <div class="progress ${pct === 100 ? "ok" : ""}"><i style="width:${pct}%"></i></div>
     ${b.phase !== "cancelling" && ships.some(canReplace) ? `<div class="banner warn" style="margin:14px 0 0"><b>Озон не принял поставку в: ${ships.filter(canReplace).map((s) => esc(s.name)).join(", ")}.</b> Нажмите ↻ в строке, чтобы попробовать ещё раз, или «Заменить кластер» — можно выбрать любой кластер, в том числе уже выбранный в этой партии.</div>` : ""}
+    ${b.filling ? `<div class="banner" style="margin:14px 0 0">Ставлю таймслоты в Озоне: ${b.filling.done} из ${b.filling.total} заявок. Можно не ждать: итог появится в строках поставок и в журнале.</div>` : ""}
     ${b.phase === "cancelling" ? `<div class="banner" style="margin:14px 0 0">Отменяю заявки в Озоне — это займёт до пары минут. Можно не ждать: итог появится здесь.</div>` : ""}
     ${b.phase === "cancelled" ? `<div class="banner" style="margin:14px 0 0">Все заявки этой партии отменены${b.cancel_result?.at ? " " + esc(b.cancel_result.at) : ""}. Чтобы отправить те же товары снова, нажмите «Создать заново».</div>` : ""}
     ${b.error && b.phase !== "cancelled" ? `<div class="banner err" style="margin:14px 0 0">${esc(b.error)}</div>` : ""}
@@ -1111,8 +1114,8 @@ function renderBatch(b) {
   if (b.phase === "await_slot" && !b.running) h += slotPicker(b);
 
   h += `<div class="card"><div class="card-h"><div><h2>Поставки</h2></div></div><div class="scroll"><table class="grid"><thead><tr><th>Кластер</th><th>По данным Озона</th><th>Статус</th><th>Заявка</th><th class="r">Коробок</th><th class="r">Шт</th><th>Таймслот</th><th>Примечания</th><th></th></tr></thead><tbody>` +
-    ships.map((s) => { const cl = s.actual_cluster || s.ozon_cluster_name || s.cluster_name || "—"; return `<tr class="${s.mismatch && !s.cancelled ? "mismatch" : ""} ${s.cancelled ? "dim" : ""}"><td class="full ttl"><b>${esc(s.name)}</b>${s.imported ? ' <span class="chip plain" title="Поставка создана не этой партией — добавлена по номеру">добавлена</span>' : ""}${s.added ? ' <span class="chip plain" title="Поставка создана из партии кнопкой «+ Новая поставка»">новая</span>' : ""}</td><td class="small" data-l="По данным Озона">${esc(cl)}${s.mismatch ? ' <span class="err-text">не тот кластер!</span>' : ""}</td><td data-l="Статус">${tag(SST, s.status)}</td><td data-l="Заявка">${esc(s.order_number || s.order_id || "—")}</td><td class="r" data-l="Коробок">${s.boxes.length}</td><td class="r" data-l="Шт">${fmt(units(s))}</td><td class="small" data-l="Таймслот">${s.slot ? esc(humanSlot(s.slot)) : s.no_slot && s.order_id ? `<span class="warn-text" title="${s.slot_watch_off ? "Заявка закрыта — таймслот больше не проверяется" : "Раз в 10 минут программа смотрит в Озоне, не выбран ли таймслот в кабинете, и подтягивает его"}">без таймслота</span>` : "—"}</td>
-      <td class="full">${typeof s.verified === "number" ? `<div class="good small">✓ состав подтверждён Озоном</div>` : ""}${s.error ? `<div class="err-text">${esc(s.error)}</div>` : ""}${(s.warn || []).filter((w) => !w.startsWith("Заявка создана без таймслота")).map((w) => `<div class="warn-text">${esc(w.replace(" (отдельной заявкой)", ""))}</div>`).join("")}</td>
+    ships.map((s) => { const cl = s.actual_cluster || s.ozon_cluster_name || s.cluster_name || "—"; return `<tr class="${s.mismatch && !s.cancelled ? "mismatch" : ""} ${s.cancelled ? "dim" : ""}"><td class="full ttl"><b>${esc(s.name)}</b>${s.imported ? ' <span class="chip plain" title="Поставка создана не этой партией — добавлена по номеру">добавлена</span>' : ""}${s.added ? ' <span class="chip plain" title="Поставка создана из партии кнопкой «+ Новая поставка»">новая</span>' : ""}</td><td class="small" data-l="По данным Озона">${esc(cl)}${s.mismatch ? ' <span class="err-text">не тот кластер!</span>' : ""}</td><td data-l="Статус">${tag(SST, s.status)}</td><td data-l="Заявка">${esc(s.order_number || s.order_id || "—")}</td><td class="r" data-l="Коробок">${s.boxes.length}</td><td class="r" data-l="Шт">${fmt(units(s))}</td><td class="small" data-l="Таймслот">${s.slot ? esc(humanSlot(s.slot)) : s.no_slot && s.order_id ? `<span class="warn-text" title="${s.slot_watch_off ? "Заявка закрыта — таймслот больше не проверяется" : "Раз в 10 минут программа смотрит в Озоне, не выбран ли таймслот в кабинете, и подтягивает его. Поставить сразу — кнопка «Заполнить таймслоты»"}">без таймслота</span>` : "—"}</td>
+      <td class="full">${typeof s.verified === "number" ? `<div class="good small">✓ состав подтверждён Озоном</div>` : ""}${s.error ? `<div class="err-text">${esc(s.error)}</div>` : ""}${s.slot_fill_error && !s.slot && !s.cancelled ? `<div class="warn-text">Таймслот не поставлен: ${esc(s.slot_fill_error)}</div>` : ""}${(s.warn || []).filter((w) => !w.startsWith("Заявка создана без таймслота")).map((w) => `<div class="warn-text">${esc(w.replace(" (отдельной заявкой)", ""))}</div>`).join("")}</td>
       <td class="r full"><div class="acts">${!s.cancelled && s.status !== "merged" && b.phase !== "cancelling" ? `<button class="btn soft sm" data-relay="${esc(skey(s))}" title="Изменить состав поставки: количество, коробки, добавить или убрать товар">Изменить</button>` : ""}${!busy && (!b.multi || s.imported) && s.order_id && !s.cancelled ? `<button class="btn danger sm" data-cancel="${esc(skey(s))}">Отменить</button>` : ""}${canReplace(s) && b.phase !== "cancelling" ? `<span class="row-acts"><button class="btn soft sm icon-sm" data-retry="${esc(skey(s))}" title="Повторить попытку в этот же кластер" aria-label="Повторить попытку"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button>${s.limit ? `<button class="btn primary sm" data-limit="${esc(skey(s))}" title="Создать поставку на столько, сколько пускает Озон">На сколько пускают</button>` : ""}<button class="btn soft sm" data-repl="${esc(skey(s))}">Заменить кластер</button></span>` : ""}</div></td></tr>`; }).join("") + `</tbody></table></div>${b.synced_at ? `<div class="muted small" style="margin-top:8px">Сверено с Озоном ${esc(b.synced_at)}</div>` : ""}</div>`;
 
   h += barcodesCard(b);
@@ -1145,6 +1148,7 @@ function renderBatch(b) {
   $("#bStop") && ($("#bStop").onclick = async () => { await api("/api/batch/stop", { id: b.id }); toast("Останавливаю после текущего запроса…"); });
   $("#bResume") && ($("#bResume").onclick = async () => { await api("/api/batch/resume", { id: b.id }); showBatch(b.id); });
   $("#bFolder").onclick = () => api("/api/open", { id: b.id }).catch((e) => toast(e.message, true));
+  $("#bFillSlots") && ($("#bFillSlots").onclick = () => askFillSlots(b));
   $("#bSync") && ($("#bSync").onclick = async () => {
     $("#bSync").disabled = true; $("#bSync").textContent = "Сверяется…";
     try { const r = await api("/api/batch/sync", { id: b.id }); toast(r.text, !!(r.mismatch || r.cancelled || r.changed || r.cargo_failed)); }
@@ -1310,6 +1314,49 @@ function addableProducts(b) {
   }
   return out;
 }
+/* «Заполнить таймслоты»: всем заявкам партии без таймслота — так же, как при создании партии */
+async function askFillSlots(b) {
+  const btn = $("#bFillSlots");
+  if (btn) { btn.disabled = true; btn.textContent = "Спрашиваю слоты у Озона…"; }
+  let r;
+  try { r = await api("/api/batch/slots_options", { id: b.id }); }
+  catch (e) { toast(e.message, true); return showBatch(b.id); }
+  const P = APP.profile.timeslot || {};
+  const today = ymd(new Date());
+  const pref = r.pref || {};
+  let d1 = pref.date || pref.date_from || "";
+  if (!d1 || d1 < today) d1 = addDays(P.days_from ?? 2);
+  const t1 = pref.time || pref.time_from || P.time_from || "10:00";
+  const total = r.total, opts = r.options || [];
+  const byDay = {};
+  for (const o of opts) (byDay[o.slot[0].slice(0, 10)] = byDay[o.slot[0].slice(0, 10)] || []).push(o);
+  const bad = r.orders.filter((o) => !o.count);
+  const many = total > 1;
+  const html = `<h3>Заполнить таймслоты</h3>
+    <p class="muted small">Заявок без таймслота: ${r.orders.length}${bad.length ? `, из них без свободных слотов: ${bad.length}` : ""}. Заявки, где таймслот уже стоит, не меняются.</p>
+    ${total ? `<div class="row" style="gap:16px;margin:8px 0;flex-wrap:wrap"><label class="small" style="display:flex;gap:6px;align-items:center"><input type="radio" name="fsMode" value="auto" checked style="width:auto;margin:0"> Автоматически — желаемый день и время</label>
+      <label class="small" style="display:flex;gap:6px;align-items:center"><input type="radio" name="fsMode" value="pick" style="width:auto;margin:0"> Выбрать из списка</label></div>
+    <div id="fsAuto"><div class="row" style="gap:8px;align-items:center;flex-wrap:wrap"><label class="small">Желаемый день</label><input type="date" id="fsD1" value="${esc(d1)}" min="${esc(today)}" style="max-width:170px"><label class="small">время</label><input type="time" id="fsT1" value="${esc(t1)}" style="max-width:110px"></div>
+      <p class="muted small">Каждой заявке — ближайший свободный слот к этому дню и времени (как «Авто» при создании партии).</p></div>
+    <div id="fsPick" class="hidden"><p class="muted small">${many ? `Цифра — скольким заявкам из ${total} подходит слот. Бледные подходят не всем: остальным возьмётся ближайший к выбранному.` : "Свободные слоты заявки."}</p>
+      <div class="slots" style="max-height:320px;overflow:auto">${Object.entries(byDay).map(([d, list]) => `<div class="slotday"><div class="d">${esc(humanSlot(list[0].slot).slice(0, 5))} <span>${esc(humanSlot(list[0].slot).slice(6, 8))}</span></div>${list.map((o) => `<button type="button" class="slot fs-slot ${o.count < total ? "part" : ""}" data-slot='${esc(JSON.stringify(o.slot))}' data-human="${esc(o.human)}"><span>${esc(o.human.slice(9))}</span><span class="n">${many ? o.count + "/" + total : ""}</span></button>`).join("")}</div>`).join("")}</div>
+      <div class="muted small" id="fsSel" style="margin-top:6px">Таймслот не выбран</div></div>` : '<p class="warn-text">Свободных таймслотов нет ни у одной заявки — попробуйте позже.</p>'}
+    ${bad.length ? `<div class="small" style="margin-top:8px">${bad.map((o) => `<div class="warn-text">${esc(o.names)} (№ ${esc(o.number)}): ${esc(o.why || "свободных таймслотов нет")}</div>`).join("")}</div>` : ""}`;
+  let sel = null;
+  const wait = confirmBox(html, total ? "Поставить таймслоты" : "Закрыть", !total);
+  $$("[name=fsMode]").forEach((el) => (el.onchange = () => { const p = $("[name=fsMode]:checked").value === "pick"; $("#fsAuto").classList.toggle("hidden", p); $("#fsPick").classList.toggle("hidden", !p); }));
+  $$(".fs-slot").forEach((el) => (el.onclick = () => { sel = JSON.parse(el.dataset.slot); $$(".fs-slot").forEach((x) => x.classList.toggle("sel", x === el)); $("#fsSel").innerHTML = `Выбран: <b>${esc(el.dataset.human)}</b>`; }));
+  const ok = await wait;
+  if (!ok || !total) return showBatch(b.id);
+  const mode = $("[name=fsMode]:checked").value;
+  if (mode === "pick" && !sel) { toast("Таймслот не выбран — ничего не изменено", true); return showBatch(b.id); }
+  const body = mode === "pick" ? { id: b.id, mode, slot: sel } : { id: b.id, mode, pref: { date: $("#fsD1").value, time: $("#fsT1").value || "10:00" } };
+  if (mode === "auto" && !body.pref.date) { toast("Не указан желаемый день — ничего не изменено", true); return showBatch(b.id); }
+  try { await api("/api/batch/slots_fill", body); toast("Ставлю таймслоты в Озоне…"); }
+  catch (e) { toast(e.message, true); }
+  showBatch(b.id);
+}
+
 /* «+ Новая поставка»: кластер, товары по коробкам, таймслот как у партии или без таймслота */
 async function askNewSupply(b) {
   if (!(APP.clusters || []).length) await loadClusters();
