@@ -1,7 +1,7 @@
 """Озон пускает в кластер не всё (PARTIAL_AVAILABLE) или ничего (NOT_AVAILABLE_MATRIX):
 программа не шлёт заявку вслепую (404), а показывает, сколько пускает, и по выбору создаёт поставку на это количество.
-«Нет в матрице» (NOT_AVAILABLE_MATRIX) — как в кабинете: заявка пробуется с предупреждением (3.11.1);
-Озон принял (Калининград) — поставка создана с примечанием, не принял (Самара) — понятная ошибка.
+«Нет в матрице» на всё, хотя часть Озон пускает (Калининград: 16 из 20, число API не сообщает) — ищется пробными
+черновиками (3.11.2), дальше тот же выбор; не пускает даже 1 шт (Самара) — понятная ошибка.
 Грузоместа — по заявке; штрихкоды — по новому составу или по плану."""
 import os
 import sys
@@ -18,8 +18,8 @@ A.api_profile_new({"name": "Демо", "demo": True})
 PID = A.ST.get_profile()["id"]
 MOCK = mock_ozon.get(PID)
 MOCK.limits[4026] = {"100000001": 17}      # Краснодар: товара 1 пускает 17 из 20, товар 2 — весь
-MOCK.matrix_off.add(4053)                  # Самара: не пускает ничего (и заявку не принимает)
-MOCK.matrix_soft.add(4060)                 # Калининград: черновик «нет в матрице», но заявку Озон создаёт
+MOCK.matrix_off.add(4053)                  # Самара: не пускает ничего
+MOCK.matrix_cap[4060] = {"100000001": 16}  # Калининград: больше 16 — «нет в матрице» на всё
 errors = 0
 
 
@@ -43,10 +43,10 @@ def ship(bid, name):
 
 def new_batch():
     return A.api_batch_create({
-        "products": [{"sku": "100000001", "qty": 76, "box_size": 10}, {"sku": "100000002", "qty": 10, "box_size": 10}],
+        "products": [{"sku": "100000001", "qty": 80, "box_size": 10}, {"sku": "100000002", "qty": 10, "box_size": 10}],
         "cities": [{"cluster_id": 4039, "name": "Москва"}, {"cluster_id": 4026, "name": "Краснодар"},
                    {"cluster_id": 4053, "name": "Самара"}, {"cluster_id": 4060, "name": "Калининград"}],
-        "matrix": {"4039": {"100000001": 20}, "4026": {"100000001": 20, "100000002": 10}, "4053": {"100000001": 20}, "4060": {"100000001": 16}},
+        "matrix": {"4039": {"100000001": 20}, "4026": {"100000001": 20, "100000002": 10}, "4053": {"100000001": 20}, "4060": {"100000001": 20}},
         "mode": "none", "slot_pref": {"date": "2026-11-28", "time": "10:00"}})["id"]
 
 
@@ -59,18 +59,22 @@ for labels in ("plan", "new"):
     _, sa = ship(bid, "Самара")
     _, mo = ship(bid, "Москва")
     _, kg = ship(bid, "Калининград")
-    check(kg["status"] == "done" and kg["items"] == {"100000001": 16}, f"Калининград создан на 16: {kg['status']} {kg.get('error') or ''}")
-    check(any("матриц" in w and "создаю заявку" in w for w in kg.get("warn") or []), f"у Калининграда предупреждение: {kg.get('warn')}")
+    check(kg["status"] == "error" and kg.get("limit") == {"100000001": 16} and "16 из 20" in kg["error"],
+          f"Калининград: найдено 16 из 20: {kg.get('limit')} | {kg['error']}")
     check(mo["status"] == "done", f"Москва создана: {mo['status']}")
     check(kr["status"] == "error" and kr.get("limit") == {"100000001": 17, "100000002": 10},
           f"Краснодар остановлен с выбором: {kr['status']} {kr.get('limit')} | {kr['error']}")
     check(sa["status"] == "error" and not sa.get("limit") and "не принимает" in sa["error"] and "матриц" in sa["error"],
           f"Самара — понятная ошибка: {sa['error']}")
     n404 = sum(1 for c in MOCK.calls if c == "/v2/draft/supply/create")
-    check(n404 == 3, f"заявки: Москва, Калининград и попытка Самары; Краснодар вслепую не отправлялся: {n404}")
+    check(n404 == 1, f"заявки вслепую не отправлялись (только Москва): {n404}")
 
     A.api_batch_limit({"id": bid, "key": W.skey(kr), "labels": labels})
     wait(bid)
+    A.api_batch_limit({"id": bid, "key": W.skey(kg), "labels": labels})
+    wait(bid)
+    _, kg = ship(bid, "Калининград")
+    check(kg["status"] == "done" and kg["items"] == {"100000001": 16}, f"Калининград создан на 16: {kg['status']} {kg.get('error') or ''}")
     b, kr = ship(bid, "Краснодар")
     check(kr["status"] == "done", f"Краснодар создан после выбора: {kr['status']} {kr.get('error') or ''}")
     check(kr["items"] == {"100000001": 17, "100000002": 10}, f"состав заявки урезан: {kr['items']}")
