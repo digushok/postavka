@@ -1391,10 +1391,19 @@ async function askReplace(b, s) {
   const others = b.shipments.filter((x) => !x.cancelled && x !== s);
   const inBatch = new Set(others.map((x) => String(x.cluster_id)));
   const all = (APP.clusters || []).filter((c) => String(c.id) !== String(s.cluster_id));
-  const opt = (c) => `<option value="${esc(c.id)}">${esc(c.name)}</option>`;
+  // рекомендованный кластер — по спросу (3.12.0): кому этих товаров больше всего не хватает; выбор остаётся любой
+  let rec = null, recNote = "";
+  try {
+    const r = await api("/api/batch/recommend", { id: b.id, key: skey(s), clusters: (APP.clusters || []).map((c) => ({ id: c.id, name: c.name })) });
+    rec = (r.options || [])[0] || null;
+    recNote = rec ? `★ Рекомендую «${esc(rec.name)}»: по спросу ему не хватает ≈ ${fmt(rec.need)} шт этих товаров${rec.in_batch ? " (уже есть в партии)" : ""}` : esc(r.note || "");
+  } catch (e) { recNote = `Рекомендации нет: ${esc(e.message)}`; }
+  const recId = rec ? String(rec.id) : "";
+  const opt = (c) => `<option value="${esc(c.id)}"${String(c.id) === recId ? " selected" : ""}>${String(c.id) === recId ? "★ " : ""}${esc(c.name)}${String(c.id) === recId ? " — рекомендуется" : ""}</option>`;
   const ok = await confirmBox(`<h3>Озон не принимает поставку в «${esc(s.name)}»</h3>
     <p class="err-text">${esc(s.error || "Озон отказал")}</p>
     <p>Куда отправить эти товары (${s.boxes.length} кор., ${fmt(s.boxes.reduce((a, x) => a + x.qty, 0))} шт)?</p>
+    ${recNote ? `<p class="muted small">${recNote}</p>` : ""}
     <select id="replSel" style="width:100%">
       <optgroup label="Уже в этой партии — добавить к ней или отдельной заявкой">${all.filter((c) => inBatch.has(String(c.id))).map(opt).join("")}</optgroup>
       <optgroup label="Другие кластеры">${all.filter((c) => !inBatch.has(String(c.id))).map(opt).join("")}</optgroup>

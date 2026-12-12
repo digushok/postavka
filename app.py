@@ -564,6 +564,62 @@ def api_batch_replace(b):
     return _redo_shipment(b["id"], b["key"], cid, name, False)
 
 
+def replace_options(bt, key, clusters, plan_fn):
+    """Куда лучше отправить товары поставки, которую Озон не принял (3.12.0). «По спросу» считается заново на все
+    штуки этих товаров в партии, без этого кластера и без кластеров, куда Озон тоже не принял; из того, сколько
+    расчёт дал бы каждому кластеру, вычитается то, что уже едет туда в этой партии. Больше всего не хватает —
+    рекомендация. plan_fn(products, clusters, skip) — demand.plan. Возвращает [{id, name, short, need, in_batch}]."""
+    s = next((x for x in bt.get("shipments") or [] if W.skey(x) == key), None)
+    if s is None:
+        raise OzonError("Поставка не найдена")
+    skus = [k for k, q in (s.get("items") or {}).items() if int(q or 0) > 0]
+    if not skus:
+        return []
+    live = [x for x in bt["shipments"] if not x.get("cancelled") and x.get("status") != "merged"]
+    bad = {str(x["cluster_id"]) for x in live if x is s or (not x.get("order_id") and x.get("status") == "error")}
+    total = {k: sum(int((x.get("items") or {}).get(k) or 0) for x in live) for k in skus}
+    have = {}
+    for x in live:
+        if str(x["cluster_id"]) in bad:
+            continue
+        for k in skus:
+            have.setdefault(str(x["cluster_id"]), {})[k] = have.get(str(x["cluster_id"]), {}).get(k, 0) + int((x.get("items") or {}).get(k) or 0)
+    prods = {str(p["sku"]): p for p in bt.get("products") or []}
+    products = [{"sku": k, "qty": total[k], "box_size": (prods.get(k) or {}).get("box_size") or None,
+                 "name": (prods.get(k) or {}).get("short") or (prods.get(k) or {}).get("name") or k} for k in skus]
+    r = plan_fn(products, clusters, sorted(bad))
+    blocked = {str(c) for c in (r.get("blocked") or {})}
+    names = {str(c["id"]): c["name"] for c in clusters}
+    need = {}
+    for p in r.get("products") or []:
+        k = str(p.get("sku"))
+        for cid, q in (p.get("send") or {}).items():
+            cid = str(cid)
+            if cid in bad or cid in blocked or cid not in names:
+                continue
+            need[cid] = need.get(cid, 0) + max(0, int(q or 0) - (have.get(cid) or {}).get(k, 0))
+    in_batch = {str(x["cluster_id"]) for x in live if str(x["cluster_id"]) not in bad}
+    out = [{"id": cid, "name": names[cid], "need": n, "in_batch": cid in in_batch}
+           for cid, n in sorted(need.items(), key=lambda x: -x[1]) if n > 0]
+    return out[:3]
+
+
+def api_batch_recommend(b):
+    """Рекомендованный кластер для «Заменить кластер» — по спросу (база «Статистики Ozon»)."""
+    import demand as DM
+    pid = ST.get_profile()["id"]
+    bt = ST.load_batch(pid, b["id"])
+    if not bt:
+        raise OzonError("Нет такой партии")
+    prof = ST.get_profile()
+    try:
+        opts = replace_options(bt, b["key"], b.get("clusters") or [],
+                               lambda pr, cl, skip: DM.plan(prof, pr, cl, skip=skip))
+    except DM.DemandError as e:
+        return {"options": [], "note": f"Рекомендации нет: {e}"}
+    return {"options": opts, "note": "" if opts else "Рекомендации нет: по спросу всем кластерам этих товаров уже хватает"}
+
+
 def api_batch_add_supply(b):
     """Добавить в партию уже созданные в Озоне поставки по номеру заявки / поставки (несколько — через запятую)."""
     pid = ST.get_profile()["id"]
@@ -1699,7 +1755,7 @@ ROUTES = {
     "/api/batch/stop": api_batch_stop, "/api/batch/cancel": api_batch_cancel,
     "/api/batch/rebuild": api_batch_rebuild,
     "/api/batch/ack": api_batch_ack, "/api/matrix/import": api_matrix_import, "/api/batch/rename": api_batch_rename, "/api/product_label/upload": api_product_label_upload, "/api/batch/label_done": api_batch_label_done, "/api/batch/check_labels": api_batch_check_labels,
-    "/api/batch/relabel": api_batch_relabel, "/api/batch/replace": api_batch_replace, "/api/batch/retry": api_batch_retry, "/api/batch/limit": api_batch_limit, "/api/demand/status": api_demand_status, "/api/demand/settings": api_demand_settings, "/api/demand/plan": api_demand_plan, "/api/demand/groups": api_demand_groups, "/api/demand/bind": api_demand_bind, "/api/demand/top": api_demand_top, "/api/plan/overview": api_plan_overview, "/api/plan/run": api_plan_run, "/api/plan/lines": api_plan_lines, "/api/plan/lines/save": api_plan_lines_save, "/api/plan/status": api_plan_status, "/api/plan/hide": api_plan_hide, "/api/plan/manual": api_plan_manual, "/api/demand/newplan": api_demand_newplan, "/api/drafts": api_drafts, "/api/draft/save": api_draft_save, "/api/draft/load": api_draft_load, "/api/draft/delete": api_draft_delete, "/api/products/find_new": api_find_new, "/api/products/search": api_product_search, "/api/products/latest_kind": api_latest_kind, "/api/demand/recommend": api_demand_recommend, "/api/demand/categories": api_demand_categories, "/api/batch/delete": api_batch_delete,
+    "/api/batch/relabel": api_batch_relabel, "/api/batch/replace": api_batch_replace, "/api/batch/recommend": api_batch_recommend, "/api/batch/retry": api_batch_retry, "/api/batch/limit": api_batch_limit, "/api/demand/status": api_demand_status, "/api/demand/settings": api_demand_settings, "/api/demand/plan": api_demand_plan, "/api/demand/groups": api_demand_groups, "/api/demand/bind": api_demand_bind, "/api/demand/top": api_demand_top, "/api/plan/overview": api_plan_overview, "/api/plan/run": api_plan_run, "/api/plan/lines": api_plan_lines, "/api/plan/lines/save": api_plan_lines_save, "/api/plan/status": api_plan_status, "/api/plan/hide": api_plan_hide, "/api/plan/manual": api_plan_manual, "/api/demand/newplan": api_demand_newplan, "/api/drafts": api_drafts, "/api/draft/save": api_draft_save, "/api/draft/load": api_draft_load, "/api/draft/delete": api_draft_delete, "/api/products/find_new": api_find_new, "/api/products/search": api_product_search, "/api/products/latest_kind": api_latest_kind, "/api/demand/recommend": api_demand_recommend, "/api/demand/categories": api_demand_categories, "/api/batch/delete": api_batch_delete,
     "/api/export": api_export, "/api/import": api_import,
     "/api/legacy/find": api_legacy_find, "/api/legacy/import": api_legacy_import, "/api/batch/sync": api_batch_sync, "/api/open": api_open_folder,
 }
