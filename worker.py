@@ -28,9 +28,14 @@ WAIT_NO_SLOTS = 5 * 60       # сколько ещё ждать слотов п�
 RUNNING = {}                 # batch_id -> (thread, stop_event)
 _save_lock = threading.Lock()
 
+# Причины «нет в матрице кластера»: в кабинете Озона такая поставка создаётся с жёлтым предупреждением,
+# поэтому программа не останавливается, а пробует создать заявку (3.11.1). Не примет — понятная ошибка.
+MATRIX_REASONS = {"NOT_AVAILABLE_MATRIX", "PARTIAL_MATRIX_AVAILABLE"}
+
 REASONS = {
     "NOT_AVAILABLE_CLUSTERS": "Озон не принимает поставки в этот кластер через выбранную точку отгрузки",
-    "NOT_AVAILABLE_MATRIX": "этих товаров нет в матрице кластера — Озон сейчас не принимает их туда",
+    "NOT_AVAILABLE_MATRIX": "этих товаров нет в матрице кластера",
+    "PARTIAL_MATRIX_AVAILABLE": "части товаров нет в матрице кластера",
     "CAN_NOT_CREATE_DRAFT": "Озон не смог создать черновик",
     "TIMESLOT_NOT_AVAILABLE": "таймслот успели занять (Озон отдал его другому продавцу)",
     "DRAFT_DOES_NOT_EXIST": "черновик устарел",
@@ -100,7 +105,7 @@ def apply_replacement(batch, key, cluster_id, cluster_name, retry=False):
         s.update({"cluster_id": cluster_id, "cluster_name": cluster_name, "name": cluster_name, "key": new_key,
                   "status": "new", "error": None})
     for f in ("draft_id", "draft_at", "slots", "slots_at", "storage_wh", "ozon_cluster_name", "tried_slots",
-              "excluded", "actual_cluster", "mismatch"):
+              "excluded", "actual_cluster", "mismatch", "matrix_warn"):
         s.pop(f, None)
     note = "Повторная попытка" if retry else f"Кластер заменён: «{old_name}» → «{cluster_name}»"
     s.setdefault("warn", []).append(note)
@@ -154,7 +159,7 @@ def apply_limit(batch, key, labels):
     if not items:
         raise OzonError("Озон не пускает в этот кластер ни одной штуки")
     s["items"], s["boxes"] = items, boxes
-    for f in ("limit", "limit_reason", "draft_id", "draft_at", "slots", "slots_at", "storage_wh", "tried_slots"):
+    for f in ("limit", "limit_reason", "draft_id", "draft_at", "slots", "slots_at", "storage_wh", "tried_slots", "matrix_warn"):
         s.pop(f, None)
     s.update({"status": "new", "error": None})
     note = (f"Озон пустил не всё: {', '.join(parts)} — заявка и грузоместа на {sum(items.values())} шт; "
@@ -271,6 +276,7 @@ class Run:
         Без этой проверки заявка падает с 404 «can't find available warehouse scoring result»."""
         whs = (cl or {}).get("warehouses") or []
         state = lambda w: str((w.get("availability_status") or {}).get("state") or "").upper()  # noqa: E731
+        s.pop("matrix_warn", None)
         if not whs or any(state(w) == "FULL_AVAILABLE" for w in whs):
             return
         planned = {str(k): int(v) for k, v in s["items"].items() if int(v) > 0}
@@ -288,6 +294,18 @@ class Run:
         except OzonError as e:
             self.log(f"Не удалось узнать, сколько Озон пускает в кластер: {e}", s, "warn")
         where = f"«{s.get('ozon_cluster_name') or s['name']}»"
+        codes = {r for r in reasons if r and r not in ("UNSPECIFIED", "NO_REASON")}
+        if allowed and all(allowed.get(k, 0) >= q for k, q in planned.items()):
+            return                                    # по составу Озон пускает всё — создаём как есть
+        if (not allowed or not any(allowed.values())) and codes and codes <= MATRIX_REASONS:
+            # Только «нет в матрице» — в кабинете такая поставка создаётся с предупреждением. Пробуем.
+            msg = (f"Озон предупреждает: в кластере {where} {reason or 'товаров нет в матрице кластера'}. "
+                   f"Как в кабинете — создаю заявку на всё ({sum(planned.values())} шт)")
+            s["matrix_warn"] = msg
+            if msg not in (s.get("warn") or []):
+                s.setdefault("warn", []).append(msg)
+            self.log(msg, s, "warn")
+            return
         if not allowed or not any(allowed.values()):
             raise OzonError(f"Озон не принимает эти товары в кластер {where}"
                             + (f": {reason}" if reason else "")
@@ -489,6 +507,8 @@ class Run:
         try:
             order_id = self.submit_supply(s["draft_id"], "CROSSDOCK", [s], None, s)
         except OzonError as e:
+            if getattr(e, "matrix", False):
+                raise
             if self.no_slot_mode():
                 raise OzonError(f"Заявку без таймслота Озон не принял: {e}")
             raise OzonError(f"{self.no_slots_text()}. Заявку без таймслота Озон тоже не принял: {e}")
@@ -504,6 +524,23 @@ class Run:
         """Отправляет заявку и ждёт её номер. Перед отправкой в holder (поставка или общая заявка) пишется
         «submitting»: если программу остановят, пока Озон создаёт заявку, при «Продолжить» программа
         сначала спросит Озон о судьбе этой заявки (recover_submits), а не создаст вторую."""
+        try:
+            return self._submit_supply(draft_id, supply_type, ships, slot, holder)
+        except OzonError as e:
+            warned = holder.get("matrix_warn") if "name" in holder else None
+            refused = getattr(e, "codes", None) or (e.status and 400 <= int(e.status) < 500 and e.status != 429)
+            if not warned or not refused or "TIMESLOT_NOT_AVAILABLE" in getattr(e, "codes", ()):
+                raise                             # нет ответа Озона / занятый слот — как раньше
+            where = f"«{holder.get('ozon_cluster_name') or holder['name']}»"
+            err = OzonError(f"Озон не принимает эти товары в кластер {where}: этих товаров нет в матрице кластера "
+                            f"(заявку пробовали создать, ответ Озона: {e}). "
+                            "Отправьте их в другой кластер или добавьте к другой поставке",
+                            status=e.status, path=e.path, body=e.body)
+            err.codes = getattr(e, "codes", ())
+            err.matrix = True
+            raise err
+
+    def _submit_supply(self, draft_id, supply_type, ships, slot, holder):
         body = {"draft_id": draft_id, "selected_cluster_warehouses": self.cluster_wh(ships),
                 "supply_type": supply_type}
         if slot:                         # без слота — заявка «без таймслота», слот выбирается в кабинете
