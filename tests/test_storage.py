@@ -76,3 +76,33 @@ def test_latest_kind_cards():
     assert [x["variant"] for x in r["cards"]] == ["32 ГБ", "64 ГБ", "128 ГБ"]
     assert [x["sku"] for x in A.latest_kind_cards("flash", cards)["cards"]] == ["20"]
     assert A.latest_kind_cards("flash", cards[:4]) == {"day": None, "cards": []}
+
+
+def test_search_products_by_offer_id(monkeypatch, tmp_path):
+    import sqlite3
+    import app as A
+    import demand as DM
+    db = tmp_path / "ozon.db"
+    c = sqlite3.connect(db)
+    c.execute("CREATE TABLE dim_product (shop TEXT, sku INTEGER, name TEXT, offer_id TEXT, created_at TEXT)")
+    c.executemany("INSERT INTO dim_product VALUES (?,?,?,?,?)", [
+        ("M1", 501, "Геймпад беспроводной", "GP-01", "2026-10-01"),
+        ("M1", 502, "Камера Wi-Fi", "CAM-7", "2026-10-02"),
+        ("M2", 900, "Чужой геймпад", "GP-01", "2026-10-01")])
+    c.commit(); c.close()
+    monkeypatch.setattr(DM, "pick_shop", lambda path, p: ("M1", []))
+
+    class Fake:
+        def post(self, path, body):
+            assert path == "/v3/product/info/list"
+            return {"items": [{"sku": 777, "name": "Регистратор", "offer_id": "gp-01x", "id": i} for i in body["product_id"]]}
+    monkeypatch.setattr(A, "client", lambda: Fake())
+    monkeypatch.setattr(A, "_ozon_offers", lambda pid: [(10, "GP-01"), (11, "GP-01X"), (12, "ZZ")])
+    prof = {"id": "p", "ozon_data_db": str(db), "products": {"300": {"offer_id": "gp-01-old", "name": "Старый"}}}
+    r = A.search_products(prof, "gp-01")
+    assert [x["sku"] for x in r] == ["501", "300", "777"]        # точный артикул — первым; чужой магазин не попал
+    assert r[0] == {"sku": "501", "name": "Геймпад беспроводной", "offer_id": "GP-01"}
+    assert [x["sku"] for x in A.search_products(prof, "камера")] == ["502"]
+    assert A.search_products(prof, "g") == []                        # слишком коротко
+    monkeypatch.setattr(A, "_ozon_offers", lambda pid: (_ for _ in ()).throw(OSError("нет связи")))
+    assert [x["sku"] for x in A.search_products(prof, "gp-01")] == ["501", "300"]

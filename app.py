@@ -1176,6 +1176,100 @@ def recent_cards(limit=400):
     return out
 
 
+OFFERS_CACHE = {}          # {id магазина: (время, [(product_id, offer_id)])} — список карточек Озона для поиска по артикулу
+OFFERS_TTL = 600
+
+
+def _ozon_offers(pid):
+    """Все карточки магазина в Озоне: [(product_id, offer_id)] — кэш на 10 минут (поиск по артикулу при вводе)."""
+    hit = OFFERS_CACHE.get(pid)
+    if hit and time.time() - hit[0] < OFFERS_TTL:
+        return hit[1]
+    c = client()
+    out, last = [], ""
+    for _ in range(30):
+        r = (c.post("/v3/product/list", {"filter": {"visibility": "ALL"}, "last_id": last, "limit": 1000})
+             .get("result") or {})
+        part = [(int(x["product_id"]), str(x.get("offer_id") or "")) for x in r.get("items") or [] if x.get("product_id")]
+        out += part
+        last = r.get("last_id") or ""
+        if len(part) < 1000 or not last:
+            break
+    OFFERS_CACHE[pid] = (time.time(), out)
+    return out
+
+
+def _db_products(profile, q, limit=60):
+    """Справочник товаров «Статистики Ozon» (dim_product): совпадение q в артикуле, названии или SKU."""
+    import demand as DM
+    try:
+        path = DM.db_path(profile)
+        shop, _ = DM.pick_shop(path, profile)
+        c = DM.connect(path)
+    except Exception:
+        return []
+    try:
+        if not DM._columns(c, "dim_product") >= {"sku", "name", "offer_id"}:
+            return []
+        rows = c.execute("SELECT sku, name, offer_id FROM dim_product WHERE shop = ? AND sku IS NOT NULL",
+                         (shop,)).fetchall()
+    except Exception:
+        return []
+    finally:
+        c.close()
+    low = lambda v: str(v or "").lower().replace("ё", "е")      # LOWER в SQLite не знает кириллицы
+    hit = [r for r in rows if q in low(r[2]) or q in low(r[1]) or q in str(r[0])]
+    return [{"sku": str(s), "name": n or "", "offer_id": o or ""} for s, n, o in hit[:limit]]
+
+
+def _search_rank(x, q):
+    o, n = str(x.get("offer_id") or "").lower(), str(x.get("name") or "").lower()
+    if o == q or x["sku"] == q:
+        return 0
+    if o.startswith(q) or x["sku"].startswith(q):
+        return 1
+    if q in o:
+        return 2
+    return 3
+
+
+def search_products(profile, q, limit=15, ozon=True):
+    """Товары магазина по артикулу продавца (offer_id), названию или SKU: [{sku, name, offer_id}].
+    Ищет в товарах магазина программы, в справочнике «Статистики Ozon» и в Озоне (если доступен)."""
+    q = str(q or "").strip().lower().replace("ё", "е")
+    if len(q) < 2:
+        return []
+    found = {}
+    def add(x):
+        if x.get("sku") and str(x["sku"]) not in found:
+            found[str(x["sku"])] = {"sku": str(x["sku"]), "name": x.get("name") or "", "offer_id": x.get("offer_id") or ""}
+    for sku, v in ((profile or {}).get("products") or {}).items():
+        o, n = str(v.get("offer_id") or "").lower(), str(v.get("name") or "").lower().replace("ё", "е")
+        if q in o or q in n or q in str(sku):
+            add({"sku": sku, "name": v.get("name"), "offer_id": v.get("offer_id")})
+    for x in _db_products(profile, q):
+        add(x)
+    if ozon:
+        try:
+            known = {x["offer_id"].lower() for x in found.values()}
+            ids = [i for i, o in _ozon_offers((profile or {}).get("id")) if q in o.lower() and o.lower() not in known]
+            ids.sort(key=lambda i: -i)                         # свежие карточки — первыми
+            if ids[:20]:
+                r = client().post("/v3/product/info/list", {"product_id": ids[:20]})
+                for it in r.get("items") or []:
+                    sku = it.get("sku") or next((s.get("sku") for s in it.get("sources") or [] if s.get("sku")), None)
+                    if sku:
+                        add({"sku": sku, "name": it.get("name"), "offer_id": it.get("offer_id")})
+        except Exception:
+            pass                                               # нет связи с Озоном — что нашлось локально
+    return sorted(found.values(), key=lambda x: (_search_rank(x, q), x["offer_id"].lower(), x["sku"]))[:limit]
+
+
+def api_product_search(b):
+    """Поле SKU шага 1: поиск товара по артикулу продавца (или названию) — подсказки и подстановка SKU."""
+    return {"items": search_products(ST.get_profile(), b.get("q"), ozon=b.get("ozon", True) is not False)}
+
+
 def _tokens(name):
     import newbatch as NB
     s = NB.VOL.sub(" ", str(name or "").lower().replace("ё", "е"))
@@ -1590,7 +1684,7 @@ ROUTES = {
     "/api/batch/stop": api_batch_stop, "/api/batch/cancel": api_batch_cancel,
     "/api/batch/rebuild": api_batch_rebuild,
     "/api/batch/ack": api_batch_ack, "/api/matrix/import": api_matrix_import, "/api/batch/rename": api_batch_rename, "/api/product_label/upload": api_product_label_upload, "/api/batch/label_done": api_batch_label_done, "/api/batch/check_labels": api_batch_check_labels,
-    "/api/batch/relabel": api_batch_relabel, "/api/batch/replace": api_batch_replace, "/api/batch/retry": api_batch_retry, "/api/batch/limit": api_batch_limit, "/api/demand/status": api_demand_status, "/api/demand/settings": api_demand_settings, "/api/demand/plan": api_demand_plan, "/api/demand/groups": api_demand_groups, "/api/demand/bind": api_demand_bind, "/api/demand/top": api_demand_top, "/api/plan/overview": api_plan_overview, "/api/plan/run": api_plan_run, "/api/plan/lines": api_plan_lines, "/api/plan/lines/save": api_plan_lines_save, "/api/plan/status": api_plan_status, "/api/plan/hide": api_plan_hide, "/api/plan/manual": api_plan_manual, "/api/demand/newplan": api_demand_newplan, "/api/drafts": api_drafts, "/api/draft/save": api_draft_save, "/api/draft/load": api_draft_load, "/api/draft/delete": api_draft_delete, "/api/products/find_new": api_find_new, "/api/products/latest_kind": api_latest_kind, "/api/demand/recommend": api_demand_recommend, "/api/demand/categories": api_demand_categories, "/api/batch/delete": api_batch_delete,
+    "/api/batch/relabel": api_batch_relabel, "/api/batch/replace": api_batch_replace, "/api/batch/retry": api_batch_retry, "/api/batch/limit": api_batch_limit, "/api/demand/status": api_demand_status, "/api/demand/settings": api_demand_settings, "/api/demand/plan": api_demand_plan, "/api/demand/groups": api_demand_groups, "/api/demand/bind": api_demand_bind, "/api/demand/top": api_demand_top, "/api/plan/overview": api_plan_overview, "/api/plan/run": api_plan_run, "/api/plan/lines": api_plan_lines, "/api/plan/lines/save": api_plan_lines_save, "/api/plan/status": api_plan_status, "/api/plan/hide": api_plan_hide, "/api/plan/manual": api_plan_manual, "/api/demand/newplan": api_demand_newplan, "/api/drafts": api_drafts, "/api/draft/save": api_draft_save, "/api/draft/load": api_draft_load, "/api/draft/delete": api_draft_delete, "/api/products/find_new": api_find_new, "/api/products/search": api_product_search, "/api/products/latest_kind": api_latest_kind, "/api/demand/recommend": api_demand_recommend, "/api/demand/categories": api_demand_categories, "/api/batch/delete": api_batch_delete,
     "/api/export": api_export, "/api/import": api_import,
     "/api/legacy/find": api_legacy_find, "/api/legacy/import": api_legacy_import, "/api/batch/sync": api_batch_sync, "/api/open": api_open_folder,
 }

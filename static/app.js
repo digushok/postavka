@@ -227,7 +227,7 @@ function renderProducts() {
     const name = p.name || s.name || "";
     const subs = (buyBoxes(p) ? 1 : 0) + (recOf(p) ? 1 : 0);
     return `<tr data-i="${i}"${subs ? ` class="sub${subs}"` : ""}>
-      <td data-l="SKU Ozon"><input class="p-sku" value="${isTmp(p.sku) ? "" : esc(p.sku)}" placeholder="SKU" inputmode="numeric"></td>
+      <td data-l="SKU Ozon"><input class="p-sku" value="${isTmp(p.sku) ? "" : esc(p.sku)}" placeholder="SKU или артикул"></td>
       <td class="full"><div class="pname" title="${esc(name)}">${name ? esc(name) : isTmp(p.sku) ? '<span class="muted">новая карточка — впишите SKU, когда создадите</span>' : (p.sku ? '<span class="muted">—</span>' : "")}${p.lookupErr ? ` <span class="err-text">${esc(p.lookupErr)}</span>` : ""}</div></td>
       <td data-l="Коротко"><input class="p-short" value="${esc(p.short || "")}" placeholder="${esc(shortGuess(name))}"></td>
       <td data-l="В коробке, шт"><input class="p-box" type="number" min="0" value="${p.box_size || ""}" placeholder="—"></td>
@@ -302,7 +302,14 @@ $("#prodTable").addEventListener("change", async (e) => {
   const p = D.products[+tr.dataset.i];
   const t = e.target;
   if (t.classList.contains("p-sku")) {
-    setSku(p, t.value.trim());
+    let v = t.value.trim();
+    if (v && !/^\d+$/.test(v)) {                    // вписали артикул продавца — найти его SKU
+      const r = await api("/api/products/search", { q: v }).catch(() => ({ items: [] }));
+      const hit = (r.items || []).filter((x) => (x.offer_id || "").toLowerCase() === v.toLowerCase());
+      if (hit.length === 1) v = hit[0].sku;
+      else { toast(hit.length ? `Артикул «${v}» у нескольких товаров — выберите из списка` : `Артикул «${v}» не найден в магазине`, true); t.value = isTmp(p.sku) ? "" : p.sku; return; }
+    }
+    setSku(p, v);
     const s = APP.profile.products[p.sku];
     if (s) { p.short = p.short || s.short || ""; p.box_size = s.box_size || p.box_size; p.multiple = s.multiple ?? p.multiple; p.name = s.name || ""; }
     renderProducts(); await lookup([p]);
@@ -2181,25 +2188,52 @@ if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catc
 })();
 
 /* ---- подсказка SKU в шаге 1: самые продаваемые за 30 дней (без карт памяти и флешек) ---- */
-const SKU_TOP = { items: null, at: 0, busy: null };
+const SKU_FIND = { q: "", items: [], timer: null, seq: 0 };
+// кэш — по магазину: сменили магазин сверху — подсказки только его товаров
+const SKU_TOP = { items: null, at: 0, busy: null, pid: null };
 async function skuTop() {
+  const pid = APP.profile && APP.profile.id;
+  if (SKU_TOP.pid !== pid) { SKU_TOP.items = null; SKU_TOP.busy = null; SKU_TOP.pid = pid; SKU_FIND.q = ""; SKU_FIND.items = []; }
   if (SKU_TOP.items && Date.now() - SKU_TOP.at < 10 * 60000) return SKU_TOP.items;
-  if (!SKU_TOP.busy) SKU_TOP.busy = api("/api/demand/top", {}).then((r) => { SKU_TOP.items = r.items || []; SKU_TOP.at = Date.now(); return SKU_TOP.items; })
-    .catch(() => []).finally(() => { SKU_TOP.busy = null; });
+  if (!SKU_TOP.busy) {
+    const busy = api("/api/demand/top", {}).then((r) => {
+      if (SKU_TOP.pid !== pid) return [];                       // пока ждали — магазин сменили
+      SKU_TOP.items = r.items || []; SKU_TOP.at = Date.now(); return SKU_TOP.items;
+    }).catch(() => []).finally(() => { if (SKU_TOP.busy === busy) SKU_TOP.busy = null; });
+    SKU_TOP.busy = busy;
+  }
   return SKU_TOP.busy;
 }
 let skuPop = null;
 function skuPopHide() { if (skuPop) { skuPop.remove(); skuPop = null; } }
-async function skuPopShow(inp) {
+// поиск по артикулу продавца (и названию) — товары магазина, «Статистика Ozon» и Озон; ответы по последнему вводу
+function skuFind(inp) {
+  const q = inp.value.trim();
+  clearTimeout(SKU_FIND.timer);
+  if (q.length < 2 || q === SKU_FIND.q) return;
+  SKU_FIND.timer = setTimeout(async () => {
+    const n = ++SKU_FIND.seq, pid = APP.profile && APP.profile.id;
+    const r = await api("/api/products/search", { q }).catch(() => ({ items: [] }));
+    if (n !== SKU_FIND.seq || pid !== (APP.profile && APP.profile.id)) return;
+    SKU_FIND.q = q; SKU_FIND.items = r.items || [];
+    if (document.activeElement === inp && inp.value.trim() === q) skuPopShow(inp, true);
+  }, 300);
+}
+const skuItem = (x, i, right) => `<div class="sku-it" data-i="${i}" data-sku="${esc(x.sku)}"><b>${esc(x.sku)}</b> <span class="nm">${x.offer_id ? `<span class="muted">${esc(x.offer_id)}</span> · ` : ""}${esc(x.name || "")}</span><span class="muted small">${right}</span></div>`;
+async function skuPopShow(inp, found) {
+  if (!found) skuFind(inp);
   const all = await skuTop();
   if (document.activeElement !== inp) return;
   const used = new Set(D.products.map((p) => String(p.sku)));
   const q = inp.value.trim().toLowerCase();
-  const xs = all.filter((x) => !used.has(x.sku) && (!q || x.sku.startsWith(q) || (x.name || "").toLowerCase().includes(q) || (x.offer_id || "").toLowerCase().includes(q))).slice(0, 15);
-  if (!xs.length) return skuPopHide();
+  const fs = q.length >= 2 && SKU_FIND.q.toLowerCase() === q ? SKU_FIND.items.filter((x) => !used.has(x.sku)) : [];
+  const fset = new Set(fs.map((x) => x.sku));
+  const xs = all.filter((x) => !used.has(x.sku) && !fset.has(x.sku) && (!q || x.sku.startsWith(q) || (x.name || "").toLowerCase().includes(q) || (x.offer_id || "").toLowerCase().includes(q))).slice(0, 15);
+  if (!xs.length && !fs.length) return skuPopHide();
   if (!skuPop) { skuPop = document.createElement("div"); skuPop.className = "sku-pop"; document.body.appendChild(skuPop); }
   skuPop.inp = inp; skuPop.sel = -1;
-  skuPop.innerHTML = `<div class="sku-pop-h muted small">Чаще всего продавались за 30 дней (без карт памяти и флешек)</div>` + xs.map((x, i) => `<div class="sku-it" data-i="${i}" data-sku="${esc(x.sku)}"><b>${esc(x.sku)}</b> <span class="nm">${esc(x.name || x.offer_id || "")}</span><span class="muted small">${fmt(x.units)} шт</span></div>`).join("");
+  skuPop.innerHTML = (fs.length ? `<div class="sku-pop-h muted small">Найдено по артикулу и названию</div>` + fs.map((x, i) => skuItem(x, i, "")).join("") : "")
+    + (xs.length ? `<div class="sku-pop-h muted small">Чаще всего продавались за 30 дней (без карт памяти и флешек)</div>` + xs.map((x, i) => skuItem(x, fs.length + i, `${fmt(x.units)} шт`)).join("") : "");
   const r = inp.getBoundingClientRect();
   skuPop.style.left = `${r.left + window.scrollX}px`; skuPop.style.top = `${r.bottom + window.scrollY + 4}px`;
 }
