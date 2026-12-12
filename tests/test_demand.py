@@ -449,6 +449,9 @@ def test_recommend_days_by_category():
                     today=TODAY, path=path)["products"][0]
         assert p["qty"] == r["qty"]
         assert DM.recommend(prof, ["~64 ГБ", ""], CL, rules={}, today=TODAY, path=path) == {}
+        # товар в продаже — рекомендация действует сразу; без заказов — только подсказка (sold=False)
+        assert r["sold"] is True
+        assert DM.recommend(prof, ["1000000999"], CL, rules={}, today=TODAY, path=path)["1000000999"]["sold"] is False
 
 
 def test_recommend_rules_check():

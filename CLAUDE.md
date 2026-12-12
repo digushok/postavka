@@ -75,7 +75,7 @@
   (`stock_known`), `load_sku(asof=)`. Возвраты — `returns_share`: товар → `returns_by_kind` (`returns_kind`, birshop —
   `SHOP_RETURNS`) → `returns_factor`. Тесты — `tests/test_demand_stock.py`.
 - Рекомендованное количество в шаге 1 (3.1.0): `demand.recommend` = «По спросу» на N дней, N — `rec_days_by_cat` по категории
-  (`dim_product`+`dim_category.type_name`, иначе `category_of` по названию) или `rec_days`; `/api/demand/recommend`, `recHtml`/`loadRecs`.
+  (`dim_product`+`dim_category.type_name`, иначе `category_of` по названию) или `rec_days`; `/api/demand/recommend`, `recHtml`/`loadRecs`. С 3.13.0 рекомендация товара в продаже (`sold` от `plan_sku`) действует сама: `applyRecs` ставит `p.qty`, `p.auto` (поле пустое, число серым), своё число — `ownQty`/`p.own`; `autoDist` — «По спросу» под «Закуплено» без окна (`applyDemand(…, quiet)`), только когда все товары шага 1 в продаже.
   «Новая партия» — последние карточки вида: `/api/products/latest_kind` (`latest_kind_cards`, без Озона — `db_recent_cards`), `ndLatest`.
 - Черновики формы на сервере: `storage.*_draft`, `/api/drafts`, `/api/draft/*`; у формы `D.draft_id` — автосохранение (`syncDraft`).
   Дальше по плану: мониторинг после запуска и бэктест.
