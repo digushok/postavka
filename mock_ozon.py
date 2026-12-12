@@ -278,6 +278,46 @@ class MockOzon:
                         "timeslot": slot})
         return {"orders": out}
 
+    # ---- таймслот созданной заявки («Заполнить таймслоты»)
+    def _order_slots(self, o):
+        cl = self.supplies[o["supplies"][0]]["cluster"] if o["supplies"] else 0
+        if cl in getattr(self, "no_slots", set()):
+            return []
+        rnd = random.Random(cl * 7 + 1)
+        taken = getattr(self, "slots_taken", set())
+        return [s for s in self.base_slots if rnd.random() > 0.15 and (o["order_id"], s[0]) not in taken]
+
+    def m_v2_supply_order_timeslot_list(self, b):
+        o = self.orders[int(b["order_id"])]
+        if o["state"] in ("CANCELLED", "COMPLETED"):
+            return {"timeslot_change_forbidden": {"error_reasons": ["INVALID_ORDER_STATE"]}}
+        return {"timeslots_info": {"timeslots": [{"from": f, "to": t} for f, t in self._order_slots(o)],
+                                   "timezone": {"iana_name": "Europe/Moscow", "offset": 10800},
+                                   "limitations": {"changes_count": 0, "changes_limit": 3}}}
+
+    def m_v1_supply_order_timeslot_update(self, b):
+        o = self.orders[int(b["supply_order_id"])]
+        ts = b["timeslot"]
+        op = f"ts-{self._id()}"
+        k = (o["order_id"], ts["from"])
+        if k in getattr(self, "slots_steal", set()):     # слот «успели занять», пока выбирали
+            self.slots_steal.discard(k)
+            self.slots_taken = getattr(self, "slots_taken", set()) | {k}
+            self.ops[op] = {"status": "STATUS_ERROR", "errors": ["OUT_OF_ALLOWED_RANGE"], "polls": 0}
+            return {"operation_id": op, "errors": []}
+        if [ts["from"], ts["to"]] not in [list(x) for x in self._order_slots(o)]:
+            return {"errors": ["OUT_OF_ALLOWED_RANGE"]}
+        o["timeslot"] = {"from_in_timezone": ts["from"], "to_in_timezone": ts["to"]}
+        self.ops[op] = {"status": "STATUS_SUCCESS", "errors": [], "polls": 0}
+        return {"operation_id": op, "errors": []}
+
+    def m_v1_supply_order_timeslot_status(self, b):
+        op = self.ops[b["operation_id"]]
+        op["polls"] += 1
+        if op["polls"] < 2:
+            return {"status": "STATUS_IN_PROGRESS"}
+        return {"status": op["status"], "errors": op["errors"]}
+
     # ---- грузоместа
     def m_v1_cargoes_create(self, b):
         sup = self.supplies[int(b["supply_id"])]

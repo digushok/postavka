@@ -27,7 +27,11 @@
   `RELAYOUT` (свои коробки и состав: «Изменить» — добавить/убрать товар, `_new_products` в app.py), `NEWSUP` («+ Новая поставка»,
   `add_new_supply`, `want_noslot`) — разбираются в `take_replacements`.
   Без таймслота — фоновая `start_slot_watch` (раз в минуту `slot_watch_tick`, по поставке раз в `SLOT_CHECK_EVERY` = 10 мин
-  `pull_slots`: таймслот из `/v3/supply-order/get` → `orders[].timeslot.timeslot`, 3.4.0). Состояние партии — `batch.json`, сохраняется после каждого шага.
+  `pull_slots`: таймслот из `/v3/supply-order/get` → `orders[].timeslot.timeslot`, 3.4.0).
+  «Заполнить таймслоты» (3.11.0): `fill_options` (`/v2/supply-order/timeslot/list` каждой заявки без слота), `start_fill_slots` →
+  `_fill_job` в фоне (`FILLING`, `plan_fill`: auto — `choose_for_city`, pick — выбранный/`nearest_to`; `/v1/supply-order/timeslot/update`
+  + `/status`), итог — `s.slot`/`s.slot_fill_error`, `b.slot_fill`; `/api/batch/slots_options`, `/api/batch/slots_fill`, `askFillSlots`.
+  Сценарий — `tools/scenarios/fill_slots.py`. Методы на настоящем Озоне не проверены. Состояние партии — `batch.json`, сохраняется после каждого шага.
 - `planner.py` — распределение по долям, коробки (`build_boxes`, раскладка `parse_layout` «10×24+14+10»).
 - `labels.py` — файлы этикеток, «По товарам» (штрихкоды, «Грузоместа» с «N шт», `_cargo_row`/`_stamp_qty`), проверка.
 - `storage.py` — данные: магазины, партии, отметки «Готово» (`labels_done.json`), этикетки товаров.

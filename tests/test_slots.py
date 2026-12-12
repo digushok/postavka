@@ -49,3 +49,23 @@ class TestPerCity(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ---- «Заполнить таймслоты» после создания (3.11.0)
+def test_plan_fill_auto_and_pick():
+    import worker as W
+    a = ["2026-12-15T10:00:00Z", "2026-12-15T11:00:00Z"]
+    b = ["2026-12-15T14:00:00Z", "2026-12-15T15:00:00Z"]
+    c = ["2026-12-16T10:00:00Z", "2026-12-16T11:00:00Z"]
+    data = {"1": {"slots": [a, b, c]}, "2": {"slots": [b, c]}, "3": {"slots": [], "why": "нет"}}
+    auto = W.plan_fill(data, "auto", {"date": "2026-12-15", "time": "10:00"})
+    assert auto == {"1": a, "2": b}            # желаемый день важнее времени; без слотов — не в плане
+    pick = W.plan_fill(data, "pick", slot=a)
+    assert pick == {"1": a, "2": b}            # где выбранного нет — ближайший к нему (позже, а не раньше)
+
+
+def test_slot_reason_text():
+    import worker as W
+    assert W._reason(["UNSPECIFIED"]) == ""
+    assert "лимит" in W._reason(["UPDATE_TIMESLOT_ERROR_LIMIT_OF_CHANGING_TIMESLOT_EXCEEDED"])
+    assert "срок" in W._reason(["SET_TIMESLOT_DEADLINE_EXCEED"])

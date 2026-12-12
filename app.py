@@ -463,6 +463,9 @@ def api_batch_create(b):
 def _batch_view(pid, b):
     b = dict(b)
     b["running"] = W.is_running(b["id"])
+    f = W.FILLING.get(b["id"])
+    if f and W.filling(b["id"]):
+        b["filling"] = {"done": f["done"], "total": f["total"]}
     b["labels_done"] = ST.load_labels_done(pid, b["id"])
     b["barcodes"] = _barcodes_view(pid, b)
     return b
@@ -479,7 +482,7 @@ def api_batches(_):
                     "cities": len([s for s in ships if not s.get("cancelled")]),
                     "boxes": sum(len(s["boxes"]) for s in ships if not s.get("cancelled")),
                     "done": len([s for s in ships if s["status"] == "done"]),
-                    "slot": b.get("chosen_slot_human"), "running": W.is_running(b["id"]),
+                    "slot": b.get("chosen_slot_human"), "running": W.is_running(b["id"]) or W.filling(b["id"]),
                     "demo": b.get("demo"),
                     "api_log": os.path.isfile(os.path.join(ST.batch_dir(pid, b["id"]), "api.log")),
                     "labels": len(b.get("groups") or []) if b.get("files") else 0,
@@ -516,6 +519,18 @@ def api_batch_slot(b):
                                      "msg": f"Выбран таймслот {S.human(b['slot'])}", "lvl": "info"})
     ST.save_batch(pid, bt)
     W.start(pid, b["id"])
+    return {"ok": True}
+
+
+def api_batch_slots_options(b):
+    """«Заполнить таймслоты»: свободные слоты каждой заявки партии без таймслота."""
+    pid = ST.get_profile()["id"]
+    return W.fill_options(pid, b["id"])
+
+
+def api_batch_slots_fill(b):
+    pid = ST.get_profile()["id"]
+    W.start_fill_slots(pid, b["id"], b.get("mode") or "auto", b.get("pref"), b.get("slot"))
     return {"ok": True}
 
 
@@ -1679,7 +1694,7 @@ ROUTES = {
     "/api/check": api_check, "/api/clusters": api_clusters, "/api/dropoff": api_dropoff,
     "/api/dropoff/resolve": api_dropoff_resolve, "/api/dropoff/fav": api_dropoff_fav,
     "/api/products": api_products, "/api/plan": api_plan, "/api/batch/create": api_batch_create, "/api/batches": api_batches,
-    "/api/batch": api_batch, "/api/batch/slot": api_batch_slot, "/api/batch/resume": api_batch_resume, "/api/batch/add_supply": api_batch_add_supply, "/api/batch/merge": api_batch_merge, "/api/batch/relayout": api_batch_relayout,
+    "/api/batch": api_batch, "/api/batch/slot": api_batch_slot, "/api/batch/resume": api_batch_resume, "/api/batch/slots_options": api_batch_slots_options, "/api/batch/slots_fill": api_batch_slots_fill, "/api/batch/add_supply": api_batch_add_supply, "/api/batch/merge": api_batch_merge, "/api/batch/relayout": api_batch_relayout,
     "/api/batch/new_supply": api_batch_new_supply,
     "/api/batch/stop": api_batch_stop, "/api/batch/cancel": api_batch_cancel,
     "/api/batch/rebuild": api_batch_rebuild,
