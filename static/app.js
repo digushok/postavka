@@ -242,23 +242,26 @@ let REC = {};
 const REC_PEND = new Set();
 const recKey = (p) => `${p.sku}|${p.box_size || 0}|${p.multiple ? 1 : 0}`;
 const recOf = (p) => (/^\d+$/.test(p.sku || "") ? REC[recKey(p)] : null);
+// товар в продаже (есть заказы в «Статистике Ozon») — рекомендация действует и распределение «По спросу» сразу
+const recLive = (r) => !!r && r.sold !== false;
 // поле «Закуплено»: рекомендация — серым внутри пустого поля, под полем — «рек. на N дн.»;
 // подписи висят под полем (не сдвигают его), строка получает отступы — поле стоит посередине, как остальные
 function qtyCell(p) {
   const r = recOf(p), bx = buyBoxes(p);
-  const val = bx ? layoutText(bx) : p.qty || "";
+  const val = bx ? layoutText(bx) : p.auto ? "" : p.own ? String(p.qty || 0) : p.qty || "";   // рекомендация действует — поле пустое, число серым
   const subs = [];
   if (bx) subs.push(`<div class="muted">= ${fmt(p.qty)} шт, ${layoutCount(bx)} кор.</div>`);
   if (r) subs.push(recHtml(p, r));
   return `<div class="qty-box"><input class="p-qty" type="text" inputmode="numeric" value="${val}"${r ? ` placeholder="${fmt(r.qty)}"` : ""} title="Число штук или коробки закупки: 24×3+42+16×9 — 3 коробки по 24, одна на 42, 9 по 16. Коробки учитываются в «По спросу»">${subs.length ? `<div class="qty-sub small">${subs.join("")}</div>` : ""}</div>`;
 }
 function recHtml(p, r) {
-  const tip = `Сколько купить, чтобы после прихода поставки в каждом кластере хватило на ${r.days} дн. (категория «${r.category}», дни — Настройки → Расчёт по спросу), с учётом того, что уже на Озоне и в пути${r.step > 1 ? `, кратно ${r.step}` : ""}. Серое число в пустом поле — рекомендация; нажмите на подпись — оно встанет в «Закуплено»`;
-  const shown = p.qty && p.qty !== r.qty ? ` ${fmt(r.qty)} шт` : "";      // своё число вписано — рекомендацию показать в подписи
+  const tip = `Сколько купить, чтобы после прихода поставки в каждом кластере хватило на ${r.days} дн. (категория «${r.category}», дни — Настройки → Расчёт по спросу), с учётом того, что уже на Озоне и в пути${r.step > 1 ? `, кратно ${r.step}` : ""}. Серое число в пустом поле — рекомендация, она и действует: по ней сразу заполняется распределение. Впишите своё число — распределение пересчитается под него; очистите поле или нажмите на подпись — снова рекомендация`;
+  const shown = !p.auto && (p.own || p.qty) && p.qty !== r.qty ? ` ${fmt(r.qty)} шт` : "";      // своё число вписано — рекомендацию показать в подписи
   const unk = r.stock_known === false ? ` <span class="warn-text" title="Снимка остатков товара нет — рекомендация посчитана так, будто на Озоне 0">· остаток неизвестен</span>` : "";
   return `<div class="muted" title="${esc(tip)}"><a href="#" class="p-rec" data-q="${r.qty}">${r.qty ? `рек.${shown} на ${r.days} дн.` : `хватает на ${r.days} дн.`}</a>${unk}</div>`;
 }
 async function loadRecs() {
+  if (applyRecs()) { saveDraft(); replan(); autoDist(); return renderProducts(); }   // рекомендация уже посчитана (тот же SKU и коробка)
   const need = D.products.filter((p) => /^\d+$/.test(p.sku || "") && !(recKey(p) in REC) && !REC_PEND.has(recKey(p)));
   if (!need.length) return;
   const keys = need.map(recKey);
@@ -270,15 +273,46 @@ async function loadRecs() {
     need.forEach((p, i) => { REC[keys[i]] = r.items[p.sku] || null; });
   } catch (e) { keys.forEach((k) => { REC[k] = null; }); }      // нет базы «Статистики Ozon» — просто без подсказки
   finally { keys.forEach((k) => REC_PEND.delete(k)); }
+  if (applyRecs()) { saveDraft(); replan(); autoDist(); }
   renderProducts();
 }
+// «Закуплено» не вписано — действует рекомендация (p.auto: число остаётся серым); своё число — p.own
+function applyRecs() {
+  let ch = false;
+  for (const p of D.products) {
+    const k = recKey(p);
+    if (!/^\d+$/.test(p.sku || "") || !(k in REC)) continue;
+    const r = REC[k];
+    if (!recLive(r)) { if (p.auto) { p.qty = 0; delete p.auto; ch = true; } continue; }
+    if (!(p.auto || (!p.qty && !p.own && !buyBoxes(p)))) continue;
+    if (!p.auto || p.qty !== r.qty) { p.qty = r.qty; p.auto = true; delete p.boxes; ch = true; }
+  }
+  return ch;
+}
+// своё количество (вписано руками / посчитано в окне) — рекомендация больше не подставляется
+function ownQty(p, q) { p.qty = q; p.own = true; delete p.auto; }
+// все товары считаются по спросу — распределение по кластерам сразу «По спросу» под «Закуплено»
+// (рекомендованное или своё); хоть один без расчёта (новая карточка, нет продаж) — распределение как было
+let AD_SEQ = 0;
+const autoDist = debounce(async () => {
+  const prods = prodsOf();
+  if (!prods.length || prods.some((p) => !recLive(recOf(p))) || !prods.some((p) => p.qty > 0)) return;
+  const sig = () => prodsOf().map((p) => `${p.sku}:${p.qty || 0}:${p.box_size || 0}:${p.multiple ? 1 : 0}`).join(",");
+  const was = sig(), seq = ++AD_SEQ;
+  try {
+    if (!(APP.clusters || []).length) await loadClusters();
+    const r = await fetchDemand(prods, D.dm_skip || []);
+    if (seq !== AD_SEQ || sig() !== was) return;             // пока считалось, количество поменяли — посчитается заново
+    applyDemand(r, "demand", true);
+  } catch (e) { /* нет базы — распределение как было */ }
+}, 500);
 $("#prodTable").addEventListener("click", (e) => {
   const a = e.target.closest(".p-rec"); if (!a) return;
   e.preventDefault();
   const p = D.products[+a.closest("tr").dataset.i];
-  if (p.qty === +a.dataset.q && !buyBoxes(p)) return;
-  p.qty = +a.dataset.q; delete p.boxes;
-  saveDraft(); renderProducts(); replan();
+  if (p.auto && p.qty === +a.dataset.q) return;
+  p.qty = +a.dataset.q; p.auto = true; delete p.own; delete p.boxes;    // вернуть рекомендацию
+  saveDraft(); renderProducts(); replan(); autoDist();
 });
 function shortGuess(name) {
   const m = String(name || "").match(/(\d+\s?(ГБ|ТБ|GB|TB|Гб|Тб))/i);
@@ -295,7 +329,7 @@ $("#addProd").onclick = () => { D.products.push({ sku: "", qty: 0 }); saveDraft(
 $("#prodTable").addEventListener("click", (e) => {
   if (!e.target.classList.contains("x")) return;
   const i = +e.target.closest("tr").dataset.i;
-  D.products.splice(i, 1); saveDraft(); renderProducts(); replan();
+  D.products.splice(i, 1); saveDraft(); renderProducts(); replan(); autoDist();
 });
 $("#prodTable").addEventListener("change", async (e) => {
   const tr = e.target.closest("tr"); if (!tr || tr.dataset.i === undefined) return;
@@ -310,17 +344,20 @@ $("#prodTable").addEventListener("change", async (e) => {
       else { toast(hit.length ? `Артикул «${v}» у нескольких товаров — выберите из списка` : `Артикул «${v}» не найден в магазине`, true); t.value = isTmp(p.sku) ? "" : p.sku; return; }
     }
     setSku(p, v);
+    if (p.auto) { p.qty = 0; delete p.auto; }                 // рекомендация была для прошлого SKU
     const s = APP.profile.products[p.sku];
     if (s) { p.short = p.short || s.short || ""; p.box_size = s.box_size || p.box_size; p.multiple = s.multiple ?? p.multiple; p.name = s.name || ""; }
     renderProducts(); await lookup([p]);
   } else if (t.classList.contains("p-short")) { p.short = t.value.trim(); rememberProduct(p); }
-  else if (t.classList.contains("p-box")) { p.box_size = num(t.value) || null; if (!p.box_size) p.multiple = false; else if (p.multiple === undefined) p.multiple = true; rememberProduct(p); renderProducts(); }
-  else if (t.classList.contains("p-mult")) { p.multiple = t.checked; rememberProduct(p); }
+  else if (t.classList.contains("p-box")) { p.box_size = num(t.value) || null; if (!p.box_size) p.multiple = false; else if (p.multiple === undefined) p.multiple = true; rememberProduct(p); renderProducts(); autoDist(); }
+  else if (t.classList.contains("p-mult")) { p.multiple = t.checked; rememberProduct(p); renderProducts(); autoDist(); }
   else if (t.classList.contains("p-qty")) {
     let lay = null;
     try { lay = parseLayout(t.value); } catch (err) { toast(err.message, true); renderProducts(); return; }
-    if (lay) { p.boxes = lay; p.qty = layoutTotal(lay); } else { p.qty = num(t.value); delete p.boxes; }
-    renderProducts();
+    if (lay) { ownQty(p, layoutTotal(lay)); p.boxes = lay; }
+    else if (!t.value.trim()) { p.qty = 0; delete p.own; delete p.auto; delete p.boxes; applyRecs(); }   // пусто — снова рекомендация
+    else { ownQty(p, num(t.value)); delete p.boxes; }
+    renderProducts(); autoDist();
   }
   saveDraft(); replan();
 });
@@ -477,7 +514,7 @@ $("#pasteApply").onclick = async () => {
     const sku = parts[0], qty = num(parts[parts.length - 1] !== sku ? parts[parts.length - 1] : 0);
     const s = APP.profile.products[sku] || {};
     let p = D.products.find((x) => x.sku === sku);
-    if (p) p.qty = qty; else { p = { sku, qty, short: s.short || "", box_size: s.box_size || null, multiple: !!s.multiple, name: s.name || "" }; D.products.push(p); }
+    if (p) { p.qty = qty; delete p.auto; } else { p = { sku, qty, short: s.short || "", box_size: s.box_size || null, multiple: !!s.multiple, name: s.name || "" }; D.products.push(p); }
     added.push(p);
   }
   D.products = D.products.filter((p) => p.sku);
@@ -771,8 +808,8 @@ $("#dist").addEventListener("change", async (e) => {
     // доля строки (r.share) не меняется: от неё считаются остальные строки, и правка одной ячейки
     // не должна сдвигать количества в других кластерах. В строке показывается фактическая доля.
   } else if (t.dataset.buy !== undefined) {                  // закупка
-    const p = D.products.find((x) => x.sku === t.dataset.buy); p.qty = num(t.value); if (!buyBoxes(p)) delete p.boxes;
-    renderProducts();
+    const p = D.products.find((x) => x.sku === t.dataset.buy); ownQty(p, num(t.value)); if (!buyBoxes(p)) delete p.boxes;
+    renderProducts(); autoDist();
   } else return;
   saveDraft(); replan();
 });
@@ -1670,7 +1707,7 @@ $("#dmReset").onclick = () => { if (DM) $("#dmRules").value = JSON.stringify(DM.
 /* ---- расчёт по спросу: кнопка «По спросу» в новой поставке ---- */
 let DMR = null;  // последний расчёт «По спросу» (окно открыто)
 // «Закуплено», вписанное руками, — дано; посчитанное прошлым «По спросу» на N дней (D.dm_qty) — считается заново
-const dmGiven = (p) => (p.qty > 0 && (D.dm_qty || {})[p.sku] !== p.qty ? p.qty : 0);
+const dmGiven = (p) => (p.qty > 0 && !p.auto && (D.dm_qty || {})[p.sku] !== p.qty ? p.qty : 0);
 // «По спросу»: строка о цене для покупателя у товара
 function dmPriceTxt(p) {
   const c = p.price;
@@ -1713,7 +1750,7 @@ $("#calcDemand").onclick = async () => {
   for (const x of r.products) {                        // посчитанное на N дней / вписанное в окне — в «Закуплено»
     const p = D.products.find((y) => String(y.sku) === String(x.sku));
     if (!p || x.qty === p.qty) continue;
-    p.qty = x.qty; if (!buyBoxes(p)) delete p.boxes;
+    ownQty(p, x.qty); if (!buyBoxes(p)) delete p.boxes;
     if (x.calc) D.dm_qty[p.sku] = x.qty; else delete D.dm_qty[p.sku];
   }
   renderProducts(); applyDemand(r);
@@ -1732,7 +1769,7 @@ async function fetchNew(prods, st, skip) {
   });
 }
 // «Закуплено», вписанное руками, — дано; посчитанное прошлым расчётом (D.nb_qty) — считается заново
-const nbGiven = (p) => (p.qty > 0 && (D.nb_qty || {})[p.sku] !== p.qty ? p.qty : 0);
+const nbGiven = (p) => (p.qty > 0 && !p.auto && (D.nb_qty || {})[p.sku] !== p.qty ? p.qty : 0);
 const nbCtx = (r, from) => { r.prods = from.prods; r.refetch = from.refetch; r.st = from.st; r.prev = from.prev; return r; };
 // черновик без карточек: вид товара, название, объёмы (по умолчанию — объёмы свежих партий того же вида)
 async function nbNewDraft() {
@@ -1834,7 +1871,7 @@ async function nbRun(recalc) {
   D.nb_qty = {};
   for (const x of r.products) {                       // посчитанное количество — в «Закуплено»
     const p = D.products.find((y) => String(y.sku) === String(x.sku));
-    if (p && (st.total || st.qty || !given.has(String(p.sku)))) { p.qty = x.qty; if (!buyBoxes(p)) delete p.boxes; D.nb_qty[p.sku] = x.qty; }
+    if (p && (st.total || st.qty || !given.has(String(p.sku)))) { ownQty(p, x.qty); if (!buyBoxes(p)) delete p.boxes; D.nb_qty[p.sku] = x.qty; }
   }
   D.nb_hint = r.refs.length ? r.refs[0].name || "" : D.nb_hint || "";
   D.nb_days_used = r.rules.target_days;
@@ -2027,7 +2064,7 @@ function demandHtml(r) {
     ${r.warnings.length ? `<div class="banner warn" style="margin:10px 0 0"><b>Проверьте:</b><ul style="margin:6px 0 0">${r.warnings.map((w) => `<li>${esc(w)}</li>`).join("")}</ul></div>` : ""}
     <p class="muted small">«✕ убрать» — не везти в кластер, его штуки распределятся по остальным. «Применить» — заполнит таблицу распределения этими количествами; их можно поправить вручную.</p>`;
 }
-function applyDemand(r, src = "demand") {
+function applyDemand(r, src = "demand", quiet = false) {
   const calc = new Set(r.products.map((p) => String(p.sku)));
   const send = {};
   const lays = {};
@@ -2048,7 +2085,7 @@ function applyDemand(r, src = "demand") {
   const sh = round100(D.rows.map((x) => totalOf(x.fixed) / tot * 100));
   D.rows.forEach((x, i) => { x.share = sh[i]; delete x.share_before; });
   bindRows(); saveDraft(); renderNew();
-  toast(src === "newbatch" ? "Новая партия посчитана — проверьте количество и таблицу" : "Распределение заполнено по спросу — проверьте таблицу");
+  if (!quiet) toast(src === "newbatch" ? "Новая партия посчитана — проверьте количество и таблицу" : "Распределение заполнено по спросу — проверьте таблицу");
 }
 async function renderLogs() {
   const box = $("#sLogs");
