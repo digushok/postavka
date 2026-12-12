@@ -28,8 +28,8 @@ WAIT_NO_SLOTS = 5 * 60       # сколько ещё ждать слотов п�
 RUNNING = {}                 # batch_id -> (thread, stop_event)
 _save_lock = threading.Lock()
 
-# Причины «нет в матрице кластера»: в кабинете Озона такая поставка создаётся с жёлтым предупреждением,
-# поэтому программа не останавливается, а пробует создать заявку (3.11.1). Не примет — понятная ошибка.
+# Причины «нет в матрице кластера»: Озон может пускать часть (в кабинете — «не больше 16»), сколько — ищем
+# пробными черновиками (probe_matrix, 3.11.2).
 MATRIX_REASONS = {"NOT_AVAILABLE_MATRIX", "PARTIAL_MATRIX_AVAILABLE"}
 
 REASONS = {
@@ -105,7 +105,7 @@ def apply_replacement(batch, key, cluster_id, cluster_name, retry=False):
         s.update({"cluster_id": cluster_id, "cluster_name": cluster_name, "name": cluster_name, "key": new_key,
                   "status": "new", "error": None})
     for f in ("draft_id", "draft_at", "slots", "slots_at", "storage_wh", "ozon_cluster_name", "tried_slots",
-              "excluded", "actual_cluster", "mismatch", "matrix_warn"):
+              "excluded", "actual_cluster", "mismatch"):
         s.pop(f, None)
     note = "Повторная попытка" if retry else f"Кластер заменён: «{old_name}» → «{cluster_name}»"
     s.setdefault("warn", []).append(note)
@@ -159,7 +159,7 @@ def apply_limit(batch, key, labels):
     if not items:
         raise OzonError("Озон не пускает в этот кластер ни одной штуки")
     s["items"], s["boxes"] = items, boxes
-    for f in ("limit", "limit_reason", "draft_id", "draft_at", "slots", "slots_at", "storage_wh", "tried_slots", "matrix_warn"):
+    for f in ("limit", "limit_reason", "draft_id", "draft_at", "slots", "slots_at", "storage_wh", "tried_slots"):
         s.pop(f, None)
     s.update({"status": "new", "error": None})
     note = (f"Озон пустил не всё: {', '.join(parts)} — заявка и грузоместа на {sum(items.values())} шт; "
@@ -276,13 +276,12 @@ class Run:
         Без этой проверки заявка падает с 404 «can't find available warehouse scoring result»."""
         whs = (cl or {}).get("warehouses") or []
         state = lambda w: str((w.get("availability_status") or {}).get("state") or "").upper()  # noqa: E731
-        s.pop("matrix_warn", None)
         if not whs or any(state(w) == "FULL_AVAILABLE" for w in whs):
             return
         planned = {str(k): int(v) for k, v in s["items"].items() if int(v) > 0}
         reasons = [str((w.get("availability_status") or {}).get("invalid_reason") or "") for w in whs]
         reason = ", ".join(dict.fromkeys(REASONS.get(r, r) for r in reasons if r and r != "UNSPECIFIED"))
-        allowed = None
+        allowed, bad = None, {}
         part = [w for w in whs if w.get("bundle_id") and "NOT" not in state(w)]
         try:
             if part:
@@ -298,14 +297,9 @@ class Run:
         if allowed and all(allowed.get(k, 0) >= q for k, q in planned.items()):
             return                                    # по составу Озон пускает всё — создаём как есть
         if (not allowed or not any(allowed.values())) and codes and codes <= MATRIX_REASONS:
-            # Только «нет в матрице» — в кабинете такая поставка создаётся с предупреждением. Пробуем.
-            msg = (f"Озон предупреждает: в кластере {where} {reason or 'товаров нет в матрице кластера'}. "
-                   f"Как в кабинете — создаю заявку на всё ({sum(planned.values())} шт)")
-            s["matrix_warn"] = msg
-            if msg not in (s.get("warn") or []):
-                s.setdefault("warn", []).append(msg)
-            self.log(msg, s, "warn")
-            return
+            # «Нет в матрице»: в кабинете Озон всё же даёт поставить часть (например, 16 из 20), но через API
+            # это число не сообщает. Ищем его пробными черновиками на меньшее количество (3.11.2).
+            allowed = self.probe_matrix(s, planned, set(bad) if bad else set(planned)) or allowed
         if not allowed or not any(allowed.values()):
             raise OzonError(f"Озон не принимает эти товары в кластер {where}"
                             + (f": {reason}" if reason else "")
@@ -316,6 +310,55 @@ class Run:
         s["limit_reason"] = ", ".join(REASONS[r] for r in dict.fromkeys(reasons) if r in REASONS)
         raise LimitError(f"Озон пускает в кластер {where} не всё: " + "; ".join(parts)
                          + f". Можно создать поставку на {sum(allowed.values())} шт из {sum(planned.values())}")
+
+    def probe_ok(self, s, items):
+        """Пробный черновик: пускает ли Озон в кластер такой состав целиком (FULL_AVAILABLE)."""
+        self.check_stop()
+        body = {"cluster_info": {"macrolocal_cluster_id": int(s["cluster_id"]),
+                                 "items": [{"sku": int(k), "quantity": int(q)} for k, q in items.items() if q > 0]},
+                "deletion_sku_mode": "FULL", "delivery_info": self.delivery_info()}
+        r = self.api.post("/v1/draft/crossdock/create", body)
+        if not r.get("draft_id"):
+            raise OzonError("Пробный черновик не создан: " + (_errors_text(r.get("errors")) or "нет draft_id"))
+        info = self.poll_draft(r["draft_id"])
+        if info.get("status") != "SUCCESS":
+            raise OzonError("Пробный черновик не создан: " + (_errors_text(info.get("errors")) or info.get("status", "")))
+        cl = (info.get("clusters") or [None])[0] or {}
+        return any(str((w.get("availability_status") or {}).get("state") or "").upper() == "FULL_AVAILABLE"
+                   for w in cl.get("warehouses") or [])
+
+    def probe_matrix(self, s, planned, bad, tries=8):
+        """Сколько Озон пускает, когда черновик говорит «нет в матрице» на всё (кабинет при этом пишет,
+        например, «не больше 16»). Делим пополам: товары из restricted_bundle уменьшаются в одной пропорции,
+        n из top (top — самое большое их количество; у одного товара n — это и есть штуки).
+        Возвращает {sku: шт}, или None — не пускает даже по 1 шт / не удалось узнать."""
+        bad = [k for k in planned if k in bad] or list(planned)
+        top = max(planned[k] for k in bad)
+
+        def at(n):
+            return {k: (q * n // top if k in bad else q) for k, q in planned.items()}
+
+        lo, hi, best = 0, top, None
+        self.log("Озон пишет «нет в матрице кластера» — проверяю пробными черновиками, сколько он пускает", s, "warn")
+        try:
+            while hi - lo > 1 and tries > 0:
+                mid = (lo + hi) // 2
+                items = at(mid)
+                tries -= 1
+                if not any(items[k] for k in bad):
+                    lo = mid
+                    continue
+                ok = self.probe_ok(s, items)
+                self.log(f"Пробный черновик на {sum(items.values())} шт — {'пускает' if ok else 'не пускает'}", s)
+                if ok:
+                    lo, best = mid, items
+                else:
+                    hi = mid
+        except OzonError as e:
+            if self.stop.is_set():
+                raise
+            self.log(f"Не удалось проверить пробными черновиками: {e}", s, "warn")
+        return best
 
     # ================================================================ ОТДЕЛЬНЫЕ ЗАЯВКИ
     def create_draft(self, s):
@@ -507,8 +550,6 @@ class Run:
         try:
             order_id = self.submit_supply(s["draft_id"], "CROSSDOCK", [s], None, s)
         except OzonError as e:
-            if getattr(e, "matrix", False):
-                raise
             if self.no_slot_mode():
                 raise OzonError(f"Заявку без таймслота Озон не принял: {e}")
             raise OzonError(f"{self.no_slots_text()}. Заявку без таймслота Озон тоже не принял: {e}")
@@ -524,23 +565,6 @@ class Run:
         """Отправляет заявку и ждёт её номер. Перед отправкой в holder (поставка или общая заявка) пишется
         «submitting»: если программу остановят, пока Озон создаёт заявку, при «Продолжить» программа
         сначала спросит Озон о судьбе этой заявки (recover_submits), а не создаст вторую."""
-        try:
-            return self._submit_supply(draft_id, supply_type, ships, slot, holder)
-        except OzonError as e:
-            warned = holder.get("matrix_warn") if "name" in holder else None
-            refused = getattr(e, "codes", None) or (e.status and 400 <= int(e.status) < 500 and e.status != 429)
-            if not warned or not refused or "TIMESLOT_NOT_AVAILABLE" in getattr(e, "codes", ()):
-                raise                             # нет ответа Озона / занятый слот — как раньше
-            where = f"«{holder.get('ozon_cluster_name') or holder['name']}»"
-            err = OzonError(f"Озон не принимает эти товары в кластер {where}: этих товаров нет в матрице кластера "
-                            f"(заявку пробовали создать, ответ Озона: {e}). "
-                            "Отправьте их в другой кластер или добавьте к другой поставке",
-                            status=e.status, path=e.path, body=e.body)
-            err.codes = getattr(e, "codes", ())
-            err.matrix = True
-            raise err
-
-    def _submit_supply(self, draft_id, supply_type, ships, slot, holder):
         body = {"draft_id": draft_id, "selected_cluster_warehouses": self.cluster_wh(ships),
                 "supply_type": supply_type}
         if slot:                         # без слота — заявка «без таймслота», слот выбирается в кабинете

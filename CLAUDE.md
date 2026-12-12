@@ -117,6 +117,8 @@
   (`FULL_AVAILABLE` + `bundle_id`; `NOT_AVAILABLE` + `restricted_bundle_id`, причина `NOT_AVAILABLE_MATRIX`), состав —
   `/v1/supply-order/bundle`. Не всё — `check_capacity` останавливает город с `s["limit"]`, выбор — `apply_limit`
   (`items_plan`/`boxes_plan` — штрихкоды по плану). Частичный случай (`PARTIAL_…` с обоими bundle) на настоящем Озоне не видели.
+  `NOT_AVAILABLE_MATRIX` на всё, а кабинет пускает часть (Калининград 16 из 20, число API не даёт) — `probe_matrix`:
+  пробные черновики делением пополам до `FULL_AVAILABLE`, дальше тот же `limit` (3.11.2).
 - Отказ при создании заявки (4xx) — заявки точно нет; отметка `submitting` защищает от дублей при перезапуске.
 - **Не проверено на настоящем Озоне** (формат взят из уведомлений, документация docs.ozon.ru из облака недоступна):
   `/v3/supply-order/list` (поиск поставки по номеру), `/v1/supply-order/content/update` (изменение состава заявки,
