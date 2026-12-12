@@ -81,6 +81,7 @@ class MockOzon:
         self.lock = threading.Lock()
         self.limits = {}          # кластер -> {sku: сколько Озон пускает} — «пускает не всё»
         self.matrix_off = set()   # кластеры, куда Озон не пускает товары совсем (NOT_AVAILABLE_MATRIX)
+        self.matrix_soft = set()  # черновик пишет NOT_AVAILABLE_MATRIX, но заявку Озон создаёт (как в кабинете — с предупреждением)
         # Фиксированный набор слотов на ближайшие 14 дней (у всех кластеров одинаковый — как у кросс-докинга)
         self.base_slots = []
         d0 = date.today()
@@ -189,9 +190,9 @@ class MockOzon:
             "cluster_name": dict(CLUSTERS).get(c["cluster"], "?"), "macrolocal_cluster_id": c["cluster"],
             "supply_type": "CROSSDOCK", "warehouses": [self._warehouse(b["draft_id"], c)]} for c in d["clusters"]]}
 
-    def _allowed(self, c):
+    def _allowed(self, c, report=True):
         lim = self.limits.get(c["cluster"]) or {}
-        if c["cluster"] in self.matrix_off:
+        if c["cluster"] in self.matrix_off or (report and c["cluster"] in self.matrix_soft):
             return {i["sku"]: 0 for i in c["items"]}
         return {i["sku"]: min(int(i["quantity"]), int(lim.get(str(i["sku"]), i["quantity"]))) for i in c["items"]}
 
@@ -236,7 +237,7 @@ class MockOzon:
     def m_v2_draft_supply_create(self, b):
         d = self.drafts[b["draft_id"]]
         for c in d["clusters"]:
-            if any(self._allowed(c)[i["sku"]] != int(i["quantity"]) for i in c["items"]):
+            if any(self._allowed(c, report=False)[i["sku"]] != int(i["quantity"]) for i in c["items"]):
                 raise MockError(404, {"code": 5, "message": f'Status(StatusCode="NotFound", Detail="Draft {b["draft_id"]} '
                                                            f'can\'t find available warehouse scoring result  in cluster variant x")'})
         if time.time() - d["t"] > 30 * 60:
