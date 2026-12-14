@@ -1,0 +1,102 @@
+/* Вариант B «Мягкий»: крупные скругления, кнопки-таблетки, цветной фон с лёгким градиентом, мягкие тени,
+   активная вкладка залита цветом, номера шагов — цветные круги. Шрифт Manrope. Расположение не меняется. */
+@font-face { font-family: "Manrope UI"; font-weight: 400; font-display: swap; src: url(fonts/manrope-cyrillic-400-normal.woff2) format("woff2"); unicode-range: U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116; }
+@font-face { font-family: "Manrope UI"; font-weight: 400; font-display: swap; src: url(fonts/manrope-latin-400-normal.woff2) format("woff2"); }
+@font-face { font-family: "Manrope UI"; font-weight: 500; font-display: swap; src: url(fonts/manrope-cyrillic-500-normal.woff2) format("woff2"); unicode-range: U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116; }
+@font-face { font-family: "Manrope UI"; font-weight: 500; font-display: swap; src: url(fonts/manrope-latin-500-normal.woff2) format("woff2"); }
+@font-face { font-family: "Manrope UI"; font-weight: 600; font-display: swap; src: url(fonts/manrope-cyrillic-600-normal.woff2) format("woff2"); unicode-range: U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116; }
+@font-face { font-family: "Manrope UI"; font-weight: 600; font-display: swap; src: url(fonts/manrope-latin-600-normal.woff2) format("woff2"); }
+@font-face { font-family: "Manrope UI"; font-weight: 700; font-display: swap; src: url(fonts/manrope-cyrillic-700-normal.woff2) format("woff2"); unicode-range: U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116; }
+@font-face { font-family: "Manrope UI"; font-weight: 700; font-display: swap; src: url(fonts/manrope-latin-700-normal.woff2) format("woff2"); }
+:root {
+  --bg: #f1f4fb; --card: #ffffff; --ink: #121a2e; --ink2: #3a4560; --muted: #74809a; --line: #e6eaf3; --field: #f3f5fa;
+  --accent: #2f6bff; --accent-2: #1f57e6; --accent-soft: #e8efff; --accent-ink: #ffffff;
+  --ok: #0f8a5f; --ok-soft: #e2f6ee; --warn: #b4640a; --warn-soft: #fff3e2; --err: #e0413a; --err-soft: #fdecec;
+  --run: #2f6bff; --run-soft: #e8efff;
+  --r-lg: 22px; --r-md: 16px; --r-sm: 12px;
+  --shadow: 0 1px 2px rgba(18, 26, 46, .04), 0 8px 28px rgba(47, 107, 255, .07);
+  --shadow-up: 0 -8px 30px rgba(18, 26, 46, .08);
+}
+html, body { font: 14px/1.55 "Manrope UI", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; font-variant-numeric: tabular-nums; }
+body { background: radial-gradient(1200px 500px at 85% -10%, #e3e9ff 0, transparent 60%), radial-gradient(900px 400px at 0% 0%, #e6f6f3 0, transparent 55%), var(--bg); background-attachment: fixed; }
+b, .card-h h2, h1, h2, h3 { font-weight: 700; }
+
+.top { background: rgba(241, 244, 251, .75); }
+.top-in { padding: 14px 24px; }
+.brand .logo { width: 38px; height: 38px; border-radius: 12px; }
+.brand b { font-weight: 800; }
+.tabs { background: #fff; padding: 5px; box-shadow: var(--shadow); }
+.tabs button { padding: 8px 20px; font-weight: 600; }
+.tabs button.on { background: var(--accent); color: #fff; box-shadow: 0 4px 14px rgba(47, 107, 255, .35); }
+.shop select { border-radius: 999px; padding: 9px 16px; font-weight: 600; }
+.icon-btn { width: 40px; height: 40px; }
+
+.card { padding: 24px 26px; margin-bottom: 18px; }
+.card-h h2 { font-size: 17px; letter-spacing: -.015em; }
+.step { width: 36px; height: 36px; border-radius: 50%; background: linear-gradient(135deg, #2f6bff, #7a5cff); color: #fff; box-shadow: 0 4px 12px rgba(47, 107, 255, .3); }
+.banner { border-radius: var(--r-md); padding: 12px 20px; background: linear-gradient(90deg, #e8efff, #efe9ff); color: #2848b8; }
+
+/* кнопки-таблетки */
+.btn { border-radius: 999px; padding: 9px 18px; font-weight: 600; background: var(--field); }
+.btn:hover { background: #e7ebf4; }
+.btn.primary { background: linear-gradient(135deg, #2f6bff, #5b5cff); box-shadow: 0 6px 18px rgba(47, 107, 255, .35); }
+.btn.primary:hover { background: linear-gradient(135deg, #1f57e6, #4b4cf0); }
+.btn.soft { background: var(--accent-soft); color: var(--accent); }
+.btn.soft:hover { background: #dbe5ff; }
+.btn.danger { background: var(--err-soft); }
+.btn.sm { padding: 6px 13px; }
+.btn.lg { border-radius: 999px; padding: 13px 28px; font-size: 15px; }
+
+/* поля */
+input, select, textarea { border-radius: 12px; padding: 9px 12px; background: var(--field); border: 1.5px solid transparent; }
+input:focus, select:focus, textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 4px rgba(47, 107, 255, .14); }
+.panel { border-radius: var(--r-md); background: #f6f8fc; }
+.seg { background: #eef1f8; }
+.seg span { padding: 7px 16px; font-weight: 600; }
+.seg input:checked + span { background: var(--accent); color: #fff; box-shadow: 0 3px 10px rgba(47, 107, 255, .3); }
+.switch .sw { width: 42px; height: 24px; }
+.switch .sw::after { width: 18px; height: 18px; }
+.switch input:checked + .sw::after { transform: translateX(18px); }
+.modes span { border-radius: var(--r-md); border-width: 1.5px; }
+.modes input:checked + span { background: #f3f6ff; }
+
+/* таблицы: без линий, строки подсвечиваются целиком */
+.grid th { font-size: 11px; letter-spacing: .06em; color: #8a94ab; padding: 0 10px 10px; }
+.grid td { border-top: 1px solid #f0f2f7; padding: 7px 10px; }
+.grid tbody tr:hover td { background: #f5f8ff; }
+.grid tbody tr:hover td:first-child { border-radius: 12px 0 0 12px; }
+.grid tbody tr:hover td:last-child { border-radius: 0 12px 12px 0; }
+.grid td input, .grid td select { padding: 7px 11px; }
+.matrix td input.share { border-radius: 999px; text-align: center; background: var(--accent-soft); color: var(--accent); }
+.matrix .boxes { color: var(--accent); }
+
+/* плитки */
+.gbox, .tile, .fcard, .pl-k, .pl-line, .dchip { border-radius: var(--r-md); }
+.gbox { border: 0; background: #f6f8fc; }
+.gbox.big { background: linear-gradient(135deg, #eef3ff, #f3efff); }
+.gbox .gcount { background: #fff; box-shadow: 0 1px 4px rgba(47, 107, 255, .15); }
+.chip { padding: 4px 12px; font-weight: 600; }
+.bitem { border-radius: var(--r-lg); padding: 18px 22px; }
+.slotday { border-radius: var(--r-md); }
+.slot { border-radius: 10px; }
+.slot.sel { background: linear-gradient(135deg, #2f6bff, #5b5cff); }
+.progress { height: 10px; }
+.progress i, .pl-prog i { background: linear-gradient(90deg, #2f6bff, #7a5cff); }
+.progress.ok i { background: linear-gradient(90deg, #12a06c, #3cc98f); }
+.pl-k { border: 0; background: #f6f8fc; padding: 14px 18px; }
+.pl-k b { font-weight: 800; }
+.pl-line { border: 0; background: #fff; box-shadow: var(--shadow), inset 4px 0 0 var(--ok); }
+.pl-line.pl-red { box-shadow: var(--shadow), inset 4px 0 0 var(--err); }
+.pl-line.pl-yellow { box-shadow: var(--shadow), inset 4px 0 0 var(--warn); }
+.pl-step { border-radius: 14px; }
+.list .it, .shop-row { border-radius: 14px; }
+
+/* нижняя панель: плавающая «таблетка» */
+.actionbar { left: 50%; right: auto; transform: translateX(-50%); width: min(1232px, calc(100% - 32px)); bottom: 36px; border-radius: 999px; box-shadow: 0 12px 40px rgba(18, 26, 46, .16); background: rgba(255, 255, 255, .94); }
+.actionbar-in { padding: 10px 12px 10px 28px; }
+.summary .k b { font-size: 19px; font-weight: 800; }
+.foot-bar { background: transparent; backdrop-filter: none; }
+.modal { background: rgba(18, 26, 46, .35); backdrop-filter: blur(6px); }
+.modal-box { border-radius: 26px; padding: 26px 28px; }
+.toast { padding: 12px 22px; }
+@media (max-width: 700px) { .actionbar { border-radius: 24px; width: calc(100% - 20px); } }

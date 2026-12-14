@@ -13,6 +13,11 @@
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <meta name="theme-color" content="#4f46e5">
 <link rel="stylesheet" href="style.css">
+<script>(function () { /* вариант оформления: ?theme=a|b|c, ?theme=base — как было */
+  var q = new URLSearchParams(location.search).get("theme"), t = q || localStorage.getItem("ui-theme");
+  if (q) localStorage.setItem("ui-theme", q);
+  if (t && /^[abc]$/.test(t)) document.write('<link rel="stylesheet" href="themes/' + t + '.css">');
+})();</script>
 </head>
 <body>
 <header class="top">
