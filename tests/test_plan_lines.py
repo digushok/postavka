@@ -198,3 +198,17 @@ def test_tails_without_order_by():
         r = PL.shop_plan(PROF, CLS, today=T, path=discon(d))
     tails = [it for it in r["items"] if it.get("tail_of")]
     assert tails and all(it["order_by"] is None and it["suggest"] is None for it in tails)
+
+
+def test_line_sold_out_says_which_batch():
+    """3.14.1: в линейке нет партии с остатком — карточка называет последнюю партию и почему её нет."""
+    gs = [dict(key=f"{n}микро", name=MICRO, vars=V6, start=s, days=s, rate=30, stock=0)
+          for n, s in ((11, 25), (12, 9))]
+    with tempfile.TemporaryDirectory() as d:
+        path = build(d, "Discon", gs)
+        r = PL.shop_plan(PROF, CLS, today=T, path=path)
+    li = {x["key"]: x for x in r["lines"]}
+    assert li["micro"]["current"] is None
+    lg = li["micro"]["last_gone"]
+    assert lg["group"] == "12микро" and "0 шт" in lg["why"] and lg["last"] == (T - timedelta(days=1)).isoformat()
+    assert lg["units"] > 0

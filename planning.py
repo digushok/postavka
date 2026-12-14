@@ -1025,6 +1025,7 @@ def shop_plan(profile, clusters=None, manual=None, inbound=None, today=None, pat
         gl = NB.groups({"client_id": None}, None, _conn=c, _shop=shop, with_empty=True)["groups"] if allg else []
         gnames = {g["key"]: g["name"] for g in gl}
         gfirst = {g["key"]: g["first"] or "" for g in gl}
+        ginfo = {g["key"]: g for g in gl}
         # кого вообще планировать: только принятое на склад Озона за plan_supply_months календарных месяцев (по
         # последней подтверждённой приёмке SKU) и не убранное вручную — до всех расчётов, графиков и «Что сделать»
         months = int(rules.get("plan_supply_months") or 2)
@@ -1111,6 +1112,7 @@ def shop_plan(profile, clusters=None, manual=None, inbound=None, today=None, pat
                                     f"({','.join('?' * len(missing))}) GROUP BY sku",
                                     (shop, *[int(x) for x in missing if str(x).isdigit()])):
                 skus[str(s_)] = nm or ""
+        gone = {x["key"][2:]: x["reason"] for x in hidden if x["key"].startswith("g:")}
         steps = len(batches) + len(cards)
         step = 0
 
@@ -1134,6 +1136,9 @@ def shop_plan(profile, clusters=None, manual=None, inbound=None, today=None, pat
             it = plan_batch(c, shop, key, ss, G_names, profile, path, clusters, rules, today, last, stale, w, starts,
                             sup, light=newest.get(ln) != key, pb=pb)
             if not it or it["stock"]["total"] <= 0:       # распроданная партия — не планируется
+                gone[key] = ("не найден старт партии (нет продаж в «Статистике Ozon»)" if not it else
+                             "по снимку остатков «Статистики Ozon» " + (_dmy(last) if last else "—")
+                             + " — 0 шт на складах и в пути")
                 continue
             it.update(key="g:" + key, title=key, skus=[x for v in it["volumes"] for x in v["skus"]],
                       name=gnames.get(key, key), warnings=w, line=ln, line_title=LINE_TITLE[ln], pb=pb is not None,
@@ -1156,7 +1161,7 @@ def shop_plan(profile, clusters=None, manual=None, inbound=None, today=None, pat
                       price_rub=seller_price(c, shop, [s_], since7), offer_id=offers.get(s_) or "",
                       last_supply=last_of([s_]))
             items.append(it)
-        lines = _lines(c, shop, items, last, sup, manual, today, gline, allg, gfirst)
+        lines = _lines(c, shop, items, last, sup, manual, today, gline, allg, gfirst, ginfo, gone)
         for x in hidden:
             if x["kind"] == "card":
                 x["name"] = skus.get(x["skus"][0]) or x["name"] or ""
@@ -1192,12 +1197,14 @@ def shop_plan(profile, clusters=None, manual=None, inbound=None, today=None, pat
             "lead_all": sup["lead_all"] if sup else None}
 
 
-def _lines(c, shop, items, last, sup, manual, today, gline, allg, gfirst):
+def _lines(c, shop, items, last, sup, manual, today, gline, allg, gfirst, ginfo=None, gone=None):
     """Линейки Микро / Юсб / ПБ: в линейке видна только текущая партия (самая поздняя по старту, при равном — с
     бо́льшим номером); старые с остатком — хвосты (`tail_of`: одной строкой в карточке линейки, не в списке и не в
     «Что сделать»); уже созданные следующие группы линейки без продаж — «следующая создана» (`created_next`):
     остаток, что едет, дата приезда; дата есть, ручной записи нет — следующая партия в прогнозе (`auto_next`).
-    → [{key, title, current, tails, created_next, groups}] — линейки, у которых есть хоть одна группа."""
+    Текущей нет — `last_gone`: самая свежая партия линейки с продажами и почему её нет в планировании (`gone`:
+    0 шт по снимку остатков или причина из «Убранные»), чтобы было видно, а не просто «партии нет».
+    → [{key, title, current, tails, created_next, last_gone, groups}] — линейки, у которых есть хоть одна группа."""
     by = {}
     for it in items:
         if it["kind"] == "batch":
@@ -1237,8 +1244,16 @@ def _lines(c, shop, items, last, sup, manual, today, gline, allg, gfirst):
             if cn and not manual.get(cur["key"]) and (cn["date"] or cn["now"] > 0):
                 cur["auto_next"] = {"date": cn["date"] or _iso(today), "qty": cn["now"] + cn["way"],
                                     "note": cn["group"], "src": "created"}
+        lg = None
+        if not cur:
+            sold = [k for k in keys if gfirst.get(k) and k in (gone or {})]
+            if sold:
+                k = max(sold, key=lambda x: (gfirst.get(x, ""), batch_no(x) or 0))
+                g = (ginfo or {}).get(k) or {}
+                lg = {"group": k, "why": gone[k], "first": g.get("first"), "last": g.get("last"),
+                      "units": g.get("units")}
         out.append({"key": ln, "title": title, "what": what, "current": cur["key"] if cur else None,
-                    "tails": tails, "created_next": cn, "groups": len(keys)})
+                    "tails": tails, "created_next": cn, "last_gone": lg, "groups": len(keys)})
     return out
 
 
