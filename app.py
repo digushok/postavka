@@ -19,6 +19,7 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import adalerts
 import labels as L
 import planner as P
 import tls
@@ -1796,6 +1797,9 @@ class H(BaseHTTPRequestHandler):
             name = urllib.parse.quote(f"Поставки Ozon — настройки {time.strftime('%Y-%m-%d')}.json")
             return self._send(200, data, "application/json; charset=utf-8",
                               {"Content-Disposition": f"attachment; filename=\"ozon-settings.json\"; filename*=UTF-8''{name}"})
+        if path == "/api/ad_alerts":       # плашка о росте расхода на рекламу (alerts.json «Статистики Ozon»)
+            import demand
+            return self._send(200, adalerts.load(adalerts.path_near(demand.db_path(ST.get_profile()))))
         if path == "/matrix-template.xlsx":
             try:
                 q = urllib.parse.parse_qs(u.query).get("d", ["{}"])[0]
