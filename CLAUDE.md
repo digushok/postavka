@@ -87,7 +87,7 @@
   (orders ≥ 3). Линейки (3.7.0): ровно `LINES` Микро/Юсб/ПБ; группа в линейке — `group_line`: выбор `plan_lines`
   ({группа: micro|usb|pb|""}) или шаблон `plan_line_rules` (по умолчанию `DEFAULT_LINE_RULES`), подсказка
   `guess_line` (само не включает); настройки — `line_settings`, `/api/plan/lines(/save)`, `loadLineSet`. Текущая партия
-  линейки, хвосты `tail_of` (без «отправить до»), созданная следующая `created_next`/`auto_next`, `sp["lines"]`.
+  линейки (нет с остатком — `last_gone`: последняя партия и почему её нет, 3.14.1), хвосты `tail_of` (без «отправить до»), созданная следующая `created_next`/`auto_next`, `sp["lines"]`.
   ПБ — `plan_batch(pb=…)`: цвет `color_of`, кривая/доли `pb_curve`. Только принятое на склад за `plan_supply_months` (2) календарных мес. (3.9.0): `last_acceptance`/`months_back`, фильтр в
   `shop_plan` до всех путей; ручное «Убрать» — `plan_hidden` магазина, `/api/plan/hide` (hide/вернуть), `sp["hidden"]`,
   у строк `offer_id`/`last_supply` (`plMeta`, `plHideBtn`, `plRenderHidden`); скрыли во время расчёта — `PLAN_AGAIN`.
