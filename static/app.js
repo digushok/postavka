@@ -2538,6 +2538,7 @@ function plLineEmpty(l, s) {
   const cn = l.created_next;
   return `<div class="pl-line pl-empty"><div class="pl-line-h"><span class="pl-name">${esc(l.title)}</span><span class="chip plain">${esc(l.what)}</span></div>
     <div class="pl-say">Сейчас в продаже партии нет${cn ? ` — следующая <b>${esc(cn.group)}</b> создана${cn.now + cn.way ? `: ${fmt(cn.now)} шт на складах, ${fmt(cn.way)} в пути` : ", товара ещё нет"}${cn.date ? `, приезд <b>${plD(cn.date)}</b>` : ""}` : ""}.</div>
+    ${l.last_gone ? `<div class="muted small">Последняя партия <b>${esc(l.last_gone.group)}</b>${l.last_gone.last ? ` (продажи ${plD(l.last_gone.first)} – ${plD(l.last_gone.last)}${l.last_gone.units ? `, продано ${fmt(l.last_gone.units)} шт` : ""})` : ""} не в планировании: ${esc(l.last_gone.why)}.</div>` : ""}
     ${plTails(l.tails, s)}<div class="muted small">Групп в линейке: ${l.groups} — Настройки → Планирование → «Линейки».</div></div>`;
 }
 function plTails(tails, s) {
