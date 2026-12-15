@@ -44,8 +44,8 @@ def part(a, b):
     try:
         yield
     finally:
+        report(1, 1)                    # конец своего куска шкалы, а не всей
         _local.ranges.pop()
-        report(1, 1)
 
 
 def start(title, fn, setup=None, errors=(Exception,)):

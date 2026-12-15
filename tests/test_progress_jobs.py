@@ -65,5 +65,12 @@ def test_job_error_and_nested_parts():
             return PR._local.job["frac"]
     st = _wait(PR.start("y", nested))
     assert abs(st["result"] - 0.75) < 1e-9
+
+    def after_part():
+        with PR.part(0.0, 0.4):
+            PR.report(1, 2)
+        return PR._local.job["frac"]            # после куска — его конец (0,4), а не вся шкала
+    st = _wait(PR.start("z", after_part))
+    assert abs(st["result"] - 0.4) < 1e-9
     assert PR.status("нет-такой")["state"] == "gone"
     PR.report(1, 2)                     # вне расчёта — ничего не делает
