@@ -33,6 +33,7 @@ import threading
 from datetime import date, datetime, timedelta
 
 import demand as DM
+import progress as PR
 
 VOL = re.compile(r"(\d+(?:[.,]\d+)?)\s?(гб|тб|gb|tb)\b", re.I)
 
@@ -1099,7 +1100,8 @@ def auto_refs(c, shop, products, rules, today, kind, evs):
     gl = groups({"client_id": None}, None, _conn=c, _shop=shop)["groups"]
     since = (today - timedelta(days=int(rules["auto_ref_days"]))).isoformat()
     report, profs, warns = [], {}, []
-    for g in gl:
+    for gi, g in enumerate(gl):
+        PR.report(gi, len(gl), f"Подбираю образцы: партия {gi + 1} из {len(gl)} — {g['name']}")
         r = {"key": g["key"], "name": g["name"], "start": None, "shares": False, "size": False, "why": "",
              "peak": None, "days": None}
         report.append(r)
@@ -1221,13 +1223,15 @@ def plan(profile, products, clusters, refs, rules=None, today=None, path=None, s
     try:
         if not _has_table(c, "sku_groups"):
             raise DM.DemandError("В базе «Статистики Ozon» нет групп SKU — обновите «Статистику Ozon»")
+        PR.report(0, 1, "Читаю прошлые партии из «Статистики Ozon»")
         evs = journal_events(c, shop)
         auto = None
         if not refs:
             if not kind:
                 warnings.append("Вид товара новой партии не понятен (карты памяти / флешки) — образцы подобраны "
                                 "любого вида; укажите вид в черновике")
-            cache, share_refs, size_refs, report, aw = auto_refs(c, shop, products, rules, today, kind, evs)
+            with PR.part(0.02, 0.9):
+                cache, share_refs, size_refs, report, aw = auto_refs(c, shop, products, rules, today, kind, evs)
             if not share_refs:
                 raise DM.DemandError("Подходящих прошлых партий не нашлось (того же вида товара, с 4+ общими "
                                      "объёмами, за последние " + str(rules["auto_ref_days"]) + " дн.) — отметьте "
@@ -1239,7 +1243,9 @@ def plan(profile, products, clusters, refs, rules=None, today=None, path=None, s
                 profs.append(p)
             warnings.extend(aw)
             auto = {"report": report, "kind": kind}
-        for key in ([] if auto else refs):
+        manual = [] if auto else list(refs)
+        for ki, key in enumerate(manual):
+            PR.report(0.02 + 0.88 * ki / len(manual), 1, f"Образец {ki + 1} из {len(manual)}: продажи по дням")
             G = _load_group(c, shop, key)
             if not G:
                 warnings.append(f"Группа {key}: нет в базе")
@@ -1264,6 +1270,7 @@ def plan(profile, products, clusters, refs, rules=None, today=None, path=None, s
         raise DM.DemandError("Отметьте «доли» хотя бы у одного образца (с продажами)")
     if not zprofs:
         raise DM.DemandError("Отметьте «размер» хотя бы у одного образца (с продажами)")
+    PR.report(0.9, 1, "Считаю размер партии, доли объёмов и кластеры")
     hl = float(rules["ref_half_life_days"]) or 1e9
     w = {p["key"]: 0.5 ** (max(0, p["age"]) / hl) for p in all_profs}
     ws = sum(w[p["key"]] for p in profs)

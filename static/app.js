@@ -22,6 +22,36 @@ async function api(path, body) {
   if (!r.ok) throw new Error(js.error || `Ошибка ${r.status}`);
   return js;
 }
+// Долгий расчёт в фоне со шкалой: сервер считает в своём потоке и сообщает ход (товары, образцы, страницы
+// Озона), страница спрашивает раз в 0,7 с. Шкалы всех идущих расчётов — в панели внизу экрана.
+const JOBS = new Map();
+const clockS = (s) => { s = Math.max(0, Math.round(s || 0)); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); };
+function drawJobs() {
+  let box = $("#jobBox");
+  if (!box) { box = document.createElement("div"); box.id = "jobBox"; box.className = "job-box"; document.body.appendChild(box); }
+  box.classList.toggle("hidden", !JOBS.size);
+  box.innerHTML = [...JOBS.values()].map((j) => `<div class="job"><div class="job-h"><b>${esc(j.title)}</b><span>${esc(j.text || "")}</span><b class="job-pct">${Math.floor(j.pct || 0)}%</b></div>
+    <div class="progress"><i style="width:${Math.max(2, j.pct || 0).toFixed(1)}%"></i></div>
+    <div class="muted small">прошло ${clockS(j.elapsed)}${j.left != null ? " · осталось ~" + clockS(j.left) : j.elapsed > 2 ? " · оцениваю время" : ""}</div></div>`).join("");
+}
+async function apiJob(path, body, title) {
+  const { job } = await api(path, { ...(body || {}), _job: 1 });
+  if (!job) throw new Error("Сервер не начал расчёт");
+  const id = job;
+  JOBS.set(id, { title: title || "Считаю", pct: 0, text: "", elapsed: 0, left: null });
+  const shown = setTimeout(drawJobs, 400);             // быстрый расчёт — без мигания панели
+  try {
+    for (;;) {
+      await new Promise((r) => setTimeout(r, 700));
+      const st = await api("/api/job/status", { job: id });
+      if (st.state === "done") return st.result;
+      if (st.state === "error") throw new Error(st.error || "Ошибка расчёта");
+      if (st.state === "gone") throw new Error("Расчёт прервался (сервер перезапустили?) — нажмите ещё раз");
+      JOBS.set(id, { title: title || st.title, pct: st.pct, text: st.text, elapsed: st.elapsed, left: st.left });
+      drawJobs();
+    }
+  } finally { clearTimeout(shown); JOBS.delete(id); drawJobs(); }
+}
 function toast(msg, err) {
   const t = $("#toast");
   t.textContent = msg; t.className = "toast" + (err ? " err" : "");
@@ -268,7 +298,7 @@ async function loadRecs() {
   keys.forEach((k) => REC_PEND.add(k));
   try {
     if (!(APP.clusters || []).length) await loadClusters();
-    const r = await api("/api/demand/recommend", { products: need.map((p) => ({ sku: p.sku, box_size: p.box_size || null, multiple: !!p.multiple })),
+    const r = await apiJob("/api/demand/recommend", { products: need.map((p) => ({ sku: p.sku, box_size: p.box_size || null, multiple: !!p.multiple })),
       clusters: (APP.clusters || []).map((c) => ({ id: c.id, name: c.name })) });
     need.forEach((p, i) => { REC[keys[i]] = r.items[p.sku] || null; });
   } catch (e) { keys.forEach((k) => { REC[k] = null; }); }      // нет базы «Статистики Ozon» — просто без подсказки
@@ -378,9 +408,9 @@ $("#findSku").onclick = async () => {
   const btn = $("#findSku"); btn.disabled = true; btn.textContent = "Ищу…";
   // группы SKU «Статистики Ozon» (и без продаж — карточки только что созданы); поиск в Озоне — если доступен
   const [G, F] = await Promise.all([
-    api("/api/demand/groups", { with_empty: true }).catch(() => ({ groups: [] })),
+    apiJob("/api/demand/groups", { with_empty: true }, "Группы SKU из «Статистики Ozon»").catch(() => ({ groups: [] })),
     // поиск в Озоне — не дольше 10 с (нет связи — окно всё равно открывается)
-    Promise.race([api("/api/products/find_new", { variants: tmp.map(vOf), hint: D.nb_hint || "", exclude: prodsOf().filter((p) => !isTmp(p.sku)).map((p) => p.sku) }).catch(() => null),
+    Promise.race([apiJob("/api/products/find_new", { variants: tmp.map(vOf), hint: D.nb_hint || "", exclude: prodsOf().filter((p) => !isTmp(p.sku)).map((p) => p.sku) }).catch(() => null),
       new Promise((ok) => setTimeout(() => ok(null), 10000))]),
   ]).finally(() => { btn.disabled = false; btn.textContent = "Привязать SKU"; });
   const groups = (G.groups || []).filter((g) => !D.nb_kind || !g.kind || g.kind === D.nb_kind);
@@ -1117,7 +1147,9 @@ function renderBatch(b) {
   const active = ships.filter((s) => !s.cancelled);
   const units = (s) => s.boxes.reduce((a, x) => a + x.qty, 0);
   const done = active.filter((s) => s.status === "done").length;
-  const pct = active.length ? Math.round(done / active.length * 100) : 0;
+  // шкала — по шагам каждой поставки (черновик → заявка → грузоместа → этикетки → пропуск), а не только по готовым
+  const STEP_W = { new: 0, draft: .1, draft_ok: .2, supply: .3, cargo: .5, labels: .75, pass: .9, done: 1, merged: 1 };
+  const pct = active.length ? Math.round(active.reduce((a, s) => a + (STEP_W[s.status] ?? 0), 0) / active.length * 100) : 0;
   const pref = b.slot_pref || {};
   const slotText = b.chosen_slot_human || (b.mode === "auto" ? `желаемо ${dmy(pref.date || pref.date_from)} ${pref.time || pref.time_from || ""}` : b.mode === "none" ? "без таймслота" : "выбор из списка");
   let h = `<a class="back" id="backList">← Все партии</a>
@@ -1142,8 +1174,8 @@ function renderBatch(b) {
     </div>
     <div class="progress ${pct === 100 ? "ok" : ""}"><i style="width:${pct}%"></i></div>
     ${b.phase !== "cancelling" && ships.some(canReplace) ? `<div class="banner warn" style="margin:14px 0 0"><b>Озон не принял поставку в: ${ships.filter(canReplace).map((s) => esc(s.name)).join(", ")}.</b> Нажмите ↻ в строке, чтобы попробовать ещё раз, или «Заменить кластер» — можно выбрать любой кластер, в том числе уже выбранный в этой партии.</div>` : ""}
-    ${b.filling ? `<div class="banner" style="margin:14px 0 0">Ставлю таймслоты в Озоне: ${b.filling.done} из ${b.filling.total} заявок. Можно не ждать: итог появится в строках поставок и в журнале.</div>` : ""}
-    ${b.phase === "cancelling" ? `<div class="banner" style="margin:14px 0 0">Отменяю заявки в Озоне — это займёт до пары минут. Можно не ждать: итог появится здесь.</div>` : ""}
+    ${b.filling ? `<div class="banner" style="margin:14px 0 0">Ставлю таймслоты в Озоне: ${b.filling.done} из ${b.filling.total} заявок. Можно не ждать: итог появится в строках поставок и в журнале.<div class="progress" style="margin-top:8px"><i style="width:${Math.max(2, 100 * b.filling.done / Math.max(b.filling.total, 1)).toFixed(0)}%"></i></div></div>` : ""}
+    ${b.phase === "cancelling" ? `<div class="banner" style="margin:14px 0 0">Отменяю заявки в Озоне — это займёт до пары минут. Можно не ждать: итог появится здесь.${(() => { const all = ships.filter((s) => s.order_id && (s.status === "cancelled" || s.status === "cancelling")); const ok = all.filter((s) => s.status === "cancelled").length; return all.length ? `<div class="row" style="margin:8px 0 0;justify-content:space-between"><span class="muted small">отменено ${ok} из ${all.length}</span></div><div class="progress" style="margin-top:4px"><i style="width:${Math.max(2, 100 * ok / all.length).toFixed(0)}%"></i></div>` : ""; })()}</div>` : ""}
     ${b.phase === "cancelled" ? `<div class="banner" style="margin:14px 0 0">Все заявки этой партии отменены${b.cancel_result?.at ? " " + esc(b.cancel_result.at) : ""}. Чтобы отправить те же товары снова, нажмите «Создать заново».</div>` : ""}
     ${b.error && b.phase !== "cancelled" ? `<div class="banner err" style="margin:14px 0 0">${esc(b.error)}</div>` : ""}
     ${ships.some((s) => s.mismatch && !s.cancelled) ? `<div class="banner err" style="margin:14px 0 0"><b>Есть поставки, которые едут не в тот кластер</b> — они отмечены красным. Отмените их кнопкой «Отменить» в строке и создайте эти города заново новой партией.</div>` : ""}</div>`;
@@ -1431,7 +1463,7 @@ async function askReplace(b, s) {
   // рекомендованный кластер — по спросу (3.12.0): кому этих товаров больше всего не хватает; выбор остаётся любой
   let rec = null, recNote = "";
   try {
-    const r = await api("/api/batch/recommend", { id: b.id, key: skey(s), clusters: (APP.clusters || []).map((c) => ({ id: c.id, name: c.name })) });
+    const r = await apiJob("/api/batch/recommend", { id: b.id, key: skey(s), clusters: (APP.clusters || []).map((c) => ({ id: c.id, name: c.name })) });
     rec = (r.options || [])[0] || null;
     recNote = rec ? `★ Рекомендую «${esc(rec.name)}»: по спросу ему не хватает ≈ ${fmt(rec.need)} шт этих товаров${rec.in_batch ? " (уже есть в партии)" : ""}` : esc(r.note || "");
   } catch (e) { recNote = `Рекомендации нет: ${esc(e.message)}`; }
@@ -1719,7 +1751,7 @@ function dmPriceTxt(p) {
 }
 // st — что задано в окне: дни закупки и «Закуплено» по товарам (пусто — купить на st.days дней)
 async function fetchDemand(prods, skip, st = null) {
-  return api("/api/demand/plan", {
+  return apiJob("/api/demand/plan", {
     skip, undated: (st && st.way) || D.dm_way || null,
     clusters: (APP.clusters || []).map((c) => ({ id: c.id, name: c.name })),
     products: prods.map((p) => {
@@ -1761,7 +1793,7 @@ const NB_KINDS = { card: "Карты памяти", flash: "Флешки" };
 async function fetchNew(prods, st, skip) {
   const price = D.nb_prices || {}, man = D.nb_manual;
   const refs = man ? [...new Set([...man.sh, ...man.sz])] : [];
-  return api("/api/demand/newplan", {
+  return apiJob("/api/demand/newplan", {
     refs, skip, total: st.qty ? null : st.total || null, days: st.days || null, kind: D.nb_kind || null,
     share_refs: man ? man.sh : null, size_refs: man ? man.sz : null,
     clusters: (APP.clusters || []).map((c) => ({ id: c.id, name: c.name })),
@@ -1821,7 +1853,7 @@ async function ndLatest(kind) {
   const box = $("#ndLatest"); if (!box) return;
   box.innerHTML = '<span class="muted small">Ищу последние созданные карточки…</span>';
   let r = null;
-  try { r = await api("/api/products/latest_kind", { kind }); } catch (e) { r = null; }
+  try { r = await apiJob("/api/products/latest_kind", { kind }, "Последние карточки в Озоне"); } catch (e) { r = null; }
   if (($("#ndKind") || {}).value !== kind || !$("#ndLatest")) return;      // вид уже поменяли / окно закрыто
   ND_LATEST = r && r.cards.length ? Object.assign(r, { kind }) : null;
   const draft = $("#ndDraft");
