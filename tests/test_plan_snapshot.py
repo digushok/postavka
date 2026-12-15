@@ -59,3 +59,22 @@ def test_selling_without_accepted_supply_is_current():
     li = {x["key"]: x for x in r["lines"]}
     assert li["micro"]["current"] == "g:13микро"
     assert "g:14микро" in {x["key"] for x in r["hidden"]}
+
+
+def test_no_acceptance_detail():
+    """Причина «нет подтверждённой приёмки» говорит, что видно в последней заявке."""
+    import sqlite3
+    import planning as PL
+    from tests import ozon_data_fixture as F
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "o.db")
+        sqlite3.connect(path).close()
+        c = sqlite3.connect(path)
+        c.executescript(F.SUPPLY_MIN_DDL)
+        c.close()
+        assert "нет ни одной заявки" in PL.no_acceptance_detail(sqlite3.connect(path), "Discon", ["111"])
+        F.accept(path, "Discon", 111, "2026-12-02", qty_accepted=0)
+        assert "принято 0 шт" in PL.no_acceptance_detail(sqlite3.connect(path), "Discon", ["111"])
+        F.accept(path, "Discon", 222, None, state="IN_TRANSIT", qty_accepted=None)
+        t = PL.no_acceptance_detail(sqlite3.connect(path), "Discon", ["222"])
+        assert "«в пути», дата приёмки не записана" in t
