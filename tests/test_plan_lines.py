@@ -94,12 +94,38 @@ def discon(d):
 
 
 PROF = {"id": "p1", "name": "Discon", "ozon_data_shop": "Discon", "calc_rules": {}, "products": {}}
+NOTOP = dict(PROF, calc_rules={"plan_top_count": 0})
+
+
+def test_top_outside_lines_without_cards_flash_pb():
+    """3.16.0: по умолчанию — 10 самых продаваемых за 30 дн. вне линеек; карты памяти, флешки и повербанки (и
+    отдельные карточки, и группы не из линеек) в топ не берутся, регистратор с картой памяти и геймпад с USB — берутся."""
+    with tempfile.TemporaryDirectory() as d:
+        gs = [dict(key="12микро", name=MICRO, vars=V6, start=9, days=9, rate=30, stock=300),
+              dict(key="2026-08-08", name=MICRO, vars=V6, start=20, days=19, rate=90, stock=100)]
+        cards = [(8000000001, "Карта памяти microSD 64 ГБ", 99, 500), (8000000002, "USB флешка 32 ГБ", 98, 500),
+                 (8000000003, "Внешний аккумулятор 10000 мАч", 97, 500),
+                 (8000000004, "Видеорегистратор + карта памяти 64 ГБ", 50, 500), (8000000005, "Геймпад USB", 40, 500),
+                 (8000000006, "Наушники", 1, 500)]
+        path = build(d, "Discon", gs, cards)
+        r = PL.shop_plan(PROF, CLS, today=T, path=path)
+        got = {it["key"] for it in r["items"] if it["kind"] == "card"}
+        assert got == {"s:8000000004", "s:8000000005", "s:8000000006"}
+        assert r["top"]["n"] == 10 and r["top"]["kinds"] == 9 and r["top"]["picked"] == 3
+        prof = dict(PROF, calc_rules={"plan_top_count": 1}, products={"8000000002": {"in_plan": True}})
+        r = PL.shop_plan(prof, CLS, today=T, path=path)        # отмеченная вручную флешка — в планировании
+    assert {it["key"] for it in r["items"] if it["kind"] == "card"} == {"s:8000000002", "s:8000000004"}
+
+
+def test_retired_plan_top_n_ignored():
+    import demand as DM
+    assert DM.check_rules({"plan_top_n": 0})["plan_top_count"] == 10
 
 
 def test_discon_two_lines_nothing_else():
     with tempfile.TemporaryDirectory() as d:
         path = discon(d)
-        r = PL.shop_plan(PROF, CLS, today=T, path=path)
+        r = PL.shop_plan(NOTOP, CLS, today=T, path=path)
     assert [x["key"] for x in r["lines"]] == ["micro", "usb"]
     li = {x["key"]: x for x in r["lines"]}
     assert li["micro"]["current"] == "g:12микро" and li["usb"]["current"] == "g:11юсб"
@@ -114,7 +140,7 @@ def test_discon_two_lines_nothing_else():
 def test_in_plan_card_block():
     with tempfile.TemporaryDirectory() as d:
         path = discon(d)
-        prof = dict(PROF, products={"6168461449": {"in_plan": True, "short": "ДЖ1"}})
+        prof = dict(NOTOP, products={"6168461449": {"in_plan": True, "short": "ДЖ1"}})
         r = PL.shop_plan(prof, CLS, today=T, path=path)
     cards = [it for it in r["items"] if it["kind"] == "card"]
     assert [it["title"] for it in cards] == ["ДЖ1"] and cards[0]["in_plan"]

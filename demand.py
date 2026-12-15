@@ -105,7 +105,7 @@ DEFAULT_RULES = {
     "plan_frozen_days": 45,
     "plan_low_units": 200,
     "plan_next_batch_pct": 75,
-    "plan_top_n": 0,
+    "plan_top_count": 10,
     "plan_top_days": 30,
     "plan_supply_months": 2,
 }
@@ -137,7 +137,7 @@ RULES_HELP = {
     "plan_frozen_days": "Планирование: запас в кластере больше стольких дней — «заморожено» (можно не возить туда / перераспределить)",
     "plan_low_units": "Планирование: у объёма партии меньше стольких штук на всех складах — карточка проседает в поиске",
     "plan_next_batch_pct": "Планирование: при скольких % проданного текущей партии запускать следующую",
-    "plan_top_n": "Планирование: кроме отмеченных «В планировании» — ещё столько самых продаваемых товаров (не из линеек); 0 — никого",
+    "plan_top_count": "Планирование: кроме отмеченных «В планировании» — ещё столько самых продаваемых товаров вне линеек (без карт памяти, флешек и повербанков); 0 — никого",
     "plan_top_days": "Планирование: за сколько последних дней считать «самые продаваемые»",
     "returns_by_kind": "По спросу: доля «возвращаются от покупателей», которая вернётся в продажу, по виду товара (из оборотной ведомости 01.10–07.12: карты 0,34, флешки 0,17, повербанки Discon 0,88, камеры и геймпады 0,98; у birshop по умолчанию повербанки 0,42). Виды: card — карты памяти, flash — флешки, powerbank — повербанки, camera — камеры и видеоняни, gamepad — геймпады. Своя доля у товара (Настройки → Товары) важнее; вид не понятен — returns_factor",
     "undated_transit": "По спросу: что считать с «в пути», у которого нет даты прихода (перемещения Озона, заявки без таймслота): now — доступно сразу (как до 3.8), never — не придёт до конца срока. Свои заявки с таймслотом считаются по дате. В окне «По спросу» можно переключить для одного расчёта",
@@ -206,10 +206,16 @@ def merged_rules(rules):
     return out
 
 
+# убранные правила: в сохранённых настройках магазина остаются, при проверке молча отбрасываются
+# (plan_top_n по умолчанию был 0 и сохранялся из «Настроек» — с 3.16.0 вместо него plan_top_count = 10)
+RETIRED_RULES = {"plan_top_n"}
+
+
 def check_rules(rules):
     """Проверяет правила, присланные из «Настроек». Возвращает их в чистом виде или DemandError."""
     if not isinstance(rules, dict):
         raise DemandError("Правила — это объект {…}")
+    rules = {k: v for k, v in rules.items() if k not in RETIRED_RULES}
     bad = [k for k in rules if k not in DEFAULT_RULES]
     if bad:
         raise DemandError("Неизвестные правила: " + ", ".join(bad))
@@ -218,7 +224,7 @@ def check_rules(rules):
               "target_days", "max_days", "sell_through", "ref_half_life_days", "partial_day_pct", "returns_factor",
               "price_band_pct", "price_off_weight", "sale_day_weight", "low_own_uplift",
               "plan_buffer_days", "plan_warn_days", "plan_frozen_days", "plan_low_units", "plan_next_batch_pct",
-              "plan_top_n", "plan_top_days", "plan_supply_months", "cancel_warn_pp", "cancel_warn_min_orders", "uplift_window_days", "variant_out_pct",
+              "plan_top_count", "plan_top_days", "plan_supply_months", "cancel_warn_pp", "cancel_warn_min_orders", "uplift_window_days", "variant_out_pct",
               "share_price_pct", "tail_sale_pct", "tail_left_pct", "share_min_days", "soldout_stock_pct",
               "soldout_sold_pct", "soldout_out_share", "auto_ref_days", "auto_ref_max", "auto_size_min_days",
               "auto_size_peak_pct", "share_gap_rub", "filled_curve_weight", "soldout_decay", "variant_low_units",
