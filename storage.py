@@ -295,9 +295,21 @@ def save_profile(p):
         save_profiles(d)
 
 
+def unique_name(name, taken):
+    """«Демо-магазин», «Демо-магазин 2»…: два магазина с одним названием в списке сверху не различить."""
+    taken = {str(t or "").strip().lower() for t in taken}
+    if name.strip().lower() not in taken:
+        return name
+    n = 2
+    while f"{name} {n}".strip().lower() in taken:
+        n += 1
+    return f"{name} {n}"
+
+
 def new_profile(name, demo=False):
     with _lock:
         d = load_profiles()
+        name = unique_name(name, [x.get("name") for x in d["profiles"]])
         p = dict(copy.deepcopy(DEFAULT_SETTINGS), id=uuid.uuid4().hex[:8], name=name, demo=demo)
         d["profiles"].append(p)
         d["active"] = p["id"]
