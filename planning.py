@@ -374,6 +374,39 @@ def months_back(today, n):
     return date(y, m, min(today.day, calendar.monthrange(y, m)[1]))
 
 
+STATE_RU = {"DATA_FILLING": "заполнение данных", "READY_TO_SUPPLY": "готова к отгрузке",
+            "ACCEPTED_AT_SUPPLY_WAREHOUSE": "принята в точке отгрузки", "IN_TRANSIT": "в пути",
+            "ACCEPTANCE_AT_STORAGE_WAREHOUSE": "приёмка на складе", "REPORTS_CONFIRMATION_AWAITING": "ждёт согласования актов",
+            "REPORT_REJECTED": "акт отклонён", "COMPLETED": "завершена", "REJECTED_AT_SUPPLY_WAREHOUSE": "отказано в приёмке",
+            "CANCELLED": "отменена", "OVERDUE": "просрочена"}
+
+
+def no_acceptance_detail(c, shop, skus):
+    """Почему у SKU нет подтверждённой приёмки — по последней заявке с ними в «Статистике»: строка для причины."""
+    ss = [int(x) for x in skus if str(x).isdigit()]
+    if not ss or not NB._has_table(c, "hist_supply_order") or not NB._has_table(c, "hist_supply_order_item"):
+        return ""
+    oc = DM._columns(c, "hist_supply_order")
+    col = lambda n: f"o.{n}" if n in oc else "NULL"
+    ph = ",".join("?" * len(ss))
+    r = c.execute(
+        f"SELECT {col('order_number')}, {col('created_at')}, {col('state')}, {col('accepted_date')}, "
+        f"(SELECT SUM(j.qty_accepted) FROM hist_supply_order_item j WHERE j.shop = o.shop AND j.order_id = o.order_id "
+        f"AND j.supply_id = o.supply_id) FROM hist_supply_order o WHERE o.shop = ? AND EXISTS (SELECT 1 FROM "
+        f"hist_supply_order_item i WHERE i.shop = o.shop AND i.order_id = o.order_id AND i.supply_id = o.supply_id "
+        f"AND i.sku IN ({ph})) ORDER BY {col('created_at')} DESC, o.order_id DESC LIMIT 1", [shop] + ss).fetchone()
+    if not r:
+        return "в «Статистике» нет ни одной заявки с этими товарами"
+    num, made, st, accd, qacc = r
+    head = f"последняя заявка {num or ''}".rstrip() + (f" от {_dmy(str(made)[:10])}" if made else "")
+    st_ru = STATE_RU.get(st or "", st or "статус неизвестен")
+    if st in NOT_ARRIVED:
+        return f"{head}: {st_ru}"
+    if not accd:
+        return f"{head}: «{st_ru}», дата приёмки не записана"
+    return f"{head}: «{st_ru}», принято {qacc if qacc is not None else '?'} шт"
+
+
 def last_acceptance(c, shop, today):
     """Последняя подтверждённая приёмка на складе Озона по SKU: {sku: "ГГГГ-ММ-ДД"} — день приёмки поставки
     (hist_supply_order.accepted_date, иначе supply_arrival.acceptance_started_date), в которой этот SKU был.
@@ -1079,7 +1112,8 @@ def shop_plan(profile, clusters=None, manual=None, inbound=None, today=None, pat
                 if sum(top_sales(c, shop, [x for x in ss if str(x).isdigit()],
                                  _iso(today - timedelta(days=SELLING_DAYS))).values()) > 0:
                     return None
-                return "нет подтверждённой приёмки на складе Озона"
+                more = no_acceptance_detail(c, shop, ss)
+                return "нет подтверждённой приёмки на складе Озона" + (f" ({more})" if more else "")
             if d < cut:
                 return f"последняя поставка {_dmy(d)} — больше {months} мес. назад (раньше {_dmy(cut)})"
             return None
