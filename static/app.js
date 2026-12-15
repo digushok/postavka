@@ -2497,11 +2497,18 @@ function renderPlan() {
   // топ товаров
   const R = (shops.find((s) => !s.error) || {}).rules || {};
   $("#plTopH").textContent = "Товары";
-  $("#plTopSub").textContent = `Только отмеченные «В планировании» (Настройки → Товары)${R.plan_top_n ? ` и ещё ${R.plan_top_n} самых продаваемых за ${R.plan_top_days ?? 30} дн.` : ""}. Везде в планировании — только товары, принятые на склад Озона за ${R.plan_supply_months ?? 2} мес.${shops[0] && shops[0].supply_cut ? ` (с ${dmy(shops[0].supply_cut)})` : ""}. Полоса — сколько товара останется по дням (прогноз).`;
+  const TP = (shops.find((s) => !s.error) || {}).top || {};
+  const tn = R.plan_top_count ?? TP.n ?? 10, td = R.plan_top_days ?? TP.days ?? 30;
+  $("#plTopSub").textContent = `Отмеченные «В планировании» (Настройки → Товары)${tn ? ` и ${tn} самых продаваемых за ${td} дн. вне линеек — без карт памяти, флешек и повербанков` : ""}. Везде в планировании — только товары, принятые на склад Озона за ${R.plan_supply_months ?? 2} мес.${shops[0] && shops[0].supply_cut ? ` (с ${dmy(shops[0].supply_cut)})` : ""}. Полоса — сколько товара останется по дням (прогноз).`;
   plRenderHidden(shops);
   const tr = cards.slice().sort((a, b) => a[0].title.localeCompare(b[0].title));
-  $("#plTopCard").classList.toggle("hidden", !tr.length);
-  $("#plTop").innerHTML = tr.length ? `<div class="pl-tl">${plAxisRow()}${tr.map(([it, s]) => plTopRow(it, s)).join("")}</div>${plLegend(false)}` : "";
+  const anyShop = shops.some((s) => !s.error);
+  $("#plTopCard").classList.toggle("hidden", !tr.length && !anyShop);
+  const why = !tn ? "в Настройках → Планирование стоит 0 самых продаваемых и ничего не отмечено «В планировании»"
+    : !TP.sold ? `за ${td} дн. нет продаж товаров вне линеек`
+    : [TP.kinds ? `${TP.kinds} — карты, флешки или повербанки` : "", TP.hidden ? `${TP.hidden} — в «Скрыто из планирования»` : ""].filter(Boolean).join(", ") || "у них нет ни продаж, ни остатка";
+  $("#plTop").innerHTML = tr.length ? `<div class="pl-tl">${plAxisRow()}${tr.map(([it, s]) => plTopRow(it, s)).join("")}</div>${plLegend(false)}`
+    : `<p class="muted">Нет товаров вне линеек: ${esc(why)}.</p>`;
   // таблица (все видимые; скрытые — по кнопке выше)
   const trows = rows;
   $("#plTable").innerHTML = trows.length ? `<div class="scroll"><table class="grid pl-grid"><thead><tr><th></th><th>Товар</th><th class="r">Остаток, шт</th><th class="r" title="Факт за 3 и 7 дней и расчётный (как в «По спросу» / по кривой партии)">Продаётся, шт/д</th><th class="r">Хватит</th><th>Первым кончится</th><th>Партия</th><th>Что едет</th><th>Отправить до</th></tr></thead><tbody>${trows.map(([it, s]) => {
@@ -2772,12 +2779,12 @@ function renderPlanSettings() {
   const R = (DM && DM.rules) || {};
   $("#plB").value = R.plan_buffer_days ?? 2; $("#plW").value = R.plan_warn_days ?? 7; $("#plF").value = R.plan_frozen_days ?? 45;
   $("#plL").value = R.plan_low_units ?? 200; $("#plP").value = R.plan_next_batch_pct ?? 75;
-  $("#plN").value = R.plan_top_n ?? 0; $("#plND").value = R.plan_top_days ?? 30; $("#plSM").value = R.plan_supply_months ?? 2;
+  $("#plN").value = R.plan_top_count ?? 10; $("#plND").value = R.plan_top_days ?? 30; $("#plSM").value = R.plan_supply_months ?? 2;
 }
 $("#plSave").onclick = () => {
   if (!DM) return;
   const v = (id) => parseInt($(id).value, 10);
-  const r = { plan_buffer_days: v("#plB"), plan_warn_days: v("#plW"), plan_frozen_days: v("#plF"), plan_low_units: v("#plL"), plan_next_batch_pct: v("#plP"), plan_top_n: v("#plN"), plan_top_days: v("#plND"), plan_supply_months: v("#plSM") };
+  const r = { plan_buffer_days: v("#plB"), plan_warn_days: v("#plW"), plan_frozen_days: v("#plF"), plan_low_units: v("#plL"), plan_next_batch_pct: v("#plP"), plan_top_count: v("#plN"), plan_top_days: v("#plND"), plan_supply_months: v("#plSM") };
   if (Object.values(r).some((x) => !(x >= 0)) || !(r.plan_next_batch_pct >= 1 && r.plan_next_batch_pct <= 100) || !(r.plan_top_days >= 1)) return toast("Нужны целые числа не меньше 0 (процент — от 1 до 100)", true);
   PLN = null;
   saveDemand({ rules: { ...DM.rules, ...r }, why: "Настройки → Планирование" }).then(() => api("/api/plan/run", {})).catch(() => {});

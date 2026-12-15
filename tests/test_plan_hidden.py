@@ -94,12 +94,12 @@ def test_top_n_skips_old_and_manual():
     NEXT убран вручную — топ его не возвращает."""
     with tempfile.TemporaryDirectory() as d:
         path, _ = _db(d)
-        r = PL.shop_plan(_prof(calc_rules={"plan_top_n": 1}), CLS, today=T, path=path)
+        r = PL.shop_plan(_prof(calc_rules={"plan_top_count": 1}), CLS, today=T, path=path)
         cards = {it["key"] for it in r["items"] if it["kind"] == "card"}
         assert cards == {"s:%d" % NEW, "s:%d" % NEXT}
         hid = {x["key"]: x for x in r["hidden"]}
         assert hid["s:%d" % TOP]["src"] == "топ продаж" and "01.09.2026" in hid["s:%d" % TOP]["reason"]
-        prof = _prof(calc_rules={"plan_top_n": 1}, plan_hidden={"s:%d" % NEXT: {"at": "2026-12-11"}})
+        prof = _prof(calc_rules={"plan_top_count": 1}, plan_hidden={"s:%d" % NEXT: {"at": "2026-12-11"}})
         r = PL.shop_plan(prof, CLS, today=T, path=path)
     cards = {it["key"] for it in r["items"] if it["kind"] == "card"}
     assert "s:%d" % NEXT not in cards
@@ -117,7 +117,8 @@ def test_manual_hide_kept_and_returned():
     with tempfile.TemporaryDirectory() as d:
         path, _ = _db(d)
         p = ST.new_profile("Скрытие")
-        p.update(ozon_data_db=path, ozon_data_shop="Discon", products={str(NEW): {"in_plan": True}})
+        p.update(ozon_data_db=path, ozon_data_shop="Discon", products={str(NEW): {"in_plan": True}},
+                 calc_rules={"plan_top_count": 0})
         ST.save_profile(p)
         sig0 = A._plan_sig(p, T)
         orig, started = A.start_plan_job, []
