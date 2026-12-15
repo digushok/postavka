@@ -177,6 +177,30 @@ def color_of(name, offer=None):
     return None
 
 
+def sold_after_snapshot(c, shop, skus, last):
+    """Штук FBO-заказов (без отмен), сделанных позже момента последнего снимка остатков магазина: при 0 шт по снимку
+    это значит, что снимок неполный — со склада, где по снимку пусто, заказать нельзя."""
+    ok = [int(x) for x in skus if str(x).isdigit()]
+    if not ok or not last:
+        return 0
+    try:
+        at = c.execute("SELECT MAX(snapshot_at) FROM snap_stock_cluster WHERE shop = ? AND date_msk = ?",
+                       (shop, last)).fetchone()[0]
+        if not at or "created_at" not in DM._columns(c, "hist_posting_item"):
+            return 0
+        st = "AND COALESCE(status, '') != 'cancelled' " if "status" in DM._columns(c, "hist_posting_item") else ""
+        q = ",".join("?" * len(ok))
+        n = c.execute(f"SELECT SUM(quantity) FROM hist_posting_item WHERE shop = ? AND scheme = 'FBO' {st}"
+                      f"AND REPLACE(created_at, ' ', 'T') > ? AND sku IN ({q})",
+                      (shop, str(at).replace(" ", "T")[:19], *ok)).fetchone()[0]
+        return float(n or 0)
+    except sqlite3.Error:
+        return 0
+
+
+SELLING_DAYS = 7      # FBO-заказы за столько дней без подтверждённой приёмки — приёмка идёт, товар уже продаётся
+
+
 def top_sales(c, shop, skus, since):
     """Продано штук (FBO, без отмен) с since по каждому SKU: {sku: шт}."""
     if not skus:
@@ -1050,6 +1074,11 @@ def shop_plan(profile, clusters=None, manual=None, inbound=None, today=None, pat
                 return "нет данных о поставках в «Статистике Ozon»"
             d = last_of(ss)
             if not d:
+                # приёмка ещё идёт (акт не подписан, в заявке 0 принято), а Озон уже продаёт со склада — партия
+                # на складе: по сроку не убирается. Старую приёмку продажи по-прежнему не продлевают.
+                if sum(top_sales(c, shop, [x for x in ss if str(x).isdigit()],
+                                 _iso(today - timedelta(days=SELLING_DAYS))).values()) > 0:
+                    return None
                 return "нет подтверждённой приёмки на складе Озона"
             if d < cut:
                 return f"последняя поставка {_dmy(d)} — больше {months} мес. назад (раньше {_dmy(cut)})"
@@ -1128,6 +1157,14 @@ def shop_plan(profile, clusters=None, manual=None, inbound=None, today=None, pat
             for s_, nm in c.execute(f"SELECT sku, MAX(name) FROM hist_posting_item WHERE shop = ? AND sku IN "
                                     f"({','.join('?' * len(ss))}) GROUP BY sku", (shop, *[int(x) for x in ss])):
                 G_names[str(s_)] = nm or ""
+            no_name = [x for x in ss if not G_names.get(str(x)) and str(x).isdigit()]
+            if no_name and {"sku", "name"} <= DM._columns(c, "dim_product"):
+                # SKU без продаж (новая или запасная карточка) — объём по названию из справочника товаров
+                for s_, nm in c.execute(f"SELECT sku, MAX(name) FROM dim_product WHERE shop = ? AND sku IN "
+                                        f"({','.join('?' * len(no_name))}) GROUP BY sku",
+                                        (shop, *[int(x) for x in no_name])):
+                    if nm:
+                        G_names[str(s_)] = nm
             pb = None
             if ln == "pb":
                 pb = {"refs": [k for k, l_ in gline.items() if l_ == "pb" and k != key
@@ -1135,7 +1172,11 @@ def shop_plan(profile, clusters=None, manual=None, inbound=None, today=None, pat
             w = []
             it = plan_batch(c, shop, key, ss, G_names, profile, path, clusters, rules, today, last, stale, w, starts,
                             sup, light=newest.get(ln) != key, pb=pb)
-            if not it or it["stock"]["total"] <= 0:       # распроданная партия — не планируется
+            if it and it["stock"]["total"] <= 0 and sold_after_snapshot(c, shop, ss, last) > 0:
+                # по снимку 0, а после снимка товар заказывают со склада — снимок неполный (обрыв сбора остатков)
+                w.append("По снимку остатков " + (_dmy(last) if last else "—") + " — 0 шт, но после снимка товар "
+                         "заказывают: снимок, похоже, неполный — запустите сбор «Остатки» в «Статистике Ozon»")
+            elif not it or it["stock"]["total"] <= 0:       # распроданная партия — не планируется
                 gone[key] = ("не найден старт партии (нет продаж в «Статистике Ozon»)" if not it else
                              "по снимку остатков «Статистики Ozon» " + (_dmy(last) if last else "—")
                              + " — 0 шт на складах и в пути")
