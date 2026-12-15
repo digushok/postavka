@@ -7,7 +7,7 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 const num = (v) => { const n = parseInt(String(v).replace(/\s/g, ""), 10); return isNaN(n) ? 0 : n; };
 const fmt = (n) => Number(n || 0).toLocaleString("ru-RU");
 
-let APP = { profile: null, profiles: [], clusters: null };
+let APP = { profile: null, profiles: [], clusters: null, shop: null };   // shop — магазин этой вкладки (X-Shop)
 let D = null;            // черновик новой поставки
 let PLAN = null;         // последний расчёт с сервера
 let openBatch = null;    // id открытой партии
@@ -15,8 +15,12 @@ let pollTimer = null;
 let selSlot = null;
 
 /* ---------------- служебное ---------------- */
+// ссылки на файлы магазина (этикетки, журналы) — с магазином этой вкладки
+const shopQ = (sep = "?") => (APP.shop ? `${sep}shop=${encodeURIComponent(APP.shop)}` : "");
 async function api(path, body) {
-  const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+  const headers = { "Content-Type": "application/json" };
+  if (APP.shop) headers["X-Shop"] = APP.shop;       // магазин этой вкладки, а не последний выбранный в браузере
+  const r = await fetch(path, { method: "POST", headers, body: JSON.stringify(body || {}) });
   let js = {};
   try { js = await r.json(); } catch (e) { /* пусто */ }
   if (!r.ok) throw new Error(js.error || `Ошибка ${r.status}`);
@@ -121,7 +125,7 @@ $$(".tabs button").forEach((b) => (b.onclick = () => { if (b.dataset.tab === "ba
 /* ---------------- загрузка ---------------- */
 async function loadState() {
   const s = await api("/api/state");
-  APP.profile = s.profile; APP.profiles = s.profiles; APP.dataDir = s.data_dir; APP.server = !!s.server;
+  APP.profile = s.profile; APP.shop = s.profile.id; APP.profiles = s.profiles; APP.dataDir = s.data_dir; APP.server = !!s.server;
   document.body.classList.toggle("server", APP.server);
   APP.ver = { version: s.version, date: s.release_date, repo: s.repo, changes: s.changes || [] };
   $("#verFoot").textContent = `Поставки Ozon · версия ${s.version} от ${dmy(s.release_date)}`;
@@ -134,7 +138,7 @@ async function loadState() {
 $("#shopSel").onchange = async (e) => {
   closeBatch();                                   // партия прежнего магазина больше не обновляется
   lsSet("tab", "new");
-  await api("/api/profile/select", { id: e.target.value });
+  await api("/api/profile/select", { id: e.target.value }); APP.shop = e.target.value;
   APP.clusters = null;
   await init();
   showTab("new"); scrollTo(0, 0);                 // всегда — на «Новую поставку»
@@ -478,7 +482,7 @@ $("#mxTpl").onclick = async () => {
       all_clusters: (APP.clusters || []).map((c) => c.name).sort((a, b) => a.localeCompare(b, "ru")),
     };
     const a = document.createElement("a");
-    a.href = "/matrix-template.xlsx?d=" + encodeURIComponent(JSON.stringify(d));
+    a.href = "/matrix-template.xlsx?d=" + encodeURIComponent(JSON.stringify(d)) + shopQ("&");
     document.body.appendChild(a); a.click(); a.remove();
     toast("Шаблон сохранён в «Загрузки»: в нём ваши товары и кластеры");
   } catch (e) { toast(e.message, true); }
@@ -1601,15 +1605,15 @@ function barcodesCard(b) {
         <div class="bc-a">${x.has_label && !x.cities
           ? `<button class="btn soft sm" disabled title="Ни одна заявка с этим товаром не создана">Штрихкоды</button>`
           : x.has_label
-          ? `<span class="bc-pair"><a class="btn soft sm" target="_blank" href="/barcodes/${encodeURIComponent(b.id)}/${encodeURIComponent(x.sku)}">Штрихкоды</a><a class="link small" data-bcup="${esc(x.sku)}" title="Загрузить другую этикетку товара">заменить</a></span>`
+          ? `<span class="bc-pair"><a class="btn soft sm" target="_blank" href="/barcodes/${encodeURIComponent(b.id)}/${encodeURIComponent(x.sku)}${shopQ()}">Штрихкоды</a><a class="link small" data-bcup="${esc(x.sku)}" title="Загрузить другую этикетку товара">заменить</a></span>`
           : `<button class="btn primary sm" data-bcup="${esc(x.sku)}" title="Скачайте этикетку товара в кабинете Озона и загрузите сюда — один раз для этого товара">Загрузить этикетку</button>`}
         ${x.cargo
-          ? `<a class="btn soft sm" target="_blank" href="/cargo/${encodeURIComponent(b.id)}/${encodeURIComponent(x.sku)}" title="Этикетки грузомест этого товара из Озона, на каждой — сколько в ней штук">Грузоместа</a>${x.cargo_missing ? `<span class="warn-text small" title="Этикетки ещё не получены для ${x.cargo_missing} пост.">не все</span>` : ""}`
+          ? `<a class="btn soft sm" target="_blank" href="/cargo/${encodeURIComponent(b.id)}/${encodeURIComponent(x.sku)}${shopQ()}" title="Этикетки грузомест этого товара из Озона, на каждой — сколько в ней штук">Грузоместа</a>${x.cargo_missing ? `<span class="warn-text small" title="Этикетки ещё не получены для ${x.cargo_missing} пост.">не все</span>` : ""}`
           : `<button class="btn soft sm" disabled title="Этикетки грузомест появятся, когда поставки будут созданы">Грузоместа</button>`}
         <label class="done-tg" title="Штрихкоды этого товара наклеены"><input type="checkbox" data-done="sku:${esc(x.sku)}" ${dn ? "checked" : ""}>${dn ? esc(dn.at) : ""}</label></div></div>`;
     }).join("")}</div><input type="file" id="bcFile" accept=".pdf,application/pdf" class="hidden"></div>`;
 }
-function fileUrl(b, rel) { return `/files/${encodeURIComponent(b.id)}/${rel.split("/").map(encodeURIComponent).join("/")}`; }
+function fileUrl(b, rel) { return `/files/${encodeURIComponent(b.id)}/${rel.split("/").map(encodeURIComponent).join("/")}${shopQ()}`; }
 function humanSlot(s) {
   const a = new Date(s[0].slice(0, 16)), z = new Date(s[1].slice(0, 16));
   const d = ["вс", "пн", "вт", "ср", "чт", "пт", "сб"][a.getDay()];
@@ -1659,10 +1663,10 @@ function renderSettings() {
   renderLogs();
   renderDemandSettings();
   $("#sShops").innerHTML = APP.profiles.map((p) => `<div class="shop-row"><b>${esc(p.name)}</b>${p.demo ? ' <span class="chip plain">демо</span>' : ""}${p.id === P.id ? ' <span class="chip ok">текущий</span>' : ""}<div class="acts">${p.id !== P.id ? `<a class="link" data-sel="${p.id}">Выбрать</a><a class="link" style="color:var(--err)" data-del="${p.id}">Удалить</a>` : ""}</div></div>`).join("");
-  $$("#sShops [data-sel]").forEach((a) => (a.onclick = async () => { await api("/api/profile/select", { id: a.dataset.sel }); APP.clusters = null; await init(); showTab("settings"); }));
+  $$("#sShops [data-sel]").forEach((a) => (a.onclick = async () => { await api("/api/profile/select", { id: a.dataset.sel }); APP.shop = a.dataset.sel; APP.clusters = null; await init(); showTab("settings"); }));
   $$("#sShops [data-del]").forEach((a) => (a.onclick = async () => {
     if (!(await confirmBox("<h3>Удалить магазин из программы?</h3><p>Настройки этого магазина будут удалены. Партии останутся в папке data.</p>", "Удалить"))) return;
-    await api("/api/profile/delete", { id: a.dataset.del }); await init(); showTab("settings");
+    await api("/api/profile/delete", { id: a.dataset.del }); APP.shop = null; await init(); showTab("settings");
   }));
 }
 /* ---- расчёт по спросу: настройки ---- */
@@ -2124,7 +2128,7 @@ async function renderLogs() {
   box.innerHTML = `<div class="muted">Загружаю…</div>`;
   try {
     const list = ((await api("/api/batches")).batches || []).filter((b) => b.api_log).slice(0, 30);
-    box.innerHTML = list.length ? list.map((b) => `<div class="shop-row"><div><b>${esc(b.title || `Партия от ${b.created}`)}</b><div class="muted small">${b.title ? esc(b.created) : ""}${b.demo ? (b.title ? " · " : "") + "демо" : ""}</div></div><div class="acts"><a class="link" href="/files/${encodeURIComponent(b.id)}/api.log" download>Скачать api.log</a></div></div>`).join("")
+    box.innerHTML = list.length ? list.map((b) => `<div class="shop-row"><div><b>${esc(b.title || `Партия от ${b.created}`)}</b><div class="muted small">${b.title ? esc(b.created) : ""}${b.demo ? (b.title ? " · " : "") + "демо" : ""}</div></div><div class="acts"><a class="link" href="/files/${encodeURIComponent(b.id)}/api.log${shopQ()}" download>Скачать api.log</a></div></div>`).join("")
       : `<div class="muted">Журналов пока нет — они появляются после создания партии.</div>`;
   } catch (e) { box.innerHTML = `<div class="err-text">${esc(e.message)}</div>`; }
 }
@@ -2226,7 +2230,7 @@ async function checkUpdate(force, quiet) {
 $("#updCheck").onclick = () => checkUpdate(true);
 $("#dExport").onclick = async () => {
   const a = document.createElement("a");
-  a.href = "/export"; document.body.appendChild(a); a.click(); a.remove();
+  a.href = "/export" + shopQ(); document.body.appendChild(a); a.click(); a.remove();
   toast("Файл с настройками сохранён в «Загрузки»");
 };
 $("#dImport").onclick = () => $("#dFile").click();
@@ -2250,7 +2254,7 @@ $("#dFind").onclick = async () => {
     $$("#dFound .it").forEach((el) => (el.onclick = async () => {
       const x = r.found[+el.dataset.i];
       if (!(await confirmBox(`<h3>Перенести настройки?</h3><p>Из папки ${esc(x.path)} будут скопированы магазины, ключи, товары и партии.</p>`, "Перенести"))) return;
-      try { await api("/api/legacy/import", { path: x.path }); toast("Настройки перенесены"); APP.clusters = null; await init(); showTab("settings"); }
+      try { await api("/api/legacy/import", { path: x.path }); APP.shop = null; toast("Настройки перенесены"); APP.clusters = null; await init(); showTab("settings"); }
       catch (e) { toast(e.message, true); }
     }));
   } catch (e) { $("#dFound").innerHTML = `<div class="err-text">${esc(e.message)}</div>`; }
@@ -2259,10 +2263,10 @@ $("#shopNew").onclick = async () => {
   const ok = await confirmBox(`<h3>Новый магазин</h3><input id="promptIn" placeholder="Название магазина">`, "Создать");
   const name = ok ? (promptBox._v || "").trim() : ""; promptBox._v = "";
   if (!name) return;
-  await api("/api/profile/new", { name }); APP.clusters = null; await init(); showTab("settings");
+  APP.shop = (await api("/api/profile/new", { name })).profile.id; APP.clusters = null; await init(); showTab("settings");
 };
 $("#shopDemo").onclick = async () => {
-  await api("/api/profile/new", { name: "Демо-магазин", demo: true }); APP.clusters = null; await init(); showTab("new");
+  APP.shop = (await api("/api/profile/new", { name: "Демо-магазин", demo: true })).profile.id; APP.clusters = null; await init(); showTab("new");
 };
 
 $("#quitBtn").onclick = async () => {
@@ -2726,7 +2730,7 @@ function planCard(it, sp) {
 // «Создать поставку»: «По спросу» с этим товаром / черновик «Новой партии»
 async function planMake(it, sp) {
   $("#modal").classList.add("hidden");
-  if (sp.profile_id !== APP.profile.id) { await api("/api/profile/select", { id: sp.profile_id }); APP.clusters = null; PLN = null; await init(); }
+  if (sp.profile_id !== APP.profile.id) { await api("/api/profile/select", { id: sp.profile_id }); APP.shop = sp.profile_id; APP.clusters = null; PLN = null; await init(); }
   showTab("new");
   if (it.kind === "batch") { nbNewDraft(); return; }
   const sku = it.skus[0];

@@ -86,8 +86,8 @@ select { cursor: pointer; }
 .hint { display: inline-grid; place-items: center; margin-left: 5px; width: 15px; height: 15px; border-radius: 50%; background: var(--line); color: var(--muted); font-size: 10px; cursor: help; vertical-align: 1px; }
 
 /* переключатель */
-.switch { display: inline-flex; align-items: center; gap: 10px; cursor: pointer; color: var(--ink); font-size: 14px; user-select: none; }
-.switch input { position: absolute; opacity: 0; pointer-events: none; }
+.switch { position: relative; display: inline-flex; align-items: center; gap: 10px; cursor: pointer; color: var(--ink); font-size: 14px; user-select: none; }
+.switch input { position: absolute; left: 0; top: 0; opacity: 0; pointer-events: none; }   /* не уводит страницу вбок на телефоне */
 .switch .sw { width: 38px; height: 22px; border-radius: 999px; background: #d5d7e2; position: relative; transition: background .2s; flex: none; }
 .switch .sw::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, .2); transition: transform .2s; }
 .switch input:checked + .sw { background: var(--accent); }
@@ -624,7 +624,9 @@ body.server #bFolder, body.server #bLabelsFolder { display: none !important; }
   .pl-trow-h > div:first-child, .pl-trow-h > div:last-child { display: none; }
   .pl-step b { font-size: 17px; }
   .top { position: static; }
-  .tabs button { white-space: nowrap; font-size: 14px; padding: 8px 4px; }
+  .tabs button { white-space: nowrap; font-size: 14px; padding: 8px 4px; min-width: 0; }
+  .tabs { gap: 2px; }
+  @media (max-width: 400px) { .tabs button { font-size: 13px; padding: 8px 2px; } }   /* «Настройки» не обрезаются на 390 px */
   .grid td input[type=checkbox] { width: 22px !important; height: 22px; }
   .matrix td input.share { font-size: 16px; }
 }

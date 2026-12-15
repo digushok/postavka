@@ -157,6 +157,7 @@ def api_state(_):
 def api_profile_save(b):
     p = ST.get_profile()
     new = b.get("profile") or {}
+    src = (p.get("ozon_data_db"), p.get("ozon_data_shop"))
     for k, v in new.items():
         if k in ("id", "api_key_set"):
             continue
@@ -164,6 +165,8 @@ def api_profile_save(b):
             continue           # пустое поле — ключ не меняем
         p[k] = v
     ST.save_profile(p)
+    if (p.get("ozon_data_db"), p.get("ozon_data_shop")) != src:
+        start_plan_job([p["id"]], "сменилась база или магазин «Статистики»")   # прежний расчёт — по другим данным
     return {"profile": pub_profile(p)}
 
 
@@ -1060,7 +1063,7 @@ def api_plan_overview(b):
     Результата ещё нет — расчёт запускается."""
     cur = ST.get_profile()
     res = _plan_cached(cur["id"])
-    if res is None and not PLAN_JOB["running"]:
+    if res is None:                  # идёт расчёт другого магазина — этот посчитается сразу после него
         start_plan_job([cur["id"]], "первый расчёт")
     return {"plan": res, "job": _plan_status(), "profile_id": cur["id"]}
 
@@ -1793,12 +1796,19 @@ class H(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def _shop_from_cookie(self):
-        """Выбранный в этом браузере магазин — у каждого пользователя свой."""
+        """Магазин запроса. Вкладка передаёт свой магазин (заголовок X-Shop, у ссылок — ?shop=): в двух вкладках
+        одного браузера могут быть открыты разные магазины, и действие уходит в тот, что видно на экране.
+        Нет — выбранный в этом браузере (cookie), у каждого пользователя свой."""
         pid = None
         for part in (self.headers.get("Cookie") or "").split(";"):
             k, _, v = part.strip().partition("=")
             if k == COOKIE and re.fullmatch(r"[0-9a-zA-Z_-]{1,40}", v):
                 pid = v
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("shop", [""])[0]
+        for v in (self.headers.get("X-Shop") or "", q):
+            if re.fullmatch(r"[0-9a-zA-Z_-]{1,40}", v):
+                pid = v
+                break
         ST.set_current(pid)
         return pid
 
