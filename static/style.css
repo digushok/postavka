@@ -678,3 +678,13 @@ body.drop-on .drop-zone { display: flex; }
 .sku-it { display: flex; gap: 10px; align-items: baseline; padding: 7px 8px; border-radius: 8px; cursor: pointer; }
 .sku-it .nm { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sku-it:hover, .sku-it.on { background: var(--soft, #eef2ff); }
+
+/* шкалы долгих расчётов (По спросу, Новая партия, поиск в Озоне) — панель внизу экрана */
+.job-box { position: fixed; left: 50%; bottom: 92px; transform: translateX(-50%); z-index: 60; width: min(560px, calc(100vw - 24px));
+  display: flex; flex-direction: column; gap: 8px; }
+.job-box .job { background: var(--card, #fff); border-radius: 14px; padding: 10px 14px; box-shadow: 0 8px 28px rgba(0,0,0,.18); }
+.job-h { display: flex; gap: 10px; align-items: baseline; font-size: 13.5px; }
+.job-h > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted, #667); }
+.job-pct { font-variant-numeric: tabular-nums; }
+.job .progress { margin: 6px 0 4px; }
+.job .progress i { transition: width .6s linear; }

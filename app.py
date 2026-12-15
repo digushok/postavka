@@ -20,6 +20,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import adalerts
+import progress as PR
 import labels as L
 import planner as P
 import tls
@@ -1228,7 +1229,8 @@ def recent_cards(limit=400):
     """Последние созданные карточки магазина: [{sku, name, offer_id, created}] (новые — с большим product_id)."""
     c = client()
     ids, last = [], ""
-    for _ in range(30):
+    for pg in range(30):
+        PR.report(min(pg, 3), 10, f"Список карточек в Озоне: {len(ids)}")
         r = (c.post("/v3/product/list", {"filter": {"visibility": "ALL"}, "last_id": last, "limit": 1000})
              .get("result") or {})
         part = [int(x["product_id"]) for x in r.get("items") or [] if x.get("product_id")]
@@ -1239,6 +1241,7 @@ def recent_cards(limit=400):
     ids = sorted(set(ids), reverse=True)[:limit]
     out = []
     for i in range(0, len(ids), 100):
+        PR.report(4 + 6 * i / max(len(ids), 1), 10, f"Названия и даты карточек: {i} из {len(ids)}")
         r = c.post("/v3/product/info/list", {"product_id": ids[i:i + 100]})
         for it in r.get("items") or []:
             sku = it.get("sku") or next((x.get("sku") for x in it.get("sources") or [] if x.get("sku")), None)
@@ -1429,6 +1432,17 @@ def db_recent_cards(limit=400):
     finally:
         c.close()
     return [{"sku": str(s), "name": n or "", "offer_id": o, "created": str(cr or "")[:10]} for s, n, o, cr in rows]
+
+
+# Расчёты, которые страница может запустить в фоне со шкалой ({"_job": 1} в теле запроса) — progress.py
+JOBABLE = {"/api/demand/plan": "Расчёт по спросу", "/api/demand/newplan": "Расчёт новой партии",
+           "/api/demand/recommend": "Рекомендации по спросу", "/api/products/find_new": "Поиск SKU в Озоне",
+           "/api/products/latest_kind": "Последние карточки в Озоне", "/api/batch/recommend": "Рекомендация кластера",
+           "/api/demand/groups": "Группы SKU из «Статистики Ozon»"}
+
+
+def api_job_status(b):
+    return PR.status(b.get("job"))
 
 
 def api_demand_recommend(b):
@@ -1756,7 +1770,7 @@ ROUTES = {
     "/api/batch/stop": api_batch_stop, "/api/batch/cancel": api_batch_cancel,
     "/api/batch/rebuild": api_batch_rebuild,
     "/api/batch/ack": api_batch_ack, "/api/matrix/import": api_matrix_import, "/api/batch/rename": api_batch_rename, "/api/product_label/upload": api_product_label_upload, "/api/batch/label_done": api_batch_label_done, "/api/batch/check_labels": api_batch_check_labels,
-    "/api/batch/relabel": api_batch_relabel, "/api/batch/replace": api_batch_replace, "/api/batch/recommend": api_batch_recommend, "/api/batch/retry": api_batch_retry, "/api/batch/limit": api_batch_limit, "/api/demand/status": api_demand_status, "/api/demand/settings": api_demand_settings, "/api/demand/plan": api_demand_plan, "/api/demand/groups": api_demand_groups, "/api/demand/bind": api_demand_bind, "/api/demand/top": api_demand_top, "/api/plan/overview": api_plan_overview, "/api/plan/run": api_plan_run, "/api/plan/lines": api_plan_lines, "/api/plan/lines/save": api_plan_lines_save, "/api/plan/status": api_plan_status, "/api/plan/hide": api_plan_hide, "/api/plan/manual": api_plan_manual, "/api/demand/newplan": api_demand_newplan, "/api/drafts": api_drafts, "/api/draft/save": api_draft_save, "/api/draft/load": api_draft_load, "/api/draft/delete": api_draft_delete, "/api/products/find_new": api_find_new, "/api/products/search": api_product_search, "/api/products/latest_kind": api_latest_kind, "/api/demand/recommend": api_demand_recommend, "/api/demand/categories": api_demand_categories, "/api/batch/delete": api_batch_delete,
+    "/api/batch/relabel": api_batch_relabel, "/api/batch/replace": api_batch_replace, "/api/batch/recommend": api_batch_recommend, "/api/batch/retry": api_batch_retry, "/api/batch/limit": api_batch_limit, "/api/demand/status": api_demand_status, "/api/demand/settings": api_demand_settings, "/api/demand/plan": api_demand_plan, "/api/demand/groups": api_demand_groups, "/api/demand/bind": api_demand_bind, "/api/demand/top": api_demand_top, "/api/plan/overview": api_plan_overview, "/api/plan/run": api_plan_run, "/api/plan/lines": api_plan_lines, "/api/plan/lines/save": api_plan_lines_save, "/api/plan/status": api_plan_status, "/api/plan/hide": api_plan_hide, "/api/plan/manual": api_plan_manual, "/api/demand/newplan": api_demand_newplan, "/api/drafts": api_drafts, "/api/draft/save": api_draft_save, "/api/draft/load": api_draft_load, "/api/draft/delete": api_draft_delete, "/api/products/find_new": api_find_new, "/api/products/search": api_product_search, "/api/products/latest_kind": api_latest_kind, "/api/demand/recommend": api_demand_recommend, "/api/job/status": api_job_status, "/api/demand/categories": api_demand_categories, "/api/batch/delete": api_batch_delete,
     "/api/export": api_export, "/api/import": api_import,
     "/api/legacy/find": api_legacy_find, "/api/legacy/import": api_legacy_import, "/api/batch/sync": api_batch_sync, "/api/open": api_open_folder,
 }
@@ -1849,14 +1863,21 @@ class H(BaseHTTPRequestHandler):
             self._send(200, f.read(), ctype)
 
     def do_POST(self):
-        fn = ROUTES.get(urllib.parse.urlparse(self.path).path)
+        path = urllib.parse.urlparse(self.path).path
+        fn = ROUTES.get(path)
         if not fn:
             return self._send(404, {"error": "нет такого метода"})
         n = int(self.headers.get("Content-Length") or 0)
         before = self._shop_from_cookie()
         try:
             body = json.loads(self.rfile.read(n).decode("utf-8") or "{}") if n else {}
-            res = fn(body)
+            if body.pop("_job", None) and path in JOBABLE:
+                # долгий расчёт — в фоне со шкалой: страница спрашивает /api/job/status
+                pid = ST.current()
+                res = {"job": PR.start(JOBABLE[path], lambda: fn(body), setup=lambda: ST.set_current(pid),
+                                       errors=(OzonError,))}
+            else:
+                res = fn(body)
             extra = None
             if ST.current() and ST.current() != before:
                 extra = {"Set-Cookie": f"{COOKIE}={ST.current()}; Path=/; Max-Age=31536000; SameSite=Lax"}

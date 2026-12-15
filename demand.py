@@ -31,6 +31,8 @@ import sqlite3
 import urllib.request
 from datetime import date, timedelta
 
+import progress as PR
+
 DEFAULT_DB = "/ozon_data/ozon.db"      # папка ozon_data подключается к контейнеру (server/compose.yml)
 
 DEFAULT_RULES = {
@@ -1230,12 +1232,15 @@ def plan(profile, products, clusters, rules=None, today=None, path=None, skip=No
     try:
         use = [p for p in products if p.get("sku") and str(p["sku"]).isdigit()
                and (int(p.get("qty") or 0) or float(p.get("days") or 0) > 0)]
+        PR.report(0, 1, "Читаю заказы и остатки из «Статистики Ozon»")
         long_since = (today - timedelta(days=int(rules["uplift_window_days"]))).isoformat()
         est = uplift_estimate(load_weeks(c, shop, [p["sku"] for p in use], long_since), clusters)
         has_name = "name" in _columns(c, "hist_posting_item")
         shop_last = shop_last_snapshot(c, shop, today.isoformat())
         inflows = load_inflows(c, shop, today, clusters)
-        for p in use:
+        PR.report(1, 10)                     # общее чтение базы — первая десятая шкалы, дальше — по товарам
+        for k, p in enumerate(use):
+            PR.report(1 + 9 * k / len(use), 10, f"Товар {k + 1} из {len(use)}: {p.get('name') or p['sku']}")
             orders, daily, last, stock, by_cl = load_sku(c, shop, p["sku"], since, until, asof=today.isoformat())
             prices = load_prices(c, shop, p["sku"], since, until)
             if has_name and not p.get("full_name"):
