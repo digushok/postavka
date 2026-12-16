@@ -1,0 +1,105 @@
+/* Оформление «Строгий» (выбрано 16.12.2026): светлый, тонкие рамки вместо теней, скругления 6–8 px, тёмные главные
+   кнопки, вкладки с подчёркиванием, плотные таблицы с серой шапкой. Шрифт Inter (static/webfonts, OFL). Поверх style.css. */
+@font-face { font-family: "Inter UI"; font-weight: 400; font-display: swap; src: url(webfonts/inter-cyrillic-400-normal.woff2) format("woff2"); unicode-range: U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116; }
+@font-face { font-family: "Inter UI"; font-weight: 500; font-display: swap; src: url(webfonts/inter-cyrillic-500-normal.woff2) format("woff2"); unicode-range: U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116; }
+@font-face { font-family: "Inter UI"; font-weight: 600; font-display: swap; src: url(webfonts/inter-cyrillic-600-normal.woff2) format("woff2"); unicode-range: U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116; }
+@font-face { font-family: "Inter UI"; font-weight: 700; font-display: swap; src: url(webfonts/inter-cyrillic-700-normal.woff2) format("woff2"); unicode-range: U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116; }
+@font-face { font-family: "Inter UI"; font-weight: 400; font-display: swap; src: url(webfonts/inter-latin-400-normal.woff2) format("woff2"); }
+@font-face { font-family: "Inter UI"; font-weight: 500; font-display: swap; src: url(webfonts/inter-latin-500-normal.woff2) format("woff2"); }
+@font-face { font-family: "Inter UI"; font-weight: 600; font-display: swap; src: url(webfonts/inter-latin-600-normal.woff2) format("woff2"); }
+@font-face { font-family: "Inter UI"; font-weight: 700; font-display: swap; src: url(webfonts/inter-latin-700-normal.woff2) format("woff2"); }
+
+:root {
+  --bg: #f7f7f8; --card: #ffffff; --ink: #0f1115; --ink2: #3b3f48; --muted: #6f7480; --line: #e4e5e9; --field: #ffffff;
+  --accent: #2c5cf6; --accent-2: #1f48d6; --accent-soft: #edf2ff; --accent-ink: #ffffff;
+  --ok: #0f7a4a; --ok-soft: #e7f5ee; --warn: #a35f00; --warn-soft: #fdf3e3; --err: #c9302c; --err-soft: #fcebea;
+  --run: #2c5cf6; --run-soft: #edf2ff;
+  --r-lg: 10px; --r-md: 8px; --r-sm: 6px;
+  --shadow: none; --shadow-up: 0 -1px 0 var(--line);
+}
+html, body { font: 14px/1.5 "Inter UI", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; font-feature-settings: "cv11", "tnum"; letter-spacing: -.003em; }
+
+/* шапка: белая полоса с линией, вкладки — подчёркивание */
+.top { background: rgba(255, 255, 255, .9); border-bottom: 1px solid var(--line); }
+.top-in { padding: 0 24px; height: 56px; }
+.brand .logo { width: 28px; height: 28px; filter: grayscale(1) brightness(.25); }
+.tabs { background: none; padding: 0; border-radius: 0; gap: 2px; align-self: stretch; }
+.tabs button { border-radius: 0; padding: 0 14px; height: 100%; color: var(--muted); border-bottom: 2px solid transparent; }
+.tabs button:hover { color: var(--ink); background: none; }
+.tabs button.on { background: none; box-shadow: none; color: var(--ink); border-bottom-color: var(--ink); }
+.shop select { border-radius: var(--r-sm); box-shadow: none; border: 1px solid var(--line); }
+.icon-btn { border-radius: var(--r-sm); box-shadow: none; border: 1px solid var(--line); width: 34px; height: 34px; }
+main { padding-top: 20px; }
+
+/* карточки: рамка вместо тени */
+.card { border: 1px solid var(--line); padding: 20px 22px; }
+.card-h h2 { font-size: 15px; }
+.step { width: 26px; height: 26px; border-radius: 6px; background: var(--ink); color: #fff; font-size: 13px; }
+.banner { border: 1px solid #d6e0fd; color: #1d3a9e; }
+.banner.warn { border-color: #f2dcb4; }
+.banner.err { border-color: #f4c9c6; }
+
+/* кнопки: прямоугольные, главная — чёрная */
+.btn { border: 1px solid var(--line); background: #fff; padding: 7px 12px; border-radius: var(--r-sm); box-shadow: 0 1px 0 rgba(15, 17, 21, .04); }
+.btn:hover { background: #f4f4f6; }
+.btn.primary { background: var(--ink); border-color: var(--ink); color: #fff; box-shadow: 0 1px 2px rgba(15, 17, 21, .2); }
+.btn.primary:hover { background: #2a2e36; }
+.btn.soft { background: #fff; color: var(--ink); }
+.btn.soft:hover { background: #f4f4f6; }
+.btn.ghost { border-color: transparent; box-shadow: none; }
+.btn.danger { background: #fff; border-color: #f1cdca; color: var(--err); }
+.btn.danger:hover { background: var(--err-soft); }
+.btn.lg { border-radius: var(--r-md); padding: 11px 22px; }
+
+/* поля: белые с рамкой */
+input, select, textarea { border: 1px solid #d9dbe1; background: #fff; border-radius: var(--r-sm); }
+input:hover, select:hover, textarea:hover { background: #fff; border-color: #c3c6ce; }
+input:focus, select:focus, textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(44, 92, 246, .15); }
+.panel { background: #fafafb; border: 1px solid var(--line); }
+.seg { background: #f1f2f4; border-radius: var(--r-sm); }
+.seg span { border-radius: 4px; }
+.seg input:checked + span { color: var(--ink); }
+.switch input:checked + .sw { background: var(--ink); }
+input[type=checkbox], input[type=radio] { accent-color: var(--ink); }
+.modes span { border-radius: var(--r-md); }
+.modes input:checked + span { border-color: var(--ink); background: #fafafb; box-shadow: 0 0 0 1px var(--ink) inset; }
+.modes input:checked + span::before { border-color: var(--ink); background: radial-gradient(var(--ink) 0 4px, #fff 5px); }
+
+/* таблицы: серая шапка, тонкие строки */
+.grid th { background: #f7f7f8; color: var(--muted); font-size: 11px; padding: 8px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.grid th:first-child { border-left: 1px solid var(--line); border-radius: 6px 0 0 6px; }
+.grid th:last-child { border-right: 1px solid var(--line); border-radius: 0 6px 6px 0; }
+.grid thead + tbody tr:first-child td { border-top: 0; }
+.grid td { padding: 6px 8px; border-top-color: #eeeff2; }
+.grid tbody tr:hover td { background: #f9f9fb; }
+.grid td input, .grid td select { padding: 5px 8px; }
+.matrix td input { background: transparent; border-color: transparent; }
+.matrix td input:hover { border-color: #d9dbe1; background: #fff; }
+.matrix td input.share { background: #fff; border-color: #d9dbe1; }
+.matrix th:first-child { background: #f7f7f8; }
+.matrix .boxes, .gbox .gcount { color: var(--accent); }
+
+/* плитки и списки */
+.gbox, .tile, .fcard, .pl-line, .pl-k, .dchip { border-radius: var(--r-md); }
+.gbox .gcount { background: var(--accent-soft); border-radius: 4px; }
+.gbox.big { background: #fafbff; border-color: #d6e0fd; }
+.chip { border-radius: 4px; padding: 2px 8px; }
+.bitem { border: 1px solid var(--line); box-shadow: none; }
+.bitem:hover { box-shadow: 0 2px 8px rgba(15, 17, 21, .06); border-color: #cfd2d9; }
+.slotday { background: #fafafb; border: 1px solid var(--line); }
+.slot { border: 1px solid var(--line); }
+.slot.sel { background: var(--ink); border-color: var(--ink); box-shadow: none; }
+.progress { height: 6px; }
+.progress i, .pl-prog i { background: var(--accent); }
+.list .it { background: #fafafb; border: 1px solid var(--line); }
+.shop-row { background: #fafafb; border: 1px solid var(--line); }
+.pl-step { background: #f7f7f8; border-radius: 6px; }
+.dchip.sel { border-color: var(--ink); background: #fafafb; box-shadow: 0 0 0 1px var(--ink) inset; }
+.dchip.sel b { color: var(--ink); }
+
+/* нижняя панель */
+.actionbar { background: rgba(255, 255, 255, .96); border-top: 1px solid var(--line); box-shadow: none; }
+.summary .k b { font-size: 17px; }
+.foot-bar { background: #fff; border-top: 1px solid var(--line); }
+.modal-box { border-radius: 12px; border: 1px solid var(--line); }
+.toast { border-radius: 8px; }

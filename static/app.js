@@ -1118,7 +1118,7 @@ async function loadBatches() {
         <div>${b.phase === "cancelling" || b.phase === "cancelled" ? tag(PHASE, b.phase) : b.running ? '<span class="chip run">выполняется</span>' : tag(PHASE, b.phase)}</div>
         <div><div class="t">${b.done}/${b.cities}</div><div class="m">поставок готово</div></div>
         <div><div class="t">${fmt(b.boxes)}</div><div class="m">коробок</div></div>
-        <div><div class="t">${esc(b.slot || "—")}</div><div class="m">таймслот</div></div>
+        <div><div class="t">${shortSlots(b.slot)}</div><div class="m">таймслот</div></div>
         <div>${b.labels ? `<div class="t ${b.labels_done === b.labels ? "good" : ""}">${b.labels_done === b.labels ? "✓ " : ""}${b.labels_done}/${b.labels}</div><div class="m">этикетки наклеены</div>` : ""}</div>
         <div class="arrow">›</div></div>`).join("") + "</div>"
       : `<div class="card"><div class="empty-state">Пока нет созданных партий. Создайте первую во вкладке «Новая поставка».</div></div>`);
@@ -1172,7 +1172,7 @@ function renderBatch(b) {
     <div class="meta">
       <div class="k"><span>Заявки</span><b>${b.multi ? `одна на все кластеры${b.order?.order_id ? " · № " + esc(ships.find((s) => s.order_number)?.order_number || b.order.order_id) : ""}` : "отдельно на каждый кластер"}</b></div>
       <div class="k"><span>Точка отгрузки</span><b>${esc(b.dropoff?.name || "—")}</b></div>
-      <div class="k"><span>Таймслот</span><b>${esc(slotText)}</b></div>
+      <div class="k"><span>Таймслот</span><b>${b.chosen_slot_human ? shortSlots(slotText) : esc(slotText)}</b></div>
       <div class="k"><span>Пропуск</span><b>${b.pass?.enabled ? "оформляется" : "нет"}</b></div>
       <div class="k"><span>${b.phase === "cancelled" ? "Отменено" : "Готово"}</span><b>${b.phase === "cancelled" ? `${ships.length} из ${ships.length}` : `${done} из ${active.length}`}</b></div>
     </div>
@@ -1186,10 +1186,13 @@ function renderBatch(b) {
 
   if (b.phase === "await_slot" && !b.running) h += slotPicker(b);
 
-  h += `<div class="card"><div class="card-h"><div><h2>Поставки</h2></div></div><div class="scroll"><table class="grid"><thead><tr><th>Кластер</th><th>По данным Озона</th><th>Статус</th><th>Заявка</th><th class="r">Коробок</th><th class="r">Шт</th><th>Таймслот</th><th>Примечания</th><th></th></tr></thead><tbody>` +
-    ships.map((s) => { const cl = s.actual_cluster || s.ozon_cluster_name || s.cluster_name || "—"; return `<tr class="${s.mismatch && !s.cancelled ? "mismatch" : ""} ${s.cancelled ? "dim" : ""}"><td class="full ttl"><b>${esc(s.name)}</b>${s.imported ? ' <span class="chip plain" title="Поставка создана не этой партией — добавлена по номеру">добавлена</span>' : ""}${s.added ? ' <span class="chip plain" title="Поставка создана из партии кнопкой «+ Новая поставка»">новая</span>' : ""}</td><td class="small" data-l="По данным Озона">${esc(cl)}${s.mismatch ? ' <span class="err-text">не тот кластер!</span>' : ""}</td><td data-l="Статус">${tag(SST, s.status)}</td><td data-l="Заявка">${esc(s.order_number || s.order_id || "—")}</td><td class="r" data-l="Коробок">${s.boxes.length}</td><td class="r" data-l="Шт">${fmt(units(s))}</td><td class="small" data-l="Таймслот">${s.slot ? esc(humanSlot(s.slot)) : s.no_slot && s.order_id ? `<span class="warn-text" title="${s.slot_watch_off ? "Заявка закрыта — таймслот больше не проверяется" : "Раз в 10 минут программа смотрит в Озоне, не выбран ли таймслот в кабинете, и подтягивает его. Поставить сразу — кнопка «Заполнить таймслоты»"}">без таймслота</span>` : "—"}</td>
+  // «По данным Озона» — только если у какой-то поставки кластер Озона назван иначе
+  const ozCl = (s) => s.actual_cluster || s.ozon_cluster_name || s.cluster_name || "—";
+  const showOz = ships.some((s) => s.mismatch || (ozCl(s) !== "—" && ozCl(s) !== s.name));
+  h += `<div class="card"><div class="card-h"><div><h2>Поставки</h2></div></div><div class="scroll"><table class="grid ships ${showOz ? "" : "no-oz"}"><thead><tr><th>Кластер</th><th class="oz">По данным Озона</th><th>Статус</th><th>Заявка</th><th class="r">Коробок</th><th class="r">Шт</th><th>Таймслот</th><th>Примечания</th><th></th></tr></thead><tbody>` +
+    ships.map((s) => { const cl = s.actual_cluster || s.ozon_cluster_name || s.cluster_name || "—"; return `<tr class="${s.mismatch && !s.cancelled ? "mismatch" : ""} ${s.cancelled ? "dim" : ""}"><td class="full ttl"><b>${esc(s.name)}</b>${s.imported ? ' <span class="chip plain" title="Поставка создана не этой партией — добавлена по номеру">добавлена</span>' : ""}${s.added ? ' <span class="chip plain" title="Поставка создана из партии кнопкой «+ Новая поставка»">новая</span>' : ""}</td><td class="small oz" data-l="По данным Озона">${esc(cl)}${s.mismatch ? ' <span class="err-text">не тот кластер!</span>' : ""}</td><td data-l="Статус">${tag(SST, s.status)}</td><td class="nowrap" data-l="Заявка">${esc(s.order_number || s.order_id || "—")}</td><td class="r" data-l="Коробок">${s.boxes.length}</td><td class="r" data-l="Шт">${fmt(units(s))}</td><td class="small nowrap" data-l="Таймслот">${s.slot ? esc(humanSlot(s.slot)) : s.no_slot && s.order_id ? `<span class="warn-text" title="${s.slot_watch_off ? "Заявка закрыта — таймслот больше не проверяется" : "Раз в 10 минут программа смотрит в Озоне, не выбран ли таймслот в кабинете, и подтягивает его. Поставить сразу — кнопка «Заполнить таймслоты»"}">без таймслота</span>` : "—"}</td>
       <td class="full">${typeof s.verified === "number" ? `<div class="good small">✓ состав подтверждён Озоном</div>` : ""}${s.error ? `<div class="err-text">${esc(s.error)}</div>` : ""}${s.slot_fill_error && !s.slot && !s.cancelled ? `<div class="warn-text">Таймслот не поставлен: ${esc(s.slot_fill_error)}</div>` : ""}${(s.warn || []).filter((w) => !w.startsWith("Заявка создана без таймслота")).map((w) => `<div class="warn-text">${esc(w.replace(" (отдельной заявкой)", ""))}</div>`).join("")}</td>
-      <td class="r full"><div class="acts">${!s.cancelled && s.status !== "merged" && b.phase !== "cancelling" ? `<button class="btn soft sm" data-relay="${esc(skey(s))}" title="Изменить состав поставки: количество, коробки, добавить или убрать товар">Изменить</button>` : ""}${!busy && (!b.multi || s.imported) && s.order_id && !s.cancelled ? `<button class="btn danger sm" data-cancel="${esc(skey(s))}">Отменить</button>` : ""}${canReplace(s) && b.phase !== "cancelling" ? `<span class="row-acts"><button class="btn soft sm icon-sm" data-retry="${esc(skey(s))}" title="Повторить попытку в этот же кластер" aria-label="Повторить попытку"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button>${s.limit ? `<button class="btn primary sm" data-limit="${esc(skey(s))}" title="Создать поставку на столько, сколько пускает Озон">На сколько пускают</button>` : ""}<button class="btn soft sm" data-repl="${esc(skey(s))}">Заменить кластер</button></span>` : ""}</div></td></tr>`; }).join("") + `</tbody></table></div>${b.synced_at ? `<div class="muted small" style="margin-top:8px">Сверено с Озоном ${esc(b.synced_at)}</div>` : ""}</div>`;
+      <td class="r full"><div class="acts">${dotsMenu([!s.cancelled && s.status !== "merged" && b.phase !== "cancelling" ? `<button class="mi" data-relay="${esc(skey(s))}" title="Изменить состав поставки: количество, коробки, добавить или убрать товар">Изменить состав…</button>` : "", !busy && (!b.multi || s.imported) && s.order_id && !s.cancelled ? `<button class="mi danger" data-cancel="${esc(skey(s))}">Отменить заявку…</button>` : ""])}${canReplace(s) && b.phase !== "cancelling" ? `<span class="row-acts"><button class="btn soft sm icon-sm" data-retry="${esc(skey(s))}" title="Повторить попытку в этот же кластер" aria-label="Повторить попытку"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button>${s.limit ? `<button class="btn primary sm" data-limit="${esc(skey(s))}" title="Создать поставку на столько, сколько пускает Озон">На сколько пускают</button>` : ""}<button class="btn soft sm" data-repl="${esc(skey(s))}">Заменить кластер</button></span>` : ""}</div></td></tr>`; }).join("") + `</tbody></table></div>${b.synced_at ? `<div class="muted small" style="margin-top:8px">Сверено с Озоном ${esc(b.synced_at)}</div>` : ""}</div>`;
 
   h += barcodesCard(b);
   const groups = b.groups || [];
@@ -1201,7 +1204,8 @@ function renderBatch(b) {
       ${!chk.ok && !busy ? `<div class="row"><button class="btn danger sm" id="bRelabel">Перезапросить этикетки</button><span class="muted small">По одной на каждое грузоместо — так ошибка исключена. Старые файлы этикеток не печатайте.</span></div>` : ""}</div>`;
   const lDone = b.labels_done || {};
   const nDone = files ? groups.filter((g) => lDone[g.id]).length : 0;
-  if (files && groups.length) h += `<div class="done-sum ${nDone === groups.length ? "all" : ""}">${nDone === groups.length ? "✓ Все этикетки наклеены" : `Готово: ${nDone} из ${groups.length}`}</div>`;
+  // что осталось сделать руками: наклеить этикетки (с полоской) и пропуск
+  if (files && groups.length) h += `<div class="done-sum ${nDone === groups.length ? "all" : ""}"><span>${nDone === groups.length ? "✓ Все этикетки наклеены" : `Наклеено <b>${nDone} из ${groups.length}</b> составов · осталось ${groups.length - nDone}`}</span><i class="done-bar"><i style="width:${(100 * nDone / groups.length).toFixed(0)}%"></i></i>${b.pass?.enabled ? `<span class="muted">пропуск оформляется</span>` : ""}</div>`;
   h += `<div class="files-grid">` + groups.map((g, i) => {
     const f = (files?.groups || []).find((x) => x.id === g.id);
     const dn = lDone[g.id];
@@ -1614,6 +1618,55 @@ function barcodesCard(b) {
     }).join("")}</div><input type="file" id="bcFile" accept=".pdf,application/pdf" class="hidden"></div>`;
 }
 function fileUrl(b, rel) { return `/files/${encodeURIComponent(b.id)}/${rel.split("/").map(encodeURIComponent).join("/")}${shopQ()}`; }
+// Сводка таймслотов партии коротко: «18.12 пт — 13 · 19.12 сб — 1» (часы — во всплывающей подсказке).
+// Один-два разных слота показываются как есть.
+// Меню «⋯» действий строки (вместо двух кнопок друг над другом); пустые пункты не показываются
+function dotsMenu(items) {
+  items = items.filter(Boolean);
+  if (!items.length) return "";
+  return `<div class="dots"><button type="button" class="btn ghost sm icon-sm dots-btn" aria-label="Действия" title="Действия">⋯</button><div class="dots-menu hidden">${items.join("")}</div></div>`;
+}
+document.addEventListener("click", (e) => {
+  const btn = e.target.closest(".dots-btn"), open = btn && btn.nextElementSibling;
+  $$(".dots-menu").forEach((m) => { if (m !== open) m.classList.add("hidden"); });
+  if (open) { e.stopPropagation(); open.classList.toggle("hidden"); }
+  else if (e.target.closest(".dots-menu .mi")) e.target.closest(".dots-menu").classList.add("hidden");
+});
+function shortSlots(txt) {
+  if (!txt) return "—";
+  const parts = String(txt).split(" · ");
+  const re = /^(\d\d\.\d\d \S{2}) \d\d:\d\d–\d\d:\d\d(?: — (\d+))?$/;
+  if (parts.length <= 2 || !parts.every((x) => re.test(x) || x.startsWith("без таймслота"))) return esc(txt);
+  const days = new Map(), rest = [];
+  for (const x of parts) {
+    const m = x.match(re);
+    if (!m) { rest.push(x); continue; }
+    days.set(m[1], (days.get(m[1]) || 0) + (+m[2] || 1));
+  }
+  const short = [...days].map(([d, n]) => `${d} — ${n}`).concat(rest).join(" · ");
+  return `<span class="slot-short" title="${esc(parts.join("\n"))}">${esc(short)}</span>`;
+}
+// «Что сделать сегодня»: по срокам — «Сегодня» (срочное и последний день), «На неделе», «Позже»;
+// сначала видно до 5 строк, остальное — по кнопке «ещё N»
+const PL_TODO = { all: false };
+function plTodoHtml(todo) {
+  const today = new Date(), iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  const t0 = iso(today), wk = iso(new Date(today.getFullYear(), today.getMonth(), today.getDate() + 7));
+  const when = (t) => t.status === "red" || (t.order_by && t.order_by <= t0) ? "now" : t.order_by && t.order_by <= wk ? "week" : "later";
+  const G = [["now", "Сегодня"], ["week", "На неделе"], ["later", "Позже"]];
+  const li = (t) => `<li>${PL_ST[t.status]} <a class="link" data-plk="${esc(t.key)}" data-plp="${esc(t.profile_id)}">${esc(t.title)}</a>${PLN.shops.length > 1 ? ` <span class="muted small">${esc(t.shop)}</span>` : ""}: ${esc(t.text)}</li>`;
+  let left = PL_TODO.all ? Infinity : 5;
+  const parts = G.map(([k, name]) => {
+    const xs = todo.filter((t) => when(t) === k);
+    if (!xs.length) return "";
+    const vis = xs.slice(0, Math.max(0, left));
+    left -= vis.length;
+    return vis.length ? `<div class="todo-g todo-${k}"><div class="todo-h">${name} <span class="muted">· ${xs.length}</span></div><ul>${vis.map(li).join("")}</ul></div>` : "";
+  }).join("");
+  const more = todo.length - Math.min(todo.length, 5);
+  return `<div class="todo-box"><b>Что сделать сегодня</b>${parts}${more > 0 ? `<button class="link todo-more" id="plTodoMore">${PL_TODO.all ? "свернуть" : `ещё ${more}`}</button>` : ""}</div>`;
+}
+document.addEventListener("click", (e) => { if (e.target.id === "plTodoMore") { PL_TODO.all = !PL_TODO.all; $("#plTodo").innerHTML = plTodoHtml(PLN.todo || []); } });
 function humanSlot(s) {
   const a = new Date(s[0].slice(0, 16)), z = new Date(s[1].slice(0, 16));
   const d = ["вс", "пн", "вт", "ср", "чт", "пт", "сб"][a.getDay()];
@@ -2490,7 +2543,7 @@ function renderPlan() {
     ["way", way, "едет поставок", "заявки с датой приезда и записанные вручную"],
   ].map(([c, v, t, h]) => `<div class="pl-k pl-k-${c}" title="${esc(h)}"><b>${v}</b><span>${c === "way" ? "🚚" : PL_ST[c]} ${t}</span></div>`).join("") : "";
   const todo = PLN.todo || [];
-  $("#plTodo").innerHTML = todo.length ? `<div class="banner ${todo.some((t) => t.status === "red") ? "err" : "warn"}" style="margin:12px 0 0"><b>Что сделать сегодня</b><ul style="margin:6px 0 0">${todo.map((t) => `<li>${PL_ST[t.status]} <a class="link" data-plk="${esc(t.key)}" data-plp="${esc(t.profile_id)}">${esc(t.title)}</a>${PLN.shops.length > 1 ? ` <span class="muted small">${esc(t.shop)}</span>` : ""}: ${esc(t.text)}</li>`).join("")}</ul></div>`
+  $("#plTodo").innerHTML = todo.length ? plTodoHtml(todo)
     : (rows.length ? `<div class="banner" style="margin:12px 0 0">🟢 Срочного ничего: у всех товаров «Отправить до» дальше чем через ${esc(warnD)} дн.</div>` : "");
   // линейки
   const lns = shops.flatMap((s) => (s.lines || []).map((l) => [l, s]));
@@ -2505,7 +2558,10 @@ function renderPlan() {
   const tn = R.plan_top_count ?? TP.n ?? 10, td = R.plan_top_days ?? TP.days ?? 30;
   $("#plTopSub").textContent = `Отмеченные «В планировании» (Настройки → Товары)${tn ? ` и ${tn} самых продаваемых за ${td} дн. вне линеек — без карт памяти, флешек и повербанков` : ""}. Везде в планировании — только товары, принятые на склад Озона за ${R.plan_supply_months ?? 2} мес.${shops[0] && shops[0].supply_cut ? ` (с ${dmy(shops[0].supply_cut)})` : ""}. Полоса — сколько товара останется по дням (прогноз).`;
   plRenderHidden(shops);
-  const tr = cards.slice().sort((a, b) => a[0].title.localeCompare(b[0].title));
+  // самые срочные сверху: красные → жёлтые → зелёные, внутри — кто раньше кончится
+  const RANK = { red: 0, yellow: 1, green: 2 };
+  const tr = cards.slice().sort((a, b) => (RANK[a[0].status] ?? 3) - (RANK[b[0].status] ?? 3)
+    || (a[0].days_left ?? 1e9) - (b[0].days_left ?? 1e9) || a[0].title.localeCompare(b[0].title));
   const anyShop = shops.some((s) => !s.error);
   $("#plTopCard").classList.toggle("hidden", !tr.length && !anyShop);
   const why = !tn ? "в Настройках → Планирование стоит 0 самых продаваемых и ничего не отмечено «В планировании»"
@@ -2611,9 +2667,20 @@ function plLineCard(it, s, l) {
   const prog = `<div class="pl-prog" title="Продано ${plN(it.sold_pct, 0)}% партии; при ${pc}% — запускать следующую"><i style="width:${sp}%"></i><em style="left:${pc}%"></em></div>
     <div class="pl-prog-l small"><span>продано <b>${plN(it.sold_pct, 0)}%</b> · ${fmt(it.sold)} шт</span><span class="muted">${pc}% — ${it.pct_dates[pc] ? plD(it.pct_dates[pc]) : "пройдено"}</span><span class="muted">осталось ${fmt(it.stock.total)} шт</span></div>`;
   const vmax = Math.max(1, ...it.volumes.map((v) => v.days ?? 0));
-  const vols = it.volumes.length > 1 ? `<div class="pl-vols">${it.volumes.map((v) => {
-    const w = v.days == null ? 100 : Math.max(3, v.days / vmax * 100), bad = it.first && v.variant === it.first.what && it.volumes.length > 1;
-    return `<div class="pl-vol" title="${esc(v.variant)}${v.offer_id ? " (" + v.offer_id + ")" : ""}: ${fmt(v.have)} шт, ${plN(v.rate, 0)} шт/д, кончится ${v.runout ? dmy(v.runout) : "—"}${v.sinks ? " — проседает в поиске" : ""}"><span>${esc(v.variant)}</span><div><i class="${bad ? "bad" : v.sinks ? "low" : ""}" style="width:${w}%"></i></div><b>${v.runout ? plD(v.runout) : "—"}</b></div>`;
+  // объёмы, что кончаются в один день, — одной строкой; отдельно — тот, что кончится первым, и непохожие
+  const isBad = (v) => it.first && v.variant === it.first.what && it.volumes.length > 1;
+  const volRows = [];
+  for (const v of it.volumes) {
+    const same = !isBad(v) && !v.sinks && volRows.find((r) => !r.single && r.runout === v.runout);
+    if (same) same.list.push(v);
+    else volRows.push({ runout: v.runout, list: [v], single: isBad(v) || v.sinks });
+  }
+  const vols = it.volumes.length > 1 ? `<div class="pl-vols">${volRows.map((r) => {
+    const v = r.list[0], days = Math.min(...r.list.map((x) => x.days ?? 1e9));
+    const w = days >= 1e9 ? 100 : Math.max(3, days / vmax * 100), bad = isBad(v);
+    const name = r.list.length === 1 ? v.variant : r.list.length === it.volumes.length ? `все ${r.list.length}` : `${r.list.length} ${r.list.length % 10 >= 2 && r.list.length % 10 <= 4 && (r.list.length % 100 < 12 || r.list.length % 100 > 14) ? "объёма" : "объёмов"}`;
+    const tip = r.list.map((x) => `${x.variant}${x.offer_id ? " (" + x.offer_id + ")" : ""}: ${fmt(x.have)} шт, ${plN(x.rate, 0)} шт/д, кончится ${x.runout ? dmy(x.runout) : "—"}${x.sinks ? " — проседает в поиске" : ""}`).join("\n");
+    return `<div class="pl-vol" title="${esc(tip)}"><span>${esc(name)}</span><div><i class="${bad ? "bad" : v.sinks ? "low" : ""}" style="width:${w}%"></i></div><b>${v.runout ? plD(v.runout) : "—"}</b></div>`;
   }).join("")}</div>` : "";
   const tails = plTails(it.tails, s);
   return `<div class="pl-line pl-${it.status}" data-plk="${esc(it.key)}" data-plp="${esc(s.profile_id)}">
@@ -2625,7 +2692,7 @@ function plLineCard(it, s, l) {
 function plMeta(it) {
   return `<div class="pl-meta muted small">${it.offer_id ? `арт. <b>${esc(it.offer_id)}</b>` : "арт. —"} · поставка ${it.last_supply ? `<b>${plD(it.last_supply)}</b>` : "—"}</div>`;
 }
-const plHideBtn = (it, s) => `<button type="button" class="pl-hide" data-plh="${esc(it.key)}" data-plp="${esc(s.profile_id)}" data-plt="${esc(it.title)}" title="Убрать из планирования: не будет в линейках, товарах, «Что сделать» и счётчиках, пока не вернёте. История товара и образцы для «Новой партии» не меняются">✕ Убрать из планирования</button>`;
+const plHideBtn = (it, s) => dotsMenu([`<button type="button" class="mi pl-hide" data-plh="${esc(it.key)}" data-plp="${esc(s.profile_id)}" data-plt="${esc(it.title)}" title="Убрать из планирования: не будет в линейках, товарах, «Что сделать» и счётчиках, пока не вернёте. История товара и образцы для «Новой партии» не меняются">Убрать из планирования</button>`]);
 function plRenderHidden(shops) {
   const hs = shops.flatMap((s) => (s.hidden || []).map((h) => [h, s]));
   $("#plHidCard").classList.toggle("hidden", !hs.length);
@@ -2665,11 +2732,11 @@ function plTopRow(it, s) {
   return `<div class="pl-trow" data-plk="${esc(it.key)}" data-plp="${esc(s.profile_id)}">
     <div class="pl-tl-l"><b>${esc(it.title)}</b><span class="muted small">${plN(it.sales.calc, 0)} шт/д · остаток ${fmt(it.stock.total)} шт${PLN.shops.length > 1 ? " · " + esc(s.profile) : ""}</span>${plMeta(it)}<div>${plHideBtn(it, s)}</div></div>
     ${plTrack(it, s)}
-    <div class="pl-tl-r"><span class="${it.status === "red" ? "err-text" : it.status === "yellow" ? "warn-text" : ""}">${PL_ST[it.status]} хватит ${left}</span><span class="muted small">${it.slow ? "" : it.next ? `поставка ${plD(it.next.date)}` : `◆ ${plOb(it)} → ${plD(it.arrive)}`}</span></div></div>`;
+    <div class="pl-tl-r"><span class="${it.status === "red" ? "err-text" : it.status === "yellow" ? "warn-text" : ""}">${PL_ST[it.status]} хватит ${left}</span><span class="muted small">${it.slow ? "" : it.next ? `поставка ${plD(it.next.date)}` : `◆ отправить ${it.order_now ? "сейчас" : `до ${plOb(it)}`}${it.arrive ? ` → приедет ${plD(it.arrive)}` : ""}`}</span></div></div>`;
 }
 document.addEventListener("click", (e) => {
   const el = e.target.closest("[data-plk]");
-  if (!el || !PLN || !el.closest("#tab-plan") || e.target.closest("summary, .pl-hide, .pl-unhide")) return;
+  if (!el || !PLN || !el.closest("#tab-plan") || e.target.closest("summary, .pl-hide, .pl-unhide, .dots")) return;
   const sp = PLN.shops.find((s) => s.profile_id === el.dataset.plp);
   const it = sp && sp.items.find((x) => x.key === el.dataset.plk);
   if (it) planCard(it, sp);
@@ -2793,3 +2860,85 @@ $("#plSave").onclick = () => {
   PLN = null;
   saveDemand({ rules: { ...DM.rules, ...r }, why: "Настройки → Планирование" }).then(() => api("/api/plan/run", {})).catch(() => {});
 };
+
+/* ── Удобства интерфейса (общие для программ Ozon) ──
+   1) шапка длинной таблицы остаётся на экране при прокрутке страницы;
+   2) длинное пояснение под заголовком карточки — первая фраза и «?» (по нажатию — весь текст). */
+(function () {
+  const topH = () => {
+    let h = 0;
+    for (const el of document.querySelectorAll(window.UIX_BARS || ".top, header.top, .topbar")) {
+      const cs = getComputedStyle(el), r = el.getBoundingClientRect();
+      // закреплённая полоса считается, только когда она и правда прижата к верху экрана
+      if ((cs.position === "sticky" || cs.position === "fixed") && r.height && r.top <= (parseFloat(cs.top) || 0) + 1) h = Math.max(h, r.bottom);
+    }
+    return Math.max(0, h);
+  };
+  let queued = false;
+  function stick() {
+    queued = false;
+    const off = topH();
+    for (const t of document.querySelectorAll(window.UIX_TABLES || "table.grid")) {
+      const head = t.tHead;
+      if (!head || !t.offsetParent) continue;
+      const box = t.parentElement;      // таблица в своей прокрутке по высоте — там шапка уже своя
+      if (box && box.clientHeight + 2 < t.offsetHeight && getComputedStyle(box).overflowY !== "visible") continue;
+      const r = t.getBoundingClientRect(), hh = head.getBoundingClientRect().height;
+      const tall = r.height > hh * 6 && r.height > 320;
+      const y = tall ? Math.min(Math.max(0, off - r.top), r.height - hh * 3) : 0;
+      if (y > 0) {
+        head.classList.add("stuck");
+        head.style.transform = "translateY(" + y + "px)";
+      } else if (head.classList.contains("stuck")) {
+        head.classList.remove("stuck");
+        head.style.transform = "";
+      }
+    }
+  }
+  const later = () => { if (!queued) { queued = true; requestAnimationFrame(stick); } };
+  addEventListener("scroll", later, { passive: true });
+  addEventListener("resize", later);
+  document.addEventListener("click", () => setTimeout(later, 50), true);
+
+  const LIMIT = 120;
+  function firstSentence(s) {
+    const m = s.match(/^(.{20,}?[.!?])\s+(?=[А-ЯЁA-Z«(])/);
+    return m && m[1].length < s.length - 15 ? m[1] : null;
+  }
+  function fold(p) {
+    if (p.dataset.fold || p.id || p.children.length) return;
+    const full = p.textContent.trim();
+    if (full.length <= LIMIT) return;
+    const first = firstSentence(full);
+    if (!first) return;
+    p.dataset.fold = "1";
+    p.textContent = "";
+    const short = document.createElement("span");
+    short.textContent = first;
+    const rest = document.createElement("span");
+    rest.className = "fold-rest";
+    rest.textContent = " " + full.slice(first.length).trim();
+    rest.hidden = true;
+    const q = document.createElement("button");
+    q.type = "button";
+    q.className = "fold-q";
+    q.textContent = "?";
+    q.title = "Подробнее";
+    q.setAttribute("aria-expanded", "false");
+    q.onclick = (e) => {
+      e.preventDefault(); e.stopPropagation();
+      rest.hidden = !rest.hidden;
+      q.textContent = rest.hidden ? "?" : "×";
+      q.title = rest.hidden ? "Подробнее" : "Свернуть";
+      q.setAttribute("aria-expanded", String(!rest.hidden));
+    };
+    p.append(short, rest, " ", q);
+  }
+  function foldAll() { document.querySelectorAll(window.UIX_FOLD || "p.sub, .card-h p").forEach(fold); }
+  let foldQueued = false;
+  const foldLater = () => { if (!foldQueued) { foldQueued = true; setTimeout(() => { foldQueued = false; foldAll(); later(); }, 60); } };
+  function start() { foldAll(); new MutationObserver(foldLater).observe(document.body, { childList: true, subtree: true }); }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start); else start();
+  window.uixFold = foldAll;
+  window.uixStick = later;
+})();
