@@ -57,6 +57,37 @@ def variant(name):
     return f"{gb / 1024:g} ТБ" if gb >= 1024 else f"{gb:g} ГБ"
 
 
+_GENERIC = {"micro", "microsd", "microsdxc", "microsdhc", "sd", "sdxc", "sdhc", "usb", "flash", "card", "class",
+            "uhs", "gb", "tb", "mb", "type", "drive", "memory", "for", "and", "the", "with", "pro", "plus"}
+
+
+def line_of(name):
+    """Марка/линейка товара внутри партии: латинские слова названия без объёма и общих слов («REMAX», «BOROFONE»).
+    В одной партии бывают две марки одного объёма — их цены и доли считаются отдельно. Не понять — «»."""
+    n = VOL.sub(" ", str(name or "").lower())
+    words = {w for w in re.findall(r"[a-z]{3,}", n) if w not in _GENERIC}
+    return " ".join(sorted(words))
+
+
+def ref_skus(var, names, weight):
+    """Один SKU на объём для цен объёма: марка, у которой больше всего объёмов в группе (при равенстве — больше
+    продаж), иначе SKU объёма с наибольшими продажами. var {sku: объём}, names {sku: название}, weight {sku: шт}."""
+    lines = {}
+    for s, v in var.items():
+        lines.setdefault(line_of(names.get(s)), set()).add(v)
+    sold = {}
+    for s in var:
+        ln = line_of(names.get(s))
+        sold[ln] = sold.get(ln, 0) + weight.get(s, 0)
+    main = max(lines, key=lambda ln: (len(lines[ln]), sold.get(ln, 0))) if lines else ""
+    out = {}
+    for v in set(var.values()):
+        xs = [s for s in var if var[s] == v]
+        own = [s for s in xs if line_of(names.get(s)) == main] or xs
+        out[v] = max(own, key=lambda s: (weight.get(s, 0), s))
+    return out
+
+
 def vol_key(v):
     """Порядок объёмов: «64 ГБ» < «1 ТБ»; не объём (SKU без объёма в названии) — в конце."""
     gb = vol_gb(v)
@@ -390,6 +421,12 @@ def shares_window(G, rules, key, days, var, vars_, s0, warnings, next_start=None
     cut_at = {}                                                  # день → причина исключения (первая)
     part = {}
     n_canc = {}                                                  # отменённых штук (объём, день) — в спросе
+    # цена объёма — по одному SKU (своя марка): у двух марок одного объёма цены разные, смесь даёт ложные скачки
+    o_names, o_w = {}, {}
+    for sku, d, created, price, qty, name, *_ in G["orders"]:
+        o_names.setdefault(str(sku), name)
+        o_w[str(sku)] = o_w.get(str(sku), 0) + float(qty or 0)
+    ref = ref_skus({s: v for s, v in var.items() if s in G["skus"]}, o_names, o_w)
     for sku, d, created, price, qty, name, cancelled, to, frm in G["orders"]:
         s = str(sku)
         if d not in dset or s not in var:
@@ -403,7 +440,7 @@ def shares_window(G, rules, key, days, var, vars_, s0, warnings, next_start=None
         q[var[s]][d] += float(qty or 0)
         if cancelled:
             n_canc[(var[s], d)] = n_canc.get((var[s], d), 0.0) + float(qty or 0)
-        if price and not cancelled:
+        if price and not cancelled and ref.get(var[s]) == s:
             pr[var[s]].setdefault(d, []).append(float(price))
     tot = {d: sum(q[v][d] for v in vars_) for d in days}
     for d in days:                                               # день целиком в исключении — нет в окне
@@ -665,7 +702,7 @@ def shares_window(G, rules, key, days, var, vars_, s0, warnings, next_start=None
         x.pop("to", None)
     return {"shares": shares, "share_days_n": len(win), "out_day": out_day, "first_out": first_out,
             "daily": daily, "info": info, "log": log, "cut": dn(group_end[0]) if group_end else None,
-            "cut_why": group_end[1] if group_end else None, "batch_sale": batch_sale, "window": window}
+            "cut_why": group_end[1] if group_end else None, "batch_sale": batch_sale, "window": window, "ref": ref}
 
 
 def _dmy(d):
@@ -921,7 +958,8 @@ def _profile_of(G, rules, key, today, warnings, c=None, shop=None, evs=None):
         if not price:
             continue
         v = var.get(str(sku))
-        first_p.setdefault(v, price)
+        if sw["ref"].get(v, str(sku)) == str(sku):
+            first_p.setdefault(v, price)
     start_p = {v: x["start_price"] for v, x in sw["info"].items() if x["start_price"]}
     return {"key": key, "name": rules["_gname"], "start": start, "start_how": how, "peak": round(peak, 1),
             "ramp": ramp, "days": len(good), "sold": round(sold), "shares": sw["shares"],
@@ -962,14 +1000,21 @@ def price_check(products, profs, w, path, shop, warnings):
                 c.close()
         except (DM.DemandError, sqlite3.Error):
             pass
-    vp = {p["variant"]: new[str(p["sku"])] for p in products if str(p["sku"]) in new and p["variant"]}
-    for p in products:                   # цена на старте, вписанная в окне «Новая партия», — важнее карточки
+    # две марки одного объёма — цена объёма по одной (основной) марке, как у образцов
+    pv = {str(p["sku"]): p["variant"] for p in products if p["variant"]}
+    main = ref_skus(pv, {str(p["sku"]): p.get("full_name") or p.get("name") for p in products}, {})
+    vp = {}
+    for p in products:
+        if not p["variant"] or main.get(p["variant"]) != str(p["sku"]):
+            continue
         try:
-            x = float(p.get("price") or 0)
+            x = float(p.get("price") or 0)       # цена на старте, вписанная в окне «Новая партия», — важнее карточки
         except (TypeError, ValueError):
             x = 0
-        if x > 0 and p["variant"]:
+        if x > 0:
             vp[p["variant"]] = x
+        elif str(p["sku"]) in new:
+            vp[p["variant"]] = new[str(p["sku"])]
     _check_prices(vp, profs, w, warnings)
     return vp
 
@@ -997,6 +1042,41 @@ def _check_prices(vp, profs, w, warnings):
     if gaps:
         warnings.append("Разрывы цен между соседними объёмами не как у образцов (больше 10%): " + "; ".join(gaps)
                         + " — доли объёмов ненадёжны")
+
+
+
+def within_split(products, profs, w, vshare, warnings):
+    """Доля каждого товара новой партии: доля его объёма; у нескольких товаров одного объёма (разные марки) — делится
+    по продажам этих марок того же объёма в образцах (вес — свежесть образца); марки нет в образцах — поровну.
+    → {sku: доля}."""
+    out, by_v = {}, {}
+    for p in products:
+        by_v.setdefault(p["variant"], []).append(p)
+    for v, ps in by_v.items():
+        vs = vshare.get(v, 0)
+        if len(ps) == 1 or not v:
+            for p in ps:
+                out[p["sku"]] = vs
+            continue
+        lines = {p["sku"]: line_of(p.get("full_name") or p.get("name")) for p in ps}
+        got = {}
+        for pr in profs:
+            for sku, d, _, price, qty, name, cancelled, *_ in pr["cluster_orders"]:
+                if variant(name) == v:
+                    ln = line_of(name)
+                    got[ln] = got.get(ln, 0.0) + float(qty or 0) * w[pr["key"]]
+        k = {sku: got.get(ln, 0.0) for sku, ln in lines.items()}
+        if len(set(lines.values())) < len(ps) or not all(k.values()):
+            k = {sku: 1.0 for sku in lines}
+            how = "поровну (марок нет в образцах)"
+        else:
+            how = "по продажам марок в образцах"
+        tot = sum(k.values())
+        for p in ps:
+            out[p["sku"]] = vs * k[p["sku"]] / tot
+        warnings.append(f"{v}: {len(ps)} товара одного объёма — доля объёма {vs * 100:.1f}% поделена {how}: "
+                        + ", ".join(f"{p.get('offer_id') or p['sku']} {out[p['sku']] * 100:.1f}%" for p in ps))
+    return out
 
 
 def split_total(total, items):
@@ -1068,11 +1148,12 @@ def top_skus(profile, path=None, days=30, limit=40, today=None, skip_kinds=("car
 
 
 def kind_of(name):
-    """Вид товара по названию: «card» — карты памяти, «flash» — флешки, None — не понять."""
+    """Вид товара по названию: «card» — карты памяти, «flash» — флешки, None — не понять.
+    «Роутер с сим картой», «зарядка USB» — не карта и не флешка (4.4.0): нужно «карта памяти» / microSD / «флеш…»."""
     n = str(name or "").lower().replace("ё", "е")
-    if re.search(r"флеш|usb|flash", n):
+    if re.search(r"флеш|flash|usb[-\s]?накопител|накопител\w* usb|\d\s*(юсб|usb)\b", n):
         return "flash"
-    if re.search(r"карт|micro\s?sd|\bsd\b|sdxc|sdhc", n):
+    if re.search(r"карт\w* памяти|micro\s?sd|\bsd\b|sdxc|sdhc|\d\s*(микро|сд)\b", n):
         return "card"
     return None
 
@@ -1422,12 +1503,15 @@ def plan(profile, products, clusters, refs, rules=None, today=None, path=None, s
             k += 1
         return k
 
+    # несколько товаров одного объёма (две марки): доля объёма делится между ними — по продажам марок этого
+    # объёма в образцах долей, марки нет в образцах — поровну
+    pshare = within_split(products, profs, w, vshare, warnings)
     # по объёмам: размер × доля, кратно коробке (или purchase_step); заданное пользователем — как есть
     ps = int(rules["purchase_step"])
     rec = {}
     for p in products:
         p["step"] = DM.buy_step(p, rules)            # своя кратность закупки товара / коробка / purchase_step
-        x = size * vshare.get(p["variant"], 0)
+        x = size * pshare[p["sku"]]
         rec[p["sku"]] = int(round(x / p["step"])) * p["step"]
     for p in products:
         p["given"] = int(p.get("qty") or 0)
@@ -1441,7 +1525,7 @@ def plan(profile, products, clusters, refs, rules=None, today=None, path=None, s
         rest = total_in - sum(p["given"] for p in products)
         if rest < 0:
             warnings.append(f"Указанные вручную объёмы ({total_in - rest} шт) больше общего количества {total_in} шт")
-        split = split_total(max(0, rest), [(p["sku"], vshare.get(p["variant"], 0), p["step"]) for p in free])
+        split = split_total(max(0, rest), [(p["sku"], pshare[p["sku"]], p["step"]) for p in free])
         for p in free:
             p["qty"] = split[p["sku"]]
     total = sum(p["qty"] for p in products)
@@ -1475,7 +1559,7 @@ def plan(profile, products, clusters, refs, rules=None, today=None, path=None, s
         _, send, layouts = DM.allocate(p, sup, {}, rules, clusters, skip)
         if p["qty"] and send and sum(send.values()) != p["qty"]:
             warnings.append(f"{p.get('name') or p['sku']}: распределено {sum(send.values())} шт из {p['qty']}")
-        vs = vshare.get(p["variant"], 0)
+        vs = pshare[p["sku"]]
         rows = {}
         for k in set(sup) | set(send):
             d = sup.get(k, 0.0) * vs

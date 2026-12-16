@@ -261,7 +261,8 @@ def test_supply_orders_real_schema_eta_lead_and_manual_in_ozon():
         assert [(x["what"], x["qty"]) for x in unk] == [(MSK, 100)]
         cl = {x["name"]: x for x in it["clusters"]}
         assert cl["Екатеринбург"]["lead"] == 8 and cl["Екатеринбург"]["lead_src"] == "по заявкам"
-        assert cl[MSK]["lead"] == 7 and cl[MSK]["lead_src"] == "настройка"
+        # у Москвы своих поставок нет — общий срок магазина по заявкам (4.4.0), не 7 дней настройки
+        assert cl[MSK]["lead"] == 8 and cl[MSK]["lead_src"] == "по заявкам магазина"
         assert it["next"]["in_ozon"]["number"] == "N1"                      # ручная 210 шт 15.12 — это N1
         assert r["lead_all"][0] == 8
 
