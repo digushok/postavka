@@ -11,7 +11,7 @@ import calendar
 import math
 import re
 import sqlite3
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import demand as DM
 import newbatch as NB
@@ -329,7 +329,7 @@ def _col(cols, name, alias, fallback="NULL"):
     return f"{alias}.{name}" if name in cols else fallback
 
 
-def supply_data(c, shop, today, clusters):
+def supply_data(c, shop, today, clusters, skip=None, pct=None):
     """Заявки FBO из «Статистики Ozon» 1.9: что едет (mart_supply_eta, иначе незакрытые поставки), срок поставки по
     кластеру (supply_lead_time, orders ≥ 3; иначе медиана created_date_msk → accepted_date за 60 дн. по поставкам)
     и все поставки (номера заявок, «ручная поставка появилась в Озоне»). Таблиц нет — None."""
@@ -398,7 +398,125 @@ def supply_data(c, shop, today, clusters):
                 med[cid] = (float(md), int(n))
     allx = [d for xs in raw.values() for d in xs]
     overall = (_median(allx), len(allx)) if len(allx) >= 3 else None
-    return {"open": open_, "lead": med, "lead_all": overall, "all": list(sups.values())}
+    # срок «отгрузка → продажа» (4.1.0): от «принято на точке отгрузки» до дня, когда товар начал появляться в продаже
+    trips = transit_trips(c, shop, today, sups, skip)
+    cl_trips = {}
+    for t in trips:
+        cl_trips.setdefault(t["cluster_id"], []).append(t)
+    for cid, ts in cl_trips.items():
+        if cid and len(ts) >= 3:
+            med[cid] = (_median([t["days"] for t in ts]), len(ts))
+    if len(trips) >= 3:
+        pct = DM.DEFAULT_RULES["plan_lead_arrive_pct"] if pct is None else pct
+        overall = (_wquant([(t["days"], t["qty"]) for t in trips], pct), len(trips))
+    return {"open": open_, "lead": med, "lead_all": overall, "all": list(sups.values()), "trips": trips,
+            "lead_how": "transit" if len(trips) >= 3 else "created"}
+
+
+COMMON_LEAD_LINES = ("micro", "usb")     # у этих линеек срок поставки — общий по всем магазинам
+
+
+def common_lead(c, today, clusters, skip=None, pct=None):
+    """Срок «отгрузка → продажа» по всем магазинам базы: у каждого магазина — день, к которому в продаже
+    `plan_lead_arrive_pct` % штук его поставок за 60 дней (≥ 3 поставок), итог — среднее по магазинам. Нет — None."""
+    if not NB._has_table(c, "hist_supply_order"):
+        return None
+    per = {}
+    for (s,) in c.execute("SELECT DISTINCT shop FROM hist_supply_order").fetchall():
+        sd = supply_data(c, s, today, clusters, skip, pct)
+        if sd and sd.get("lead_how") == "transit" and sd["lead_all"]:
+            per[s] = sd["lead_all"][0]
+    if not per:
+        return None
+    return {"days": round(sum(per.values()) / len(per), 1), "shops": {k: round(v, 1) for k, v in sorted(per.items())}}
+
+
+def _wquant(pairs, pct):
+    """День, к которому в продаже pct % штук (поставки с весом = штуки)."""
+    pairs = sorted((d, w) for d, w in pairs if w > 0)
+    tot = sum(w for _, w in pairs)
+    acc = 0
+    for d, w in pairs:
+        acc += w
+        if acc * 100 >= tot * float(pct):
+            return d
+    return None
+
+
+def _msk_day(ts):
+    """Время UTC «2026-12-10T21:30:00Z» → день по Москве; просто дата — как есть."""
+    s = str(ts or "")
+    if len(s) < 10:
+        return None
+    if len(s) < 16 or "T" not in s and " " not in s:
+        return s[:10]
+    try:
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00").replace(" ", "T"))
+    except ValueError:
+        return s[:10]
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
+    return _iso((dt + timedelta(hours=3)).date())
+
+
+def _in_skip(day, skip):
+    md = day[5:10]
+    for e in skip or []:
+        a, b = str(e.get("from", "")), str(e.get("to", ""))
+        if a and b and (a <= md <= b if a <= b else md >= a or md <= b):
+            return True
+    return False
+
+
+def transit_trips(c, shop, today, sups, skip=None):
+    """Поставки, дошедшие до продажи за 60 дней: [{order_id, supply_id, cluster_id, start, end, days, qty}].
+    Начало — «принято на точке отгрузки» (смена статуса ACCEPTED_AT_SUPPLY_WAREHOUSE в hist_supply_order_state,
+    не застали — день таймслота, иначе первый поздний статус); конец — первый снимок, где остаток вырос
+    (supply_arrival.first_rise_date, самый ранний по SKU поставки). Нет supply_arrival («Статистика Ozon» < 1.10) — [].
+    Поставки, отгруженные в периоды `skip` (11.11–30.11 — очереди распродаж), не берутся."""
+    if not NB._has_table(c, "supply_arrival") or "first_rise_date" not in DM._columns(c, "supply_arrival"):
+        return []
+    skip = DM.DEFAULT_RULES["plan_lead_skip"] if skip is None else skip
+    rise = {}
+    for oid, sid, d in c.execute("SELECT order_id, supply_id, MIN(first_rise_date) FROM supply_arrival WHERE shop = ? "
+                                 "AND first_rise_date IS NOT NULL AND first_rise_date != '' GROUP BY order_id, supply_id",
+                                 (shop,)):
+        rise[(str(oid), str(sid))] = str(d)[:10]
+    if not rise:
+        return []
+    late = ("IN_TRANSIT", "ACCEPTANCE_AT_STORAGE_WAREHOUSE", "REPORTS_CONFIRMATION_AWAITING", "REPORT_REJECTED",
+            "COMPLETED")
+    states = {}
+    if NB._has_table(c, "hist_supply_order_state"):
+        sc = DM._columns(c, "hist_supply_order_state")
+        at = "COALESCE(NULLIF(state_updated_at, ''), seen_at)" if "seen_at" in sc else "state_updated_at"
+        for oid, st, t in c.execute(f"SELECT order_id, state, {at} FROM hist_supply_order_state WHERE shop = ?", (shop,)):
+            if t:
+                states.setdefault(str(oid), {})[st] = _msk_day(t)
+    oc = DM._columns(c, "hist_supply_order")
+    slot = {}
+    if "timeslot_from" in oc:
+        for oid, sid, ts in c.execute("SELECT order_id, supply_id, timeslot_from FROM hist_supply_order WHERE shop = ?",
+                                      (shop,)):
+            if ts:
+                slot[(str(oid), str(sid))] = str(ts)[:10]
+    since = _iso(today - timedelta(days=60))
+    out = []
+    for x in sups.values():
+        k = (str(x["id"]), str(x["supply_id"]))
+        end = rise.get(k)
+        if not end or end < since or end > _iso(today):
+            continue
+        st = states.get(k[0], {})
+        start = st.get("ACCEPTED_AT_SUPPLY_WAREHOUSE") or slot.get(k) or next(
+            (st[s] for s in late if st.get(s)), None)
+        if not start or start > end or _in_skip(start, skip):
+            continue
+        qty = sum(x["items"].values())
+        out.append({"order_id": k[0], "supply_id": k[1], "number": x["number"], "cluster_id": x["cluster_id"],
+                    "cluster": x["cluster"], "start": start, "end": end, "days": _days_between(start, end),
+                    "qty": qty})
+    return out
 
 
 NOT_ARRIVED = ("CANCELLED", "REJECTED_AT_SUPPLY_WAREHOUSE", "OVERDUE")   # заявка не доехала — не поставка
@@ -905,6 +1023,8 @@ def plan_batch(c, shop, key, skus, names, profile, path, clusters, rules, today,
     ref_curve = [round(x * (k or 1), 1) for x in curve] if curve else []
     if sup and sup["lead_all"]:
         lead = {"days": sup["lead_all"][0], "src": "по заявкам"}
+        if sup.get("lead_how") == "transit":
+            lead.update(src="отгрузка → продажа", pct=rules["plan_lead_arrive_pct"])
     else:
         lead = {"days": float(rules["lead_time_days"]), "src": "настройка"}
     return {
@@ -1109,7 +1229,8 @@ def shop_plan(profile, clusters=None, manual=None, inbound=None, today=None, pat
         skus = active_skus(c, shop, today, last)
         grp = sku_groups(c, shop)
         starts = batch_starts(c, shop)
-        sup = supply_data(c, shop, today, clusters)
+        sup = supply_data(c, shop, today, clusters, rules.get("plan_lead_skip"), rules.get("plan_lead_arrive_pct"))
+        common = common_lead(c, today, clusters, rules.get("plan_lead_skip"), rules.get("plan_lead_arrive_pct"))
         # линейки: группа входит в Микро / Юсб / ПБ по шаблону или выбору в настройках; остальные группы — нигде
         lrules, lman = line_rules(profile), (profile.get("plan_lines") or {})
         allg = {}
@@ -1273,6 +1394,9 @@ def shop_plan(profile, clusters=None, manual=None, inbound=None, today=None, pat
                       price_rub=seller_price(c, shop, ss, since7),
                       offer_id=_offers_text(sorted({offers[x] for x in ss if offers.get(x)})),
                       last_supply=last_of(allg.get(key) or ss))
+            if ln in COMMON_LEAD_LINES and common:          # карты и флешки: срок общий по всем магазинам (4.1.0)
+                it["lead"] = {"days": common["days"], "src": "общий по магазинам", "shops": common["shops"],
+                              "pct": rules["plan_lead_arrive_pct"]}
             for v in it["volumes"]:
                 v["offer_id"] = _offers_text(sorted({offers[x] for x in v["skus"] if offers.get(x)}))
             items.append(it)
