@@ -259,7 +259,7 @@ function renderProducts() {
   $("#prodTable tbody").innerHTML = D.products.map((p, i) => {
     const s = saved[p.sku] || {};
     const name = p.name || s.name || "";
-    const subs = (buyBoxes(p) ? 1 : 0) + (recOf(p) ? 1 : 0);
+    const subs = (buyBoxes(p) ? 1 : 0) + (recOf(p) ? 1 : 0) + (stockHtml(recOf(p)) ? 1 : 0);
     return `<tr data-i="${i}"${subs ? ` class="sub${subs}"` : ""}>
       <td data-l="SKU Ozon"><input class="p-sku" value="${isTmp(p.sku) ? "" : esc(p.sku)}" placeholder="SKU или артикул"></td>
       <td class="full"><div class="pname" title="${esc(name)}">${name ? esc(name) : isTmp(p.sku) ? '<span class="muted">новая карточка — впишите SKU, когда создадите</span>' : (p.sku ? '<span class="muted">—</span>' : "")}${p.lookupErr ? ` <span class="err-text">${esc(p.lookupErr)}</span>` : ""}</div></td>
@@ -286,6 +286,7 @@ function qtyCell(p) {
   const subs = [];
   if (bx) subs.push(`<div class="muted">= ${fmt(p.qty)} шт, ${layoutCount(bx)} кор.</div>`);
   if (r) subs.push(recHtml(p, r));
+  if (stockHtml(r)) subs.push(stockHtml(r));
   return `<div class="qty-box"><input class="p-qty" type="text" inputmode="numeric" value="${val}"${r ? ` placeholder="${fmt(r.qty)}"` : ""} title="Число штук или коробки закупки: 24×3+42+16×9 — 3 коробки по 24, одна на 42, 9 по 16. Коробки учитываются в «По спросу»">${subs.length ? `<div class="qty-sub small">${subs.join("")}</div>` : ""}</div>`;
 }
 function recHtml(p, r) {
@@ -293,6 +294,13 @@ function recHtml(p, r) {
   const shown = !p.auto && (p.own || p.qty) && p.qty !== r.qty ? ` ${fmt(r.qty)} шт` : "";      // своё число вписано — рекомендацию показать в подписи
   const unk = r.stock_known === false ? ` <span class="warn-text" title="Снимка остатков товара нет — рекомендация посчитана так, будто на Озоне 0">· остаток неизвестен</span>` : "";
   return `<div class="muted" title="${esc(tip)}"><a href="#" class="p-rec" data-q="${r.qty}">${r.qty ? `рек.${shown} на ${r.days} дн.` : `хватает на ${r.days} дн.`}</a>${unk}</div>`;
+}
+// сколько товара сейчас на складах Озона (последний снимок «Статистики Ozon») и сколько едет туда
+function stockHtml(r) {
+  if (!r || r.stock_now == null) return "";
+  const way = r.stock_way ? ` · в пути ${fmt(r.stock_way)}` : "";
+  const tip = `Остаток товара на складах Озона по всем кластерам${r.stock_date ? ` на ${String(r.stock_date).slice(0, 10).split("-").reverse().join(".")}` : ""} (снимок «Статистики Ozon»)${r.stock_way ? "; в пути — заявки и товар, который едет на склады" : ""}`;
+  return `<div class="muted" title="${esc(tip)}">в наличии ${fmt(r.stock_now)}${way}</div>`;
 }
 async function loadRecs() {
   if (applyRecs()) { saveDraft(); replan(); autoDist(); return renderProducts(); }   // рекомендация уже посчитана (тот же SKU и коробка)
