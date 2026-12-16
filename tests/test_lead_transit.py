@@ -27,7 +27,8 @@ EXTRA_DDL = """
 _ID = [500000]
 
 
-def trip(path, shop, cluster, qty, start, end, how="state", created="2026-11-01", rise=True, src="state_acceptance"):
+def trip(path, shop, cluster, qty, start, end, how="state", created="2026-11-01", rise=True, src="state_acceptance",
+         rise_src="ozon_state_time"):
     """Поставка: отгружена (принята на точке отгрузки) start, в продаже с end. how: state — статус с временем UTC
     (вечер накануне по UTC = start по Москве), slot — статус не застали, есть только таймслот."""
     c = sqlite3.connect(path)
@@ -46,8 +47,8 @@ def trip(path, shop, cluster, qty, start, end, how="state", created="2026-11-01"
         c.execute("INSERT INTO hist_supply_order_state (shop, order_id, state, state_updated_at) VALUES (?,?,?,?)",
                   (shop, oid, "ACCEPTED_AT_SUPPLY_WAREHOUSE", prev + "T22:00:00Z"))
     if rise:
-        c.execute("INSERT INTO supply_arrival (shop, order_id, supply_id, sku, first_rise_date) VALUES (?,?,?,?,?)",
-                  (shop, oid, oid, 1, end))
+        c.execute("INSERT INTO supply_arrival (shop, order_id, supply_id, sku, first_rise_date, "
+                  "acceptance_started_source) VALUES (?,?,?,?,?,?)", (shop, oid, oid, 1, end, rise_src))
     c.commit()
     c.close()
 
@@ -131,3 +132,20 @@ def test_skip_rule_checked():
         assert False
     except DM.DemandError:
         pass
+
+
+def test_rise_from_later_state_not_used():
+    """4.4.1: у Discon поставки 03–06.12 без точного начала приёмки (later_state) «появились в продаже» 15.12 —
+    такой рост не берётся (точной приёмки нет — поставка вовсе не в сроке), срок остаётся 4 дня."""
+    with tempfile.TemporaryDirectory() as d:
+        path = TL.discon(d)
+        for i in range(3):
+            trip(path, "Discon", "4039", 500, f"2026-12-0{i + 1}", f"2026-12-0{i + 5}")
+        for i in range(3):
+            trip(path, "Discon", "4039", 900, f"2026-12-0{i + 1}", "2026-12-10", rise_src="later_state",
+                 src="state_completed")
+        c = sqlite3.connect(path)
+        sd = PL.supply_data(c, "Discon", T, TL.CLS)
+        c.close()
+    assert sorted(t["days"] for t in sd["trips"]) == [4, 4, 4]
+    assert sd["lead_all"][0] == 4
