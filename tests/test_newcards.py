@@ -99,3 +99,22 @@ class NewCards(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Retry(unittest.TestCase):
+    def test_retry_after_chars_error(self):
+        p = ST.new_profile("Демо повтор", demo=True)
+        rec = NC.start(p, body(), "card", [])
+        rec.update(state="error", items={}, error="В прошлой партии нет объёмов: 1 ТБ")
+        NC.save(rec)
+        calls = []
+        old = NC.chars_call
+        NC.chars_call = lambda path, b, timeout=30: (calls.append((path, b)), {"job": "J2"})[1] if path.endswith("newbatch") \
+            else {"state": "run"}
+        try:
+            r = NC.action(p["id"], rec["id"], "retry")
+        finally:
+            NC.chars_call = old
+        self.assertEqual(r["state"], "creating")
+        self.assertEqual(calls[0][1]["vols"], ["64 ГБ", "128 ГБ"])
+        self.assertEqual(calls[0][1]["prices"], {"64 ГБ": 1999})

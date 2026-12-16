@@ -321,6 +321,16 @@ def action(pid, rid, act):
                 raise OzonError("Не осталось ни одной карточки")
             rec["state"], rec["error"], rec["next_check"] = "moderation", None, 0
             _log(rec, "Без отклонённых: " + ", ".join(bad))
+        elif act == "retry":                  # ошибка «Характеристик» до создания карточек — отправить команду ещё раз
+            if rec["state"] != "error" or rec["items"]:
+                raise OzonError("Повторить можно, только если карточки ещё не созданы")
+            profile = ST.get_profile(pid)
+            prices = {str(p["sku"])[1:].strip(): p["price"] for p in rec["body"].get("products") or []
+                      if str(p.get("sku") or "").startswith("~") and p.get("price")}
+            r = chars_call("/api/ext/newbatch", {"client_id": str(profile.get("client_id") or ""), "skus": rec["like"],
+                                                 "vols": rec["vols"], "prices": prices})
+            rec.update(state="creating", error=None, job=r.get("job"))
+            _log(rec, "Повтор: «Характеристики» создают карточки")
         elif act == "check":
             if rec["state"] not in ACTIVE:
                 raise OzonError("Проверять нечего")
