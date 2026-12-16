@@ -1204,7 +1204,8 @@ function renderBatch(b) {
       ${!chk.ok && !busy ? `<div class="row"><button class="btn danger sm" id="bRelabel">Перезапросить этикетки</button><span class="muted small">По одной на каждое грузоместо — так ошибка исключена. Старые файлы этикеток не печатайте.</span></div>` : ""}</div>`;
   const lDone = b.labels_done || {};
   const nDone = files ? groups.filter((g) => lDone[g.id]).length : 0;
-  if (files && groups.length) h += `<div class="done-sum ${nDone === groups.length ? "all" : ""}">${nDone === groups.length ? "✓ Все этикетки наклеены" : `Готово: ${nDone} из ${groups.length}`}</div>`;
+  // что осталось сделать руками: наклеить этикетки (с полоской) и пропуск
+  if (files && groups.length) h += `<div class="done-sum ${nDone === groups.length ? "all" : ""}"><span>${nDone === groups.length ? "✓ Все этикетки наклеены" : `Наклеено <b>${nDone} из ${groups.length}</b> составов · осталось ${groups.length - nDone}`}</span><i class="done-bar"><i style="width:${(100 * nDone / groups.length).toFixed(0)}%"></i></i>${b.pass?.enabled ? `<span class="muted">пропуск оформляется</span>` : ""}</div>`;
   h += `<div class="files-grid">` + groups.map((g, i) => {
     const f = (files?.groups || []).find((x) => x.id === g.id);
     const dn = lDone[g.id];
@@ -1645,6 +1646,27 @@ function shortSlots(txt) {
   const short = [...days].map(([d, n]) => `${d} — ${n}`).concat(rest).join(" · ");
   return `<span class="slot-short" title="${esc(parts.join("\n"))}">${esc(short)}</span>`;
 }
+// «Что сделать сегодня»: по срокам — «Сегодня» (срочное и последний день), «На неделе», «Позже»;
+// сначала видно до 5 строк, остальное — по кнопке «ещё N»
+const PL_TODO = { all: false };
+function plTodoHtml(todo) {
+  const today = new Date(), iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  const t0 = iso(today), wk = iso(new Date(today.getFullYear(), today.getMonth(), today.getDate() + 7));
+  const when = (t) => t.status === "red" || (t.order_by && t.order_by <= t0) ? "now" : t.order_by && t.order_by <= wk ? "week" : "later";
+  const G = [["now", "Сегодня"], ["week", "На неделе"], ["later", "Позже"]];
+  const li = (t) => `<li>${PL_ST[t.status]} <a class="link" data-plk="${esc(t.key)}" data-plp="${esc(t.profile_id)}">${esc(t.title)}</a>${PLN.shops.length > 1 ? ` <span class="muted small">${esc(t.shop)}</span>` : ""}: ${esc(t.text)}</li>`;
+  let left = PL_TODO.all ? Infinity : 5;
+  const parts = G.map(([k, name]) => {
+    const xs = todo.filter((t) => when(t) === k);
+    if (!xs.length) return "";
+    const vis = xs.slice(0, Math.max(0, left));
+    left -= vis.length;
+    return vis.length ? `<div class="todo-g todo-${k}"><div class="todo-h">${name} <span class="muted">· ${xs.length}</span></div><ul>${vis.map(li).join("")}</ul></div>` : "";
+  }).join("");
+  const more = todo.length - Math.min(todo.length, 5);
+  return `<div class="todo-box"><b>Что сделать сегодня</b>${parts}${more > 0 ? `<button class="link todo-more" id="plTodoMore">${PL_TODO.all ? "свернуть" : `ещё ${more}`}</button>` : ""}</div>`;
+}
+document.addEventListener("click", (e) => { if (e.target.id === "plTodoMore") { PL_TODO.all = !PL_TODO.all; $("#plTodo").innerHTML = plTodoHtml(PLN.todo || []); } });
 function humanSlot(s) {
   const a = new Date(s[0].slice(0, 16)), z = new Date(s[1].slice(0, 16));
   const d = ["вс", "пн", "вт", "ср", "чт", "пт", "сб"][a.getDay()];
@@ -2521,7 +2543,7 @@ function renderPlan() {
     ["way", way, "едет поставок", "заявки с датой приезда и записанные вручную"],
   ].map(([c, v, t, h]) => `<div class="pl-k pl-k-${c}" title="${esc(h)}"><b>${v}</b><span>${c === "way" ? "🚚" : PL_ST[c]} ${t}</span></div>`).join("") : "";
   const todo = PLN.todo || [];
-  $("#plTodo").innerHTML = todo.length ? `<div class="banner ${todo.some((t) => t.status === "red") ? "err" : "warn"}" style="margin:12px 0 0"><b>Что сделать сегодня</b><ul style="margin:6px 0 0">${todo.map((t) => `<li>${PL_ST[t.status]} <a class="link" data-plk="${esc(t.key)}" data-plp="${esc(t.profile_id)}">${esc(t.title)}</a>${PLN.shops.length > 1 ? ` <span class="muted small">${esc(t.shop)}</span>` : ""}: ${esc(t.text)}</li>`).join("")}</ul></div>`
+  $("#plTodo").innerHTML = todo.length ? plTodoHtml(todo)
     : (rows.length ? `<div class="banner" style="margin:12px 0 0">🟢 Срочного ничего: у всех товаров «Отправить до» дальше чем через ${esc(warnD)} дн.</div>` : "");
   // линейки
   const lns = shops.flatMap((s) => (s.lines || []).map((l) => [l, s]));
@@ -2536,7 +2558,10 @@ function renderPlan() {
   const tn = R.plan_top_count ?? TP.n ?? 10, td = R.plan_top_days ?? TP.days ?? 30;
   $("#plTopSub").textContent = `Отмеченные «В планировании» (Настройки → Товары)${tn ? ` и ${tn} самых продаваемых за ${td} дн. вне линеек — без карт памяти, флешек и повербанков` : ""}. Везде в планировании — только товары, принятые на склад Озона за ${R.plan_supply_months ?? 2} мес.${shops[0] && shops[0].supply_cut ? ` (с ${dmy(shops[0].supply_cut)})` : ""}. Полоса — сколько товара останется по дням (прогноз).`;
   plRenderHidden(shops);
-  const tr = cards.slice().sort((a, b) => a[0].title.localeCompare(b[0].title));
+  // самые срочные сверху: красные → жёлтые → зелёные, внутри — кто раньше кончится
+  const RANK = { red: 0, yellow: 1, green: 2 };
+  const tr = cards.slice().sort((a, b) => (RANK[a[0].status] ?? 3) - (RANK[b[0].status] ?? 3)
+    || (a[0].days_left ?? 1e9) - (b[0].days_left ?? 1e9) || a[0].title.localeCompare(b[0].title));
   const anyShop = shops.some((s) => !s.error);
   $("#plTopCard").classList.toggle("hidden", !tr.length && !anyShop);
   const why = !tn ? "в Настройках → Планирование стоит 0 самых продаваемых и ничего не отмечено «В планировании»"
@@ -2642,9 +2667,20 @@ function plLineCard(it, s, l) {
   const prog = `<div class="pl-prog" title="Продано ${plN(it.sold_pct, 0)}% партии; при ${pc}% — запускать следующую"><i style="width:${sp}%"></i><em style="left:${pc}%"></em></div>
     <div class="pl-prog-l small"><span>продано <b>${plN(it.sold_pct, 0)}%</b> · ${fmt(it.sold)} шт</span><span class="muted">${pc}% — ${it.pct_dates[pc] ? plD(it.pct_dates[pc]) : "пройдено"}</span><span class="muted">осталось ${fmt(it.stock.total)} шт</span></div>`;
   const vmax = Math.max(1, ...it.volumes.map((v) => v.days ?? 0));
-  const vols = it.volumes.length > 1 ? `<div class="pl-vols">${it.volumes.map((v) => {
-    const w = v.days == null ? 100 : Math.max(3, v.days / vmax * 100), bad = it.first && v.variant === it.first.what && it.volumes.length > 1;
-    return `<div class="pl-vol" title="${esc(v.variant)}${v.offer_id ? " (" + v.offer_id + ")" : ""}: ${fmt(v.have)} шт, ${plN(v.rate, 0)} шт/д, кончится ${v.runout ? dmy(v.runout) : "—"}${v.sinks ? " — проседает в поиске" : ""}"><span>${esc(v.variant)}</span><div><i class="${bad ? "bad" : v.sinks ? "low" : ""}" style="width:${w}%"></i></div><b>${v.runout ? plD(v.runout) : "—"}</b></div>`;
+  // объёмы, что кончаются в один день, — одной строкой; отдельно — тот, что кончится первым, и непохожие
+  const isBad = (v) => it.first && v.variant === it.first.what && it.volumes.length > 1;
+  const volRows = [];
+  for (const v of it.volumes) {
+    const same = !isBad(v) && !v.sinks && volRows.find((r) => !r.single && r.runout === v.runout);
+    if (same) same.list.push(v);
+    else volRows.push({ runout: v.runout, list: [v], single: isBad(v) || v.sinks });
+  }
+  const vols = it.volumes.length > 1 ? `<div class="pl-vols">${volRows.map((r) => {
+    const v = r.list[0], days = Math.min(...r.list.map((x) => x.days ?? 1e9));
+    const w = days >= 1e9 ? 100 : Math.max(3, days / vmax * 100), bad = isBad(v);
+    const name = r.list.length === 1 ? v.variant : r.list.length === it.volumes.length ? `все ${r.list.length}` : `${r.list.length} ${r.list.length % 10 >= 2 && r.list.length % 10 <= 4 && (r.list.length % 100 < 12 || r.list.length % 100 > 14) ? "объёма" : "объёмов"}`;
+    const tip = r.list.map((x) => `${x.variant}${x.offer_id ? " (" + x.offer_id + ")" : ""}: ${fmt(x.have)} шт, ${plN(x.rate, 0)} шт/д, кончится ${x.runout ? dmy(x.runout) : "—"}${x.sinks ? " — проседает в поиске" : ""}`).join("\n");
+    return `<div class="pl-vol" title="${esc(tip)}"><span>${esc(name)}</span><div><i class="${bad ? "bad" : v.sinks ? "low" : ""}" style="width:${w}%"></i></div><b>${v.runout ? plD(v.runout) : "—"}</b></div>`;
   }).join("")}</div>` : "";
   const tails = plTails(it.tails, s);
   return `<div class="pl-line pl-${it.status}" data-plk="${esc(it.key)}" data-plp="${esc(s.profile_id)}">
@@ -2656,7 +2692,7 @@ function plLineCard(it, s, l) {
 function plMeta(it) {
   return `<div class="pl-meta muted small">${it.offer_id ? `арт. <b>${esc(it.offer_id)}</b>` : "арт. —"} · поставка ${it.last_supply ? `<b>${plD(it.last_supply)}</b>` : "—"}</div>`;
 }
-const plHideBtn = (it, s) => `<button type="button" class="pl-hide" data-plh="${esc(it.key)}" data-plp="${esc(s.profile_id)}" data-plt="${esc(it.title)}" title="Убрать из планирования: не будет в линейках, товарах, «Что сделать» и счётчиках, пока не вернёте. История товара и образцы для «Новой партии» не меняются">✕ Убрать из планирования</button>`;
+const plHideBtn = (it, s) => dotsMenu([`<button type="button" class="mi pl-hide" data-plh="${esc(it.key)}" data-plp="${esc(s.profile_id)}" data-plt="${esc(it.title)}" title="Убрать из планирования: не будет в линейках, товарах, «Что сделать» и счётчиках, пока не вернёте. История товара и образцы для «Новой партии» не меняются">Убрать из планирования</button>`]);
 function plRenderHidden(shops) {
   const hs = shops.flatMap((s) => (s.hidden || []).map((h) => [h, s]));
   $("#plHidCard").classList.toggle("hidden", !hs.length);
@@ -2696,11 +2732,11 @@ function plTopRow(it, s) {
   return `<div class="pl-trow" data-plk="${esc(it.key)}" data-plp="${esc(s.profile_id)}">
     <div class="pl-tl-l"><b>${esc(it.title)}</b><span class="muted small">${plN(it.sales.calc, 0)} шт/д · остаток ${fmt(it.stock.total)} шт${PLN.shops.length > 1 ? " · " + esc(s.profile) : ""}</span>${plMeta(it)}<div>${plHideBtn(it, s)}</div></div>
     ${plTrack(it, s)}
-    <div class="pl-tl-r"><span class="${it.status === "red" ? "err-text" : it.status === "yellow" ? "warn-text" : ""}">${PL_ST[it.status]} хватит ${left}</span><span class="muted small">${it.slow ? "" : it.next ? `поставка ${plD(it.next.date)}` : `◆ ${plOb(it)} → ${plD(it.arrive)}`}</span></div></div>`;
+    <div class="pl-tl-r"><span class="${it.status === "red" ? "err-text" : it.status === "yellow" ? "warn-text" : ""}">${PL_ST[it.status]} хватит ${left}</span><span class="muted small">${it.slow ? "" : it.next ? `поставка ${plD(it.next.date)}` : `◆ отправить ${it.order_now ? "сейчас" : `до ${plOb(it)}`}${it.arrive ? ` → приедет ${plD(it.arrive)}` : ""}`}</span></div></div>`;
 }
 document.addEventListener("click", (e) => {
   const el = e.target.closest("[data-plk]");
-  if (!el || !PLN || !el.closest("#tab-plan") || e.target.closest("summary, .pl-hide, .pl-unhide")) return;
+  if (!el || !PLN || !el.closest("#tab-plan") || e.target.closest("summary, .pl-hide, .pl-unhide, .dots")) return;
   const sp = PLN.shops.find((s) => s.profile_id === el.dataset.plp);
   const it = sp && sp.items.find((x) => x.key === el.dataset.plk);
   if (it) planCard(it, sp);

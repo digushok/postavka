@@ -713,3 +713,42 @@ thead.stuck th { background: var(--card, #fff); box-shadow: 0 1px 0 var(--line, 
 .nowrap { white-space: nowrap; }
 .slot-short { cursor: help; border-bottom: 1px dotted currentColor; }
 .k b .slot-short { font: inherit; color: inherit; }
+
+/* Этикетки: отметка «Готово» внутри карточки, наклеенные — серые; сверху — сколько осталось */
+.fwrap { position: relative; }
+.fwrap .fcard { padding-bottom: 38px; }
+.fwrap .done-tg { position: absolute; left: 14px; bottom: 9px; padding: 0; }
+.fwrap.done .fcard { background: var(--field); border-color: var(--line); opacity: .7; }
+.fwrap.done .fcard .pdf { background: #d9dbe3; color: var(--muted); }
+.fwrap.done .fcard .fn { text-decoration: line-through; text-decoration-color: rgba(0, 0, 0, .35); }
+.fwrap.done .done-tg { color: var(--ok); }
+.done-sum { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px; font-size: 14px; }
+.done-sum b { color: var(--ink); }
+.done-bar { flex: 0 1 220px; height: 6px; border-radius: 3px; background: var(--field); overflow: hidden; display: block; }
+.done-bar > i { display: block; height: 100%; background: var(--ok); border-radius: 3px; }
+
+/* Планирование: «Что сделать сегодня» по срокам */
+.todo-box { margin: 12px 0 0; padding: 12px 16px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--card); }
+.todo-g { margin-top: 8px; padding-left: 10px; border-left: 3px solid var(--line); }
+.todo-g ul { margin: 4px 0 0; padding-left: 18px; }
+.todo-g li { margin: 2px 0; }
+.todo-h { font-weight: 600; font-size: 13px; }
+.todo-now { border-color: var(--err); } .todo-now .todo-h { color: var(--err); }
+.todo-week { border-color: var(--warn); } .todo-week .todo-h { color: var(--warn); }
+.todo-more { margin-top: 8px; }
+.todo-more { border: 0; background: none; padding: 0; font: inherit; color: var(--accent); }
+
+/* Планирование: «⋯» вместо кнопки «Убрать из планирования» в каждой строке */
+#tab-plan .dots { vertical-align: middle; }
+#tab-plan .pl-line-h .dots { margin-left: auto; }
+.dots-menu .mi.pl-hide { font-size: 14px; padding: 8px 12px; border: 0; border-radius: 8px; color: var(--ink); }
+.dots-menu .mi.pl-hide:hover { color: var(--err); background: var(--err-soft); }
+.pl-line .pl-track { height: 52px; }
+
+/* Телефон: вкладки по ширине текста, «Планирование» не наезжает на «Настройки» */
+@media (max-width: 700px) {
+  .top .tabs { gap: 14px; overflow-x: auto; scrollbar-width: none; justify-content: space-between; }
+  .top .tabs::-webkit-scrollbar { display: none; }
+  .top .tabs button { flex: none; padding-left: 2px; padding-right: 2px; }
+}
+@media (max-width: 400px) { .top .tabs { gap: 2px; } .top .tabs button { font-size: 13px; padding-left: 1px; padding-right: 1px; } }

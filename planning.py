@@ -1031,9 +1031,13 @@ def _finish(it, rules, today, manual, inbound, sup=None):
                        f"({_dm(it['pct_dates'].get(pc))}), но до конца партии ({_dm(runout_all)})")
         else:
             why.append("отправить уже поздно — приедет после того, как кончится")
+    elif it["order_by"] and it["order_by"] == t and not it["order_now"]:
+        st = "red"                                  # последний день — уже срочно (раньше было жёлтым «через 0 дн.»)
+        why.append(f"отправить сегодня ({_dm(it['order_by'])}) — последний день")
     elif it["order_by"] and _days_between(t, it["order_by"]) <= int(rules["plan_warn_days"]):
         st = "yellow"
-        why.append(f"отправить до {_dm(it['order_by'])} (через {_days_between(t, it['order_by'])} дн.)")
+        n = _days_between(t, it["order_by"])
+        why.append(f"отправить до {_dm(it['order_by'])} ({'завтра' if n == 1 else f'через {n} дн.'})")
     else:
         st = "green"
         if slow:
@@ -1405,6 +1409,10 @@ def todo(shops, today=None):
                 act += " — растянуть или ускорить следующую" if it["kind"] == "batch" else " — ускорить поставку"
             elif it["stock"]["total"] <= 0:
                 act = "товара нет — срочно поставка"
+            elif it["order_by"] and it["order_by"] == _iso(today or date.today()) and it["status"] == "red":
+                act = f"отправить сегодня — последний день (кончится {_dm(it['runout'])})"
+                if it.get("arrive"):
+                    act += f", приедет ≈ {_dm(it['arrive'])}"
             elif it["order_by"] and it["order_by"] < _iso(today or date.today()):
                 act = f"кончится {_dm(it['runout'])}, " + (it["why"] if it["why"].startswith("отправить сейчас") else
                                                            "отправить уже поздно — отправить как можно скорее")
