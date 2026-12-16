@@ -26,6 +26,7 @@ import planner as P
 import tls
 import storage as ST
 import worker as W
+import newcards as NC
 from ozon_api import OzonError
 
 ROOT = getattr(sys, "_MEIPASS", None) or os.path.dirname(os.path.abspath(__file__))
@@ -1416,6 +1417,32 @@ def api_latest_kind(b):
     return r
 
 
+# ------------------------------------------------------------------ «Создать карточки и поставку» (4.2.0)
+def api_newcards_start(b):
+    """Форма с временными SKU → «Характеристики Ozon» создают карточки, после модерации — поставка сама (newcards.py)."""
+    p = ST.get_profile()
+    body = b.get("body") or {}
+    if not p.get("dropoff") and not body.get("dropoff"):
+        raise OzonError("Выберите точку отгрузки")
+    kind = b.get("kind") or "card"
+    like = []
+    if not p.get("demo"):
+        try:
+            cards = recent_cards()
+        except OzonError:
+            cards = db_recent_cards()
+        like = [x["sku"] for x in latest_kind_cards(kind, cards)["cards"]]
+    return NC.view(NC.start(p, body, kind, like))
+
+
+def api_newcards_list(_):
+    return {"items": [NC.view(r) for r in NC.all_of(ST.get_profile()["id"])[:30]]}
+
+
+def api_newcards_action(b):
+    return NC.view(NC.action(ST.get_profile()["id"], b.get("id"), b.get("act")))
+
+
 def db_recent_cards(limit=400):
     import demand as DM
     p = ST.get_profile()
@@ -1774,6 +1801,7 @@ ROUTES = {
     "/api/batch/rebuild": api_batch_rebuild,
     "/api/batch/ack": api_batch_ack, "/api/matrix/import": api_matrix_import, "/api/batch/rename": api_batch_rename, "/api/product_label/upload": api_product_label_upload, "/api/batch/label_done": api_batch_label_done, "/api/batch/check_labels": api_batch_check_labels,
     "/api/batch/relabel": api_batch_relabel, "/api/batch/replace": api_batch_replace, "/api/batch/recommend": api_batch_recommend, "/api/batch/retry": api_batch_retry, "/api/batch/limit": api_batch_limit, "/api/demand/status": api_demand_status, "/api/demand/settings": api_demand_settings, "/api/demand/plan": api_demand_plan, "/api/demand/groups": api_demand_groups, "/api/demand/bind": api_demand_bind, "/api/demand/top": api_demand_top, "/api/plan/overview": api_plan_overview, "/api/plan/run": api_plan_run, "/api/plan/lines": api_plan_lines, "/api/plan/lines/save": api_plan_lines_save, "/api/plan/status": api_plan_status, "/api/plan/hide": api_plan_hide, "/api/plan/manual": api_plan_manual, "/api/demand/newplan": api_demand_newplan, "/api/drafts": api_drafts, "/api/draft/save": api_draft_save, "/api/draft/load": api_draft_load, "/api/draft/delete": api_draft_delete, "/api/products/find_new": api_find_new, "/api/products/search": api_product_search, "/api/products/latest_kind": api_latest_kind, "/api/demand/recommend": api_demand_recommend, "/api/job/status": api_job_status, "/api/demand/categories": api_demand_categories, "/api/batch/delete": api_batch_delete,
+    "/api/newcards/start": api_newcards_start, "/api/newcards/list": api_newcards_list, "/api/newcards/action": api_newcards_action,
     "/api/export": api_export, "/api/import": api_import,
     "/api/legacy/find": api_legacy_find, "/api/legacy/import": api_legacy_import, "/api/batch/sync": api_batch_sync, "/api/open": api_open_folder,
 }
@@ -1941,6 +1969,7 @@ def serve_server_mode(port):
     _mark_interrupted()
     W.start_slot_watch()
     start_plan_watch()
+    NC.start_watch()
     global SERVER
     SERVER = ThreadingHTTPServer((host, port), H)
     SERVER.daemon_threads = True
@@ -2007,6 +2036,7 @@ def main():
     _mark_interrupted()
     W.start_slot_watch()
     start_plan_watch()
+    NC.start_watch()
     srv = None
     for p in range(port, port + 20):
         try:
@@ -2071,6 +2101,7 @@ def api_quit(_):
     return {"ok": True}
 
 
+NC.CREATE = api_batch_create          # «Создать карточки и поставку»: поставка — как кнопкой «Создать»
 ROUTES["/api/ping"] = api_ping
 ROUTES["/api/update"] = api_update
 ROUTES["/api/quit"] = api_quit

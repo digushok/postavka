@@ -79,6 +79,14 @@
 - Рекомендованное количество в шаге 1 (3.1.0): `demand.recommend` = «По спросу» на N дней, N — `rec_days_by_cat` по категории
   (`dim_product`+`dim_category.type_name`, иначе `category_of` по названию) или `rec_days`; `/api/demand/recommend`, `recHtml`/`loadRecs`. С 3.13.0 рекомендация товара в продаже (`sold` от `plan_sku`) действует сама: `applyRecs` ставит `p.qty`, `p.auto` (поле пустое, число серым), своё число — `ownQty`/`p.own`; `autoDist` — «По спросу» под «Закуплено» без окна (`applyDemand(…, quiet)`), только когда все товары шага 1 в продаже.
   «Новая партия» — последние карточки вида: `/api/products/latest_kind` (`latest_kind_cards`, без Озона — `db_recent_cards`), `ndLatest`.
+- «Создать карточки и поставку» (4.2.0): `newcards.py`. Форма с временными SKU `~64 ГБ` → `/api/newcards/start` (карточки
+  прошлой партии вида — `latest_kind_cards`) → «Характеристики Ozon» `/api/ext/newbatch` (`chars_url`: `OZON_CHARS_URL`, на
+  сервере `http://characteristics:8775` — общая сеть Docker `ozon`, в .exe `127.0.0.1:8775`; магазин по Client-Id) → фоновая
+  `start_watch`/`tick` раз в минуту: задача «Характеристик» (`/api/ext/job`), потом модерация в Озоне своим ключом
+  (`/v3/product/info/list` по `offer_id`, раз в `CHECK_EVERY`) → `replace_skus` → `CREATE` (= `api_batch_create`). Отклонили —
+  `declined`, ждём пользователя («Создать без отклонённых» — `drop_variants`, «Отменить»). Записи — `DATA/newcards/<магазин>/`,
+  в интерфейсе — блок над списком «Партии» (`ncHtml`, `/api/newcards/list|action`). Демо — `MockOzon.demo_create`
+  (`MOCK_DECLINE`). На настоящем Озоне не проверено. Тесты — `tests/test_newcards.py`.
 - Черновики формы на сервере: `storage.*_draft`, `/api/drafts`, `/api/draft/*`; у формы `D.draft_id` — автосохранение (`syncDraft`).
   Дальше по плану: мониторинг после запуска и бэктест.
 - `planning.py` — вкладка «Планирование» (3.0.0): `shop_plan` по магазину (товар — `plan_card` по кластерам, партия —
