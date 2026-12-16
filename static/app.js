@@ -1735,6 +1735,7 @@ function renderSettings() {
   $("#sName").value = P.name || ""; $("#sClient").value = P.client_id || "";
   $("#sKey").value = ""; $("#sKey").placeholder = P.api_key_set ? "сохранён — введите новый, чтобы заменить" : "";
   $("#sDemo").checked = !!P.demo;
+  $("#keyHelp").open = !P.demo && !P.api_key_set;   // новый магазин — подсказка о ключе сразу открыта
   const favs = P.dropoffs || [];
   $("#sDropoffs").innerHTML = favs.length ? favs.map((f, i) => { const def = P.dropoff && P.dropoff.warehouse_id === f.warehouse_id; return `<div class="shop-row"><div><b>${esc(f.name)}</b><div class="muted small">${esc(f.address || "")}</div></div>${def ? '<span class="chip ok">основная</span>' : ""}<div class="acts">${def ? "" : `<a class="link" data-def="${i}">Сделать основной</a>`}<a class="link" style="color:var(--err)" data-rm="${i}">Убрать</a></div></div>`; }).join("")
     : `<div class="muted">Пока нет избранных точек.</div>`;
@@ -2242,7 +2243,7 @@ $("#sCheck").onclick = async () => {
   $("#sMsg").textContent = "Проверяю…";
   try {
     const r = await api("/api/check");
-    $("#sMsg").innerHTML = `<span class="good" style="color:var(--ok)">Подключение работает.</span> Роли: ${esc(r.roles.join(", ") || "—")}` + (r.missing.length ? `<br><span class="warn-text">Ключу не хватает методов: ${esc(r.missing.join(", "))}</span>` : "");
+    $("#sMsg").innerHTML = `<span class="good" style="color:var(--ok)">Подключение работает.</span> Роли: ${esc(r.roles.join(", ") || "—")}` + (r.expires ? `. Ключ действует до ${esc(r.expires)}` : "") + (r.missing.length ? `<br><span class="warn-text">Ключу не хватает методов: ${esc(r.missing.join(", "))} — сделайте новый ключ с ролями из подсказки ниже (или Admin)</span>` : "");
   } catch (e) { $("#sMsg").innerHTML = `<span class="err-text">${esc(e.message)}</span>`; }
 };
 $("#sDropFind").onclick = () => searchDropoff($("#sDropQ").value, $("#sDropRes"), async (x) => {

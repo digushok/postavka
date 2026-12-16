@@ -310,6 +310,8 @@ button.link:disabled { opacity: .5; cursor: default; }
 .changes { margin-top: 12px; }
 .changes summary { cursor: pointer; color: var(--accent); font-weight: 500; }
 .changes .ver { margin-top: 12px; }
+.keyhelp ol { margin: 8px 0 0; padding-left: 20px; line-height: 1.5; }
+.keyhelp ul { margin: 2px 0; padding-left: 18px; }
 .changes .ver b { font-size: 14px; }
 .changes .ver span { color: var(--muted); font-size: 12.5px; margin-left: 6px; }
 .changes ul { margin: 4px 0 0; padding-left: 20px; color: var(--ink2); }
