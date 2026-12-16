@@ -478,10 +478,15 @@ def transit_trips(c, shop, today, sups, skip=None):
     завершённой — это на неделю позже приёмки) не берётся. Поставки, отгруженные в `skip` (11.11–30.11), — тоже."""
     skip = DM.DEFAULT_RULES["plan_lead_skip"] if skip is None else skip
     rise = {}
-    if NB._has_table(c, "supply_arrival") and "first_rise_date" in DM._columns(c, "supply_arrival"):
+    ac = DM._columns(c, "supply_arrival") if NB._has_table(c, "supply_arrival") else set()
+    if "first_rise_date" in ac:
+        # рост остатка — только у поставок с точным началом приёмки (смена статуса от Озона): у «later_state»
+        # «Статистика» ищет рост от завершения заявки, и день «в продаже» выходит на неделю позже (4.4.1: у Discon
+        # поставки 03–06.12 «появились» 15.12, срок 11 дней вместо 4)
+        exact = " AND acceptance_started_source = 'ozon_state_time'" if "acceptance_started_source" in ac else ""
         for oid, sid, d in c.execute("SELECT order_id, supply_id, MIN(first_rise_date) FROM supply_arrival WHERE "
-                                     "shop = ? AND first_rise_date IS NOT NULL AND first_rise_date != '' "
-                                     "GROUP BY order_id, supply_id", (shop,)):
+                                     "shop = ? AND first_rise_date IS NOT NULL AND first_rise_date != ''" + exact +
+                                     " GROUP BY order_id, supply_id", (shop,)):
             rise[(str(oid), str(sid))] = str(d)[:10]
     late = ("IN_TRANSIT", "ACCEPTANCE_AT_STORAGE_WAREHOUSE", "REPORTS_CONFIRMATION_AWAITING", "REPORT_REJECTED",
             "COMPLETED")
