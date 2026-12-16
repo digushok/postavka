@@ -1066,9 +1066,8 @@ $("#createBtn").onclick = async () => {
   const prods = D.products.filter((p) => p.sku);
   const errs = [];
   if (!prods.length) errs.push("нет товаров");
-  const tmp = prods.filter((p) => isTmp(p.sku));
-  if (tmp.length) errs.push(`впишите SKU новых карточек: ${tmp.map((p) => prodLabel(p)).join(", ")}`);
-  else if (prods.some((p) => !/^\d+$/.test(p.sku))) errs.push("SKU должен состоять из цифр");
+  const tmp = prods.filter((p) => isTmp(p.sku));     // новые карточки: создадут «Характеристики», поставка — после модерации
+  if (prods.some((p) => !isTmp(p.sku) && !/^\d+$/.test(p.sku))) errs.push("SKU должен состоять из цифр");
   if (prods.some((p) => p.lookupErr)) errs.push("есть товары, не найденные в магазине");
   const M = PLAN?.matrix || {};
   const used = D.rows.filter((r) => totalOf(M[rowKey(r)]) > 0);
@@ -1082,7 +1081,9 @@ $("#createBtn").onclick = async () => {
   const diff = prods.filter((p) => (sumCol[p.sku] || 0) !== (p.qty || 0));
   const boxes = Object.values(PLAN?.boxes || {}).reduce((a, b) => a + b, 0);
   if (D.multi && used.length > 20) return toast("Одной заявкой Озон принимает не больше 20 кластеров", true);
-  const ok = await confirmBox(`<h3>${D.multi ? `Создать одну заявку на ${used.length} кластеров?` : `Создать ${used.length} заявок?`}</h3>
+  const ok = await confirmBox(`${tmp.length ? `<h3>Создать карточки и поставку?</h3>
+    <div class="banner">Сначала «Характеристики Ozon» создадут ${tmp.length} карточек: копии последней партии, артикул прошлой партии + «0», свободные объёмы, новая модель, штрихкоды Озона. Когда Озон их проверит, временные SKU заменятся настоящими и поставка создастся сама — во вкладке «Партии» видно, на каком шаге. Если Озон отклонит карточку, программа остановится и спросит вас.</div>` : ""}
+    <h3>${D.multi ? `Создать одну заявку на ${used.length} кластеров?` : `Создать ${used.length} заявок?`}</h3>
     <p>${fmt(boxes)} коробок через «${esc(D.dropoff.name)}».<br>
     Таймслот: ${D.tsmode === "auto" ? `желаемо ${esc(dmy(D.ts.d1))} в ${esc(D.ts.t1 || "10:00")} — каждому кластеру ближайший свободный` : D.tsmode === "none" ? "без таймслота — выберете потом в кабинете Озона" : "выберете из доступных после создания черновиков"}.<br>
     ${D.passOn ? "Пропуск будет оформлен." : "Без пропуска."}</p>
@@ -1092,7 +1093,7 @@ $("#createBtn").onclick = async () => {
   $("#createBtn").disabled = true;
   try {
     const body = {
-      products: prods.map((p) => ({ sku: p.sku, qty: p.qty, name: p.name, short: prodLabel(p), box_size: p.box_size || null })),
+      products: prods.map((p) => ({ sku: p.sku, qty: p.qty, name: p.name, short: prodLabel(p), box_size: p.box_size || null, ...(isTmp(p.sku) && p.price ? { price: p.price } : {}) })),
       cities: used.map((r) => ({ cluster_id: String(r.cluster_id), name: rowName(r), cluster_name: rowName(r) })),
       matrix: Object.fromEntries(used.map((r) => [String(r.cluster_id), M[rowKey(r)]])),
       layouts: Object.fromEntries(used.filter((r) => r.fixed && r.layout).map((r) => [String(r.cluster_id),
@@ -1101,6 +1102,14 @@ $("#createBtn").onclick = async () => {
       dropoff: D.dropoff, pass: Object.assign({}, APP.profile.pass || {}, { enabled: D.passOn }), multi: !!D.multi,
       source: JSON.parse(JSON.stringify(D)),
     };
+    if (tmp.length) {                                   // карточки → модерация → поставка (в фоне на сервере)
+      body.title = D.draft_title || body.title || "";
+      await api("/api/newcards/start", { body, kind: D.nb_kind || "card" });
+      if (D.draft_id) { api("/api/draft/delete", { id: D.draft_id }).catch(() => {}); delete D.draft_id; delete D.draft_title; lsSet(draftKey(), D); renderDraftNote(); }
+      toast("«Характеристики» создают карточки — поставка создастся сама после модерации");
+      showTab("batches");
+      return;
+    }
     const r = await api("/api/batch/create", body);
     if (D.draft_id) {                                  // партия создана — черновик больше не нужен
       api("/api/draft/delete", { id: D.draft_id }).catch(() => {});
@@ -1119,8 +1128,8 @@ const tag = (m, k) => { const [t, c] = m[k] || [k, ""]; return `<span class="chi
 async function loadBatches() {
   $("#batchView").classList.add("hidden"); $("#batchList").classList.remove("hidden");
   try {
-    const r = await api("/api/batches");
-    $("#batchList").innerHTML = `<div class="page-h"><h1>Партии поставок</h1></div>` + (r.batches.length ? `<div class="blist">` +
+    const [r, nc] = await Promise.all([api("/api/batches"), api("/api/newcards/list").catch(() => ({ items: [] }))]);
+    $("#batchList").innerHTML = `<div class="page-h"><h1>Партии поставок</h1></div>` + ncHtml(nc.items) + (r.batches.length ? `<div class="blist">` +
       r.batches.map((b) => `<div class="bitem" data-id="${esc(b.id)}">
         <div><div class="t">${esc(b.title || b.created)}</div><div class="m">${b.demo ? "демо · " : ""}${b.title ? esc(b.created) : `партия ${esc(b.id)}`}</div></div>
         <div>${b.phase === "cancelling" || b.phase === "cancelled" ? tag(PHASE, b.phase) : b.running ? '<span class="chip run">выполняется</span>' : tag(PHASE, b.phase)}</div>
@@ -1133,6 +1142,34 @@ async function loadBatches() {
     $$("#batchList [data-id]").forEach((a) => (a.onclick = () => showBatch(a.dataset.id)));
   } catch (e) { $("#batchList").innerHTML = `<div class="banner err">${esc(e.message)}</div>`; }
 }
+// «Создать карточки и поставку» (4.2.0): карточки в «Характеристиках» → модерация Озона → поставка
+const NC_CHIP = { creating: "run", moderation: "run", supply: "run", declined: "err", done: "ok", error: "err", cancelled: "" };
+const NC_IT = { moderation: ["run", "на модерации"], ok: ["ok", "прошла"], declined: ["err", "отклонена"] };
+let ncTimer = null;
+function ncHtml(items) {
+  clearTimeout(ncTimer);
+  const live = items.filter((x) => ["creating", "moderation", "supply", "declined"].includes(x.state));
+  const recent = items.filter((x) => !live.includes(x)).slice(0, 3);
+  if (!live.length && !recent.length) return "";
+  if (live.some((x) => x.state !== "declined")) ncTimer = setTimeout(() => { if (!openBatch && !$("#batchList").classList.contains("hidden")) loadBatches(); }, 30000);
+  const one = (x) => `<div class="card nc" data-nc="${esc(x.id)}">
+    <div class="bhead"><h2>Новые карточки → поставка${x.title ? " · " + esc(x.title) : ""}</h2><span class="chip ${NC_CHIP[x.state] || ""}">${esc(x.state_text)}</span></div>
+    <div class="muted small">${esc(x.created)}${x.group ? ` · группа «${esc(x.group)}»` : ""}${x.checks ? ` · проверок в Озоне: ${x.checks}` : ""}${x.batch_id ? ` · <a href="#" data-id="${esc(x.batch_id)}">открыть партию ${esc(x.batch_id)}</a>` : ""}</div>
+    ${x.error ? `<div class="banner ${x.state === "declined" ? "warn" : "err"}">${esc(x.error)}</div>` : ""}
+    ${Object.keys(x.items || {}).length ? `<table class="grid" style="margin-top:8px"><tbody>${Object.entries(x.items).map(([v, it]) => `<tr><td data-l="Объём"><b>${esc(v)}</b></td><td data-l="Артикул">${esc(it.offer_id)}</td><td data-l="SKU">${esc(it.sku || "—")}</td><td data-l="Статус"><span class="chip ${(NC_IT[it.status] || [""])[0]}">${(NC_IT[it.status] || ["", it.status])[1]}</span>${it.error ? `<div class="err-text">${esc(it.error)}</div>` : ""}</td></tr>`).join("")}</tbody></table>` : ""}
+    <div class="actions" style="margin-top:8px">${x.state === "moderation" ? '<button class="btn soft sm" data-nca="check">Проверить сейчас</button>' : ""}${x.state === "declined" ? '<button class="btn primary sm" data-nca="skip">Создать поставку без отклонённых</button>' : ""}${["creating", "moderation", "declined", "error"].includes(x.state) ? '<button class="btn ghost sm" data-nca="cancel">Отменить</button>' : ""}</div>
+    ${x.log && x.log.length ? `<details class="small muted"><summary>Ход</summary>${x.log.map(esc).join("<br>")}</details>` : ""}</div>`;
+  return live.map(one).join("") + recent.map(one).join("");
+}
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-nca]");
+  if (!b) return;
+  const id = b.closest("[data-nc]").dataset.nc, act = b.dataset.nca;
+  if (act === "cancel" && !(await confirmBox("<h3>Отменить?</h3><p>Поставка не создастся. Карточки в Озоне останутся — убрать их можно в «Характеристиках Ozon»: журнал → «Откатить».</p>", "Отменить"))) return;
+  b.disabled = true;
+  try { await api("/api/newcards/action", { id, act }); } catch (err) { toast(err.message, true); }
+  loadBatches();
+});
 function closeBatch() { openBatch = null; clearTimeout(pollTimer); selSlot = null; }
 
 async function showBatch(id) {

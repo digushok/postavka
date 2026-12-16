@@ -78,6 +78,7 @@ class MockOzon:
         self.ops = {}
         self.files = {}
         self.calls = []
+        self.created = {}         # «Создать карточки и поставку» (4.2.0): артикул → {sku, name, checks, decline}
         self.lock = threading.Lock()
         self.limits = {}          # кластер -> {sku: сколько Озон пускает} — «пускает не всё»
         self.matrix_off = set()   # кластеры, куда Озон не пускает товары совсем (NOT_AVAILABLE_MATRIX)
@@ -139,8 +140,38 @@ class MockOzon:
         return {"search": [{"warehouse_id": i, "name": n, "warehouse_type": t, "address": a}
                            for i, n, t, a in DROPOFFS if q in n.lower() or q in a.lower()]}
 
+    def demo_create(self, variants, decline=()):
+        """Демо «Характеристик»: карточки новой партии. SKU появляется со второй проверки (модерация),
+        объёмы из decline Озон отклоняет."""
+        with self.lock:
+            out = []
+            for v in variants:
+                n = len(self.created) + 1
+                off = "DEMO-NB-%s0" % v.replace(" ", "")
+                sku = str(1200000000 + n)
+                self.created[off] = {"sku": sku, "name": f"Карта памяти microSD {v}", "checks": 0,
+                                     "decline": v in decline}
+                out.append({"offer_id": off, "product_id": int(sku) + 5, "sku": "", "status": "ok", "error": "",
+                            "actual": v, "vol": v})
+            return out
+
     def m_v3_product_info_list(self, b):
         items = []
+        for off in [str(x) for x in b.get("offer_id") or []]:
+            c = self.created.get(off)
+            if not c:
+                continue
+            c["checks"] += 1
+            ready = c["checks"] >= 2
+            st = {"moderate_status": ("declined" if c["decline"] else "approved") if ready else "moderating",
+                  "status": "declined" if ready and c["decline"] else "price_sent" if ready else "moderating"}
+            items.append({"id": int(c["sku"]) + 5, "offer_id": off, "name": c["name"], "statuses": st,
+                          "sku": int(c["sku"]) if ready and not c["decline"] else 0,
+                          "errors": [{"code": "BAD_PHOTO", "texts": {"description": "Фото не подходит"}}]
+                          if ready and c["decline"] else [], "barcodes": ["OZN" + c["sku"]],
+                          "created_at": time.strftime("%Y-%m-%d") + "T09:00:00Z"})
+            if ready and not c["decline"]:
+                NEW_CARDS.setdefault(c["sku"], c["name"])
         skus = [str(x) for x in b.get("sku") or []] + [str(int(x) - 5) for x in b.get("product_id") or []]
         for s in skus:
             new = s in NEW_CARDS
