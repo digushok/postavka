@@ -108,6 +108,8 @@ DEFAULT_RULES = {
     "plan_top_count": 10,
     "plan_top_days": 30,
     "plan_supply_months": 2,
+    "plan_lead_skip": [{"from": "11-11", "to": "11-30"}],
+    "plan_lead_arrive_pct": 80,
 }
 
 RULES_HELP = {
@@ -141,6 +143,8 @@ RULES_HELP = {
     "plan_top_days": "Планирование: за сколько последних дней считать «самые продаваемые»",
     "returns_by_kind": "По спросу: доля «возвращаются от покупателей», которая вернётся в продажу, по виду товара (из оборотной ведомости 01.10–07.12: карты 0,34, флешки 0,17, повербанки Discon 0,88, камеры и геймпады 0,98; у birshop по умолчанию повербанки 0,42). Виды: card — карты памяти, flash — флешки, powerbank — повербанки, camera — камеры и видеоняни, gamepad — геймпады. Своя доля у товара (Настройки → Товары) важнее; вид не понятен — returns_factor",
     "undated_transit": "По спросу: что считать с «в пути», у которого нет даты прихода (перемещения Озона, заявки без таймслота): now — доступно сразу (как до 3.8), never — не придёт до конца срока. Свои заявки с таймслотом считаются по дате. В окне «По спросу» можно переключить для одного расчёта",
+    "plan_lead_arrive_pct": "Планирование: партия считается приехавшей, когда в продаже столько % её штук (срок доставки по заявкам)",
+    "plan_lead_skip": "Планирование: поставки, отгруженные в эти дни, не берутся в срок доставки (очереди распродаж): [{\"from\": \"ММ-ДД\", \"to\": \"ММ-ДД\"}]",
     "plan_supply_months": "Планирование: только товары, принятые на склад Озона за столько последних календарных месяцев (от последней подтверждённой приёмки SKU)",
     "returns_factor": "Какую долю товаров «возвращаются от покупателей» считать запасом к приезду поставки (0.45 = 45%): возврат идёт до склада 1–3 недели, часть не годится к продаже",
     "cancel_warn_pp": "Предупреждать, если отмен в кластере больше, чем в среднем по товару, на столько процентных пунктов",
@@ -224,7 +228,7 @@ def check_rules(rules):
               "target_days", "max_days", "sell_through", "ref_half_life_days", "partial_day_pct", "returns_factor",
               "price_band_pct", "price_off_weight", "sale_day_weight", "low_own_uplift",
               "plan_buffer_days", "plan_warn_days", "plan_frozen_days", "plan_low_units", "plan_next_batch_pct",
-              "plan_top_count", "plan_top_days", "plan_supply_months", "cancel_warn_pp", "cancel_warn_min_orders", "uplift_window_days", "variant_out_pct",
+              "plan_top_count", "plan_top_days", "plan_supply_months", "plan_lead_arrive_pct", "cancel_warn_pp", "cancel_warn_min_orders", "uplift_window_days", "variant_out_pct",
               "share_price_pct", "tail_sale_pct", "tail_left_pct", "share_min_days", "soldout_stock_pct",
               "soldout_sold_pct", "soldout_out_share", "auto_ref_days", "auto_ref_max", "auto_size_min_days",
               "auto_size_peak_pct", "share_gap_rub", "filled_curve_weight", "soldout_decay", "variant_low_units",
@@ -260,6 +264,12 @@ def check_rules(rules):
         raise DemandError("small_cluster: round, zero или box")
     if not isinstance(r["no_uplift"], list) or not isinstance(r["exclusions"], list):
         raise DemandError("no_uplift и exclusions — списки […]")
+    if not 1 <= r["plan_lead_arrive_pct"] <= 100:
+        raise DemandError("plan_lead_arrive_pct: процент от 1 до 100")
+    if not isinstance(r["plan_lead_skip"], list) or any(
+            not isinstance(e, dict) or not re.fullmatch(r"\d\d-\d\d", str(e.get("from", "")))
+            or not re.fullmatch(r"\d\d-\d\d", str(e.get("to", ""))) for e in r["plan_lead_skip"]):
+        raise DemandError("plan_lead_skip: список периодов {\"from\": \"ММ-ДД\", \"to\": \"ММ-ДД\"}")
     if not isinstance(r["sale_calendar"], list) or any(
             not isinstance(e, dict) or ("black_friday" not in e and not ("from" in e and "to" in e))
             for e in r["sale_calendar"]):
