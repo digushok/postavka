@@ -143,7 +143,8 @@ def guess_line(names):
         if not n or str(n).isdigit():
             continue
         k = NB.kind_of(n)
-        if k is None and re.search(r"повербанк|power\s?bank|аккумулятор|пауэрбанк", str(n).lower()):
+        # «аккумуляторный шуруповёрт», «зарядное для АКБ» — не повербанк (4.4.0); только «внешний аккумулятор»
+        if k is None and re.search(r"повербанк|power\s?bank|пауэрб|внешн\w* аккумулятор", str(n).lower()):
             k = "pb"
         kinds.add({"card": "micro", "flash": "usb"}.get(k, k))
     return kinds.pop() if len(kinds) == 1 and None not in kinds else None
@@ -632,9 +633,13 @@ def _offers_text(offs, n=3):
 
 
 def lead_for(sup, rules, cid=None):
-    """Срок поставки кластера: по заявкам (медиана, ≥ 3) или lead_time_days. → (дней, откуда)."""
+    """Срок поставки кластера: по его заявкам (медиана, ≥ 3), иначе общий срок магазина по заявкам (≥ 3 поставок,
+    4.4.0: у SRD поставки разбросаны по кластерам по 1–2, и брались 7 дней настройки вместо 5 по заявкам),
+    иначе lead_time_days. → (дней, откуда)."""
     if sup and cid in sup["lead"]:
         return sup["lead"][cid][0], "по заявкам"
+    if sup and sup.get("lead_all"):
+        return float(sup["lead_all"][0]), "по заявкам магазина"
     return float(rules["lead_time_days"]), "настройка"
 
 
@@ -752,7 +757,8 @@ def plan_card(c, shop, sku, name, prod, clusters, rules, today, last, stale, war
     lw = [(x["lead"], x["demand"], x["lead_src"]) for x in cl_out if x["demand"] > 0]
     lead = sum(a * b for a, b, _ in lw) / sum(b for _, b, _ in lw) if lw else float(rules["lead_time_days"])
     srcs = {z for _, _, z in lw}
-    lead_src = (srcs.pop() if len(srcs) == 1 else "по заявкам и настройке") if srcs else "настройка"
+    lead_src = (srcs.pop() if len(srcs) == 1 else "по заявкам" if all(z.startswith("по заявкам") for z in srcs)
+                else "по заявкам и настройке") if srcs else "настройка"
     inbound = inbound_of(sup, {sku}, {x["id"]: x["way"] for x in cl_out if x["way"]}, clusters)
     for x in cl_out:                               # заявка приедет позже, чем кончится в кластере
         got = [i for i in inbound if i["cluster_id"] == x["id"] and i["date"]]
