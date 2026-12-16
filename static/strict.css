@@ -103,3 +103,23 @@ input[type=checkbox], input[type=radio] { accent-color: var(--ink); }
 .foot-bar { background: #fff; border-top: 1px solid var(--line); }
 .modal-box { border-radius: 12px; border: 1px solid var(--line); }
 .toast { border-radius: 8px; }
+
+/* ПРОБА: синий Озона вместо чёрного (только показ, не выпуск) */
+:root { --accent: #005bff; --accent-2: #0048cc; --accent-soft: #e8f0ff; --run: #005bff; --run-soft: #e8f0ff; }
+.brand .logo { filter: none; }
+.tabs button.on { border-bottom-color: var(--accent); }
+.step { background: var(--accent); }
+.btn.primary { background: var(--accent); border-color: var(--accent); box-shadow: 0 1px 2px rgba(0, 91, 255, .25); }
+.btn.primary:hover { background: var(--accent-2); border-color: var(--accent-2); }
+input:focus, select:focus, textarea:focus { box-shadow: 0 0 0 3px rgba(0, 91, 255, .15); }
+.switch input:checked + .sw { background: var(--accent); }
+input[type=checkbox], input[type=radio] { accent-color: var(--accent); }
+.modes input:checked + span { border-color: var(--accent); background: #f5f8ff; box-shadow: 0 0 0 1px var(--accent) inset; }
+.modes input:checked + span::before { border-color: var(--accent); background: radial-gradient(var(--accent) 0 4px, #fff 5px); }
+.slot.sel { background: var(--accent); border-color: var(--accent); }
+.dchip.sel { border-color: var(--accent); background: #f5f8ff; box-shadow: 0 0 0 1px var(--accent) inset; }
+.dchip.sel b { color: var(--accent); }
+.banner { border-color: #cfdfff; color: #0040b8; }
+.gbox.big { background: #f5f8ff; border-color: #cfdfff; }
+.upd.new { color: #0040b8; }
+.drop-zone { background: rgba(0, 91, 255, .1); }
