@@ -469,21 +469,19 @@ def _in_skip(day, skip):
 
 
 def transit_trips(c, shop, today, sups, skip=None):
-    """Поставки, дошедшие до продажи за 60 дней: [{order_id, supply_id, cluster_id, start, end, days, qty}].
+    """Поставки, дошедшие до склада за 60 дней: [{order_id, supply_id, cluster_id, start, end, days, qty, end_how}].
     Начало — «принято на точке отгрузки» (смена статуса ACCEPTED_AT_SUPPLY_WAREHOUSE в hist_supply_order_state,
-    не застали — день таймслота, иначе первый поздний статус); конец — первый снимок, где остаток вырос
-    (supply_arrival.first_rise_date, самый ранний по SKU поставки). Нет supply_arrival («Статистика Ozon» < 1.10) — [].
-    Поставки, отгруженные в периоды `skip` (11.11–30.11 — очереди распродаж), не берутся."""
-    if not NB._has_table(c, "supply_arrival") or "first_rise_date" not in DM._columns(c, "supply_arrival"):
-        return []
+    день по Москве; не застали — день таймслота, иначе первый поздний статус). Конец — первый снимок, где остаток
+    вырос (supply_arrival.first_rise_date, самый ранний по SKU поставки); его нет — начало приёмки на складе
+    (`accepted_date`), но только точное: `accepted_source` state_completed (программа застала заявку уже
+    завершённой — это на неделю позже приёмки) не берётся. Поставки, отгруженные в `skip` (11.11–30.11), — тоже."""
     skip = DM.DEFAULT_RULES["plan_lead_skip"] if skip is None else skip
     rise = {}
-    for oid, sid, d in c.execute("SELECT order_id, supply_id, MIN(first_rise_date) FROM supply_arrival WHERE shop = ? "
-                                 "AND first_rise_date IS NOT NULL AND first_rise_date != '' GROUP BY order_id, supply_id",
-                                 (shop,)):
-        rise[(str(oid), str(sid))] = str(d)[:10]
-    if not rise:
-        return []
+    if NB._has_table(c, "supply_arrival") and "first_rise_date" in DM._columns(c, "supply_arrival"):
+        for oid, sid, d in c.execute("SELECT order_id, supply_id, MIN(first_rise_date) FROM supply_arrival WHERE "
+                                     "shop = ? AND first_rise_date IS NOT NULL AND first_rise_date != '' "
+                                     "GROUP BY order_id, supply_id", (shop,)):
+            rise[(str(oid), str(sid))] = str(d)[:10]
     late = ("IN_TRANSIT", "ACCEPTANCE_AT_STORAGE_WAREHOUSE", "REPORTS_CONFIRMATION_AWAITING", "REPORT_REJECTED",
             "COMPLETED")
     states = {}
@@ -494,17 +492,21 @@ def transit_trips(c, shop, today, sups, skip=None):
             if t:
                 states.setdefault(str(oid), {})[st] = _msk_day(t)
     oc = DM._columns(c, "hist_supply_order")
-    slot = {}
-    if "timeslot_from" in oc:
-        for oid, sid, ts in c.execute("SELECT order_id, supply_id, timeslot_from FROM hist_supply_order WHERE shop = ?",
-                                      (shop,)):
-            if ts:
-                slot[(str(oid), str(sid))] = str(ts)[:10]
+    slot, src = {}, {}
+    for oid, sid, ts, asrc in c.execute(
+            f"SELECT order_id, supply_id, {_col(oc, 'timeslot_from', 'o')}, {_col(oc, 'accepted_source', 'o')} "
+            "FROM hist_supply_order o WHERE shop = ?", (shop,)):
+        k = (str(oid), str(sid))
+        if ts:
+            slot[k] = str(ts)[:10]
+        src[k] = asrc or ""
     since = _iso(today - timedelta(days=60))
     out = []
     for x in sups.values():
         k = (str(x["id"]), str(x["supply_id"]))
-        end = rise.get(k)
+        end, how = rise.get(k), "sale"
+        if not end and x["accepted"] and src.get(k) != "state_completed":
+            end, how = x["accepted"], "acceptance"
         if not end or end < since or end > _iso(today):
             continue
         st = states.get(k[0], {})
@@ -515,7 +517,7 @@ def transit_trips(c, shop, today, sups, skip=None):
         qty = sum(x["items"].values())
         out.append({"order_id": k[0], "supply_id": k[1], "number": x["number"], "cluster_id": x["cluster_id"],
                     "cluster": x["cluster"], "start": start, "end": end, "days": _days_between(start, end),
-                    "qty": qty})
+                    "qty": qty, "end_how": how})
     return out
 
 

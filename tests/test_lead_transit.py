@@ -27,7 +27,7 @@ EXTRA_DDL = """
 _ID = [500000]
 
 
-def trip(path, shop, cluster, qty, start, end, how="state", created="2026-11-01"):
+def trip(path, shop, cluster, qty, start, end, how="state", created="2026-11-01", rise=True, src="state_acceptance"):
     """Поставка: отгружена (принята на точке отгрузки) start, в продаже с end. how: state — статус с временем UTC
     (вечер накануне по UTC = start по Москве), slot — статус не застали, есть только таймслот."""
     c = sqlite3.connect(path)
@@ -35,18 +35,19 @@ def trip(path, shop, cluster, qty, start, end, how="state", created="2026-11-01"
     _ID[0] += 1
     oid = _ID[0]
     c.execute("INSERT INTO hist_supply_order (shop, order_id, supply_id, order_number, created_date_msk, state, "
-              "supply_state, cluster_id, cluster_name, timeslot_from, accepted_date, qty_declared, is_closed) "
-              "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,1)",
+              "supply_state, cluster_id, cluster_name, timeslot_from, accepted_date, accepted_source, qty_declared, "
+              "is_closed) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,1)",
               (shop, oid, oid, f"Z{oid}", created, "COMPLETED", "COMPLETED", int(cluster), "",
-               start + "T10:00:00" if how == "slot" else None, end, qty))
+               start + "T10:00:00" if how == "slot" else None, end, src, qty))
     c.execute("INSERT INTO hist_supply_order_item (shop, order_id, supply_id, sku, qty_declared) VALUES (?,?,?,?,?)",
               (shop, oid, oid, 1, qty))
     if how == "state":
         prev = PL._add(start, -1)
         c.execute("INSERT INTO hist_supply_order_state (shop, order_id, state, state_updated_at) VALUES (?,?,?,?)",
                   (shop, oid, "ACCEPTED_AT_SUPPLY_WAREHOUSE", prev + "T22:00:00Z"))
-    c.execute("INSERT INTO supply_arrival (shop, order_id, supply_id, sku, first_rise_date) VALUES (?,?,?,?,?)",
-              (shop, oid, oid, 1, end))
+    if rise:
+        c.execute("INSERT INTO supply_arrival (shop, order_id, supply_id, sku, first_rise_date) VALUES (?,?,?,?,?)",
+                  (shop, oid, oid, 1, end))
     c.commit()
     c.close()
 
@@ -96,8 +97,24 @@ def test_micro_and_usb_lines_use_common_lead():
             assert li[ln]["arrive"] == PL._add(max(li[ln]["order_by"], T.isoformat()), 5)
 
 
+def test_no_sale_date_uses_exact_acceptance_not_completed():
+    """Нет даты «в продаже» (supply_arrival пуст, как сейчас у настоящей базы) — конец = точная приёмка; поставки,
+    которые программа сбора застала уже завершёнными (accepted_source state_completed), не берутся."""
+    with tempfile.TemporaryDirectory() as d:
+        path = TL.discon(d)
+        for i in range(3):
+            trip(path, "birshop", "4039", 500, f"2026-12-0{i + 1}", f"2026-12-0{i + 4}", how="slot", rise=False)
+            trip(path, "birshop", "4039", 900, f"2026-12-0{i + 1}", f"2026-12-{i + 11}", how="slot", rise=False,
+                 src="state_completed")
+        c = sqlite3.connect(path)
+        sd = PL.supply_data(c, "birshop", T, TL.CLS)
+        c.close()
+    assert len(sd["trips"]) == 3 and {t["end_how"] for t in sd["trips"]} == {"acceptance"}
+    assert sd["lead_all"][0] == 3
+
+
 def test_without_supply_arrival_old_way():
-    """«Статистика Ozon» без supply_arrival — как раньше (от создания заявки до приёмки)."""
+    """Нет ни даты «в продаже», ни отгрузки (таймслота) — как раньше (от создания заявки до приёмки)."""
     with tempfile.TemporaryDirectory() as d:
         path = TL.discon(d)
         c = sqlite3.connect(path)
