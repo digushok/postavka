@@ -1088,9 +1088,12 @@ def plan_sku(prod, clusters, rules, orders, daily_stock, stock_rows, today, warn
     names = {c["id"]: c["name"] for c in clusters}
     stock, ozon = {}, {}
     unk_stock = []
+    tot_now = tot_way = 0                       # весь остаток товара на Озоне (и в кластерах не из списка) — подпись в шаге 1
     for name, avail, valid, req, tr, repl, ads, ret in stock_rows:
         cl = match_cluster(name, clusters)
         s = (avail or 0) + (valid or 0 if rules["stock_include_valid"] else 0) + (req or 0) + (tr or 0) + (repl or 0)
+        tot_now += (avail or 0) + ((valid or 0) if rules["stock_include_valid"] else 0)
+        tot_way += (req or 0) + (tr or 0) + (repl or 0)
         if not cl:
             if s:
                 unk_stock.append(f"{name} ({s} шт)")
@@ -1218,6 +1221,7 @@ def plan_sku(prod, clusters, rules, orders, daily_stock, stock_rows, today, warn
             "low_own_k": low_k, "price": pinfo, "sales": sales, "start": before, "returns_factor": rf,
             "no_snap_days": len(no_snap), "no_snap_span": [no_snap[0], no_snap[-1]] if no_snap else None,
             "returns_src": rf_src, "sold": bool(sold), "stock_state": state, "stock_known": known, "sku_last": sku_last,
+            "stock_now": tot_now if known else None, "stock_way": tot_way if known else None,
             "undated_mode": mode, "undated_total": undated_total,
             "dated_total": sum(st.get("dated", 0) for st in stock.values()), "alt": alt,
             "demand_total": round(total_dem, 2),
@@ -1381,6 +1385,7 @@ def recommend(profile, skus, clusters, rules=None, today=None, path=None):
         out[str(x["sku"])] = {"qty": x["qty"], "days": calc.get("days"), "need": calc.get("need"),
                               "step": calc.get("step"), "category": cat.get(str(x["sku"])),
                               "stock_known": x.get("stock_known", True), "stock_date": x.get("stock_date"),
+                              "stock_now": x.get("stock_now"), "stock_way": x.get("stock_way"),
                               "sold": x.get("sold", True),
                               "warnings": x.get("warnings") or []}
     return out

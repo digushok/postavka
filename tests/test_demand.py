@@ -448,6 +448,9 @@ def test_recommend_days_by_category():
         p = DM.plan(prof, [{"sku": "1000000064", "qty": 0, "days": 60, "buy_step": 10}], CL, rules={},
                     today=TODAY, path=path)["products"][0]
         assert p["qty"] == r["qty"]
+        # остаток для подписи «в наличии · в пути» — сумма по кластерам
+        assert r["stock_now"] == sum(x["now"] for x in p["rows"].values()) and r["stock_now"] > 0
+        assert r["stock_way"] == sum(x["way"] for x in p["rows"].values())
         assert DM.recommend(prof, ["~64 ГБ", ""], CL, rules={}, today=TODAY, path=path) == {}
         # товар в продаже — рекомендация действует сразу; без заказов — только подсказка (sold=False)
         assert r["sold"] is True
