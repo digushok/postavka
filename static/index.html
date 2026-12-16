@@ -171,7 +171,7 @@
   <section id="tab-settings" class="tab hidden">
     <div class="settings">
       <div class="card">
-        <div class="card-h"><div><h2>Магазин</h2><p class="sub">Ключ берётся в кабинете Ozon: Настройки → Seller API</p></div></div>
+        <div class="card-h"><div><h2>Магазин</h2><p class="sub">Ключ берётся в кабинете Ozon: Настройки → Seller API. Какие роли выбрать — ниже, «Как получить ключ»</p></div></div>
         <div class="form2">
           <label class="fld">Название<input id="sName"></label>
           <label class="fld">Client-Id<input id="sClient" autocomplete="off"></label>
@@ -179,6 +179,21 @@
           <label class="switch self-end"><input type="checkbox" id="sDemo"><span class="sw"></span>Демо-режим</label>
         </div>
         <div class="row"><button class="btn primary" id="sSave">Сохранить</button><button class="btn soft" id="sCheck">Проверить подключение</button><span id="sMsg" class="muted"></span></div>
+        <details class="changes keyhelp" id="keyHelp"><summary>Как получить ключ и какие роли выбрать</summary>
+          <ol>
+            <li>Кабинет Ozon → <b>Настройки → Seller API</b> (<a href="https://seller.ozon.ru/app/settings/api-keys" target="_blank" rel="noopener">открыть</a>) → «Сгенерировать ключ».</li>
+            <li>Название любое, например «Поставки». Роли:
+              <ul>
+                <li><b>Supply order</b> — поставки FBO: черновики, заявки, грузоместа, этикетки, таймслоты, пропуск;</li>
+                <li><b>Product read-only</b> — товары, артикулы и штрихкоды;</li>
+                <li><b>Warehouse</b> — склады и точки отгрузки.</li>
+              </ul>
+              Если «Проверить подключение» пишет, что методов не хватает, — сделайте ключ с ролью <b>Admin</b>.</li>
+            <li>Цель — «для личного пользования» → «Сгенерировать».</li>
+            <li>Скопируйте ключ сразу: Озон показывает его один раз. Client-Id — на той же странице, над списком ключей.</li>
+            <li>Ключ действует 3 месяца. Роли у готового ключа не меняются — для других ролей нужен новый ключ.</li>
+          </ol>
+        </details>
       </div>
 
       <div class="card">

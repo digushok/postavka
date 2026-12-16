@@ -204,7 +204,10 @@ def api_check(_):
     need = ["/v1/draft/crossdock/create", "/v2/draft/supply/create", "/v1/cargoes/create",
             "/v1/cargoes-label/create", "/v3/product/info/list"]
     missing = [m for m in need if methods and m not in methods]
-    return {"ok": True, "roles": [x.get("name") for x in roles], "missing": missing}
+    exp = str(r.get("expires_at") or "")[:10]          # ключ живёт 3 месяца
+    if len(exp) == 10:
+        exp = "%s.%s.%s" % (exp[8:10], exp[5:7], exp[:4])
+    return {"ok": True, "roles": [x.get("name") for x in roles], "missing": missing, "expires": exp}
 
 
 def api_clusters(_):
