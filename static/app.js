@@ -2961,6 +2961,8 @@ $("#plSave").onclick = () => {
     const m = s.match(/^(.{20,}?[.!?])\s+(?=[А-ЯЁA-Z«(])/);
     return m && m[1].length < s.length - 15 ? m[1] : null;
   }
+  // Раскрытые подсказки помнятся по тексту: страница партии перерисовывается раз в 1,5–15 с (4.5.1).
+  const opened = new Set();
   function fold(p) {
     if (p.dataset.fold || p.id || p.children.length) return;
     const full = p.textContent.trim();
@@ -2980,20 +2982,25 @@ $("#plSave").onclick = () => {
     q.className = "fold-q";
     q.textContent = "?";
     q.title = "Подробнее";
-    q.setAttribute("aria-expanded", "false");
+    const show = (open) => {
+      rest.hidden = !open;
+      q.textContent = open ? "×" : "?";
+      q.title = open ? "Свернуть" : "Подробнее";
+      q.setAttribute("aria-expanded", String(open));
+    };
+    show(opened.has(full));
     q.onclick = (e) => {
       e.preventDefault(); e.stopPropagation();
-      rest.hidden = !rest.hidden;
-      q.textContent = rest.hidden ? "?" : "×";
-      q.title = rest.hidden ? "Подробнее" : "Свернуть";
-      q.setAttribute("aria-expanded", String(!rest.hidden));
+      const open = rest.hidden;
+      if (open) opened.add(full); else opened.delete(full);
+      show(open);
     };
     p.append(short, rest, " ", q);
   }
   function foldAll() { document.querySelectorAll(window.UIX_FOLD || "p.sub, .card-h p").forEach(fold); }
-  let foldQueued = false;
-  const foldLater = () => { if (!foldQueued) { foldQueued = true; setTimeout(() => { foldQueued = false; foldAll(); later(); }, 60); } };
-  function start() { foldAll(); new MutationObserver(foldLater).observe(document.body, { childList: true, subtree: true }); }
+  // Сворачивать сразу, до отрисовки: с задержкой новый текст на миг показывался целиком — «?» мелькал (4.5.1).
+  const foldNow = () => { foldAll(); later(); };
+  function start() { foldAll(); new MutationObserver(foldNow).observe(document.body, { childList: true, subtree: true }); }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start); else start();
   window.uixFold = foldAll;
   window.uixStick = later;
