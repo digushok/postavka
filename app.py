@@ -570,7 +570,7 @@ def api_batch_cancel(b):
 
 
 def api_batch_replace(b):
-    """Перенаправить поставку, которую Озон не принял, в другой кластер."""
+    """Перенаправить поставку в другой кластер: которую Озон не принял или прямо во время создания (4.6.0)."""
     cid, name = str(b.get("cluster_id") or ""), b.get("cluster_name") or ""
     if not cid:
         raise OzonError("Выберите кластер")
@@ -687,6 +687,7 @@ def api_batch_merge(b):
     if bt.get("phase") == "cancelling":
         raise OzonError("Сейчас отменяются заявки — дождитесь окончания")
     mode = "sum" if b.get("mode") == "sum" else "keep"
+    W.check_redirectable(bt, str(b["key"]))
     W.MERGE.setdefault(b["id"], []).append((str(b["key"]), str(b["to"]), mode))
     if W.is_running(b["id"]):
         return {"queued": True}
@@ -1562,9 +1563,11 @@ def _redo_shipment(bid, key, cid, name, retry):
             raise OzonError("Сейчас отменяются заявки — дождитесь окончания")
         if any(x[0] == key for x in W.REPLACE.get(bid, [])):
             return {"queued": True}              # уже ждёт очереди — второй раз не ставим
+        W.check_redirectable(bt, key)            # можно и пока создаётся (4.6.0), но не когда заявка уже уходит
         W.REPLACE.setdefault(bid, []).append((key, cid, name, retry))
         return {"queued": True}
     bt = ST.load_batch(pid, bid)
+    W.check_redirectable(bt, key)
     W.apply_replacement(bt, key, cid, name, retry)
     if bt.get("phase") in ("done", "cancelled"):
         bt["phase"] = "partial"

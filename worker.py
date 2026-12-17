@@ -75,6 +75,29 @@ def replaceable(s):
     return not s.get("cancelled") and not s.get("order_id") and (s.get("status") == "error" or s.get("excluded"))
 
 
+def redirectable(batch, s):
+    """Кластер можно заменить прямо во время создания (4.6.0): заявки ещё нет и она сейчас не отправляется в Озон.
+    У общей заявки на все кластеры — только у не принятых Озоном (как раньше)."""
+    if s.get("cancelled") or s.get("order_id") or s.get("status") in ("supply", "merged"):
+        return False
+    if batch.get("multi"):
+        return replaceable(s)
+    return s.get("status") in ("new", "draft", "draft_ok", "error") or bool(s.get("excluded"))
+
+
+def check_redirectable(batch, key):
+    s = next((x for x in batch.get("shipments") or [] if skey(x) == key and not x.get("cancelled")), None)
+    if s is None:
+        raise OzonError("Поставка не найдена")
+    if s.get("order_id"):
+        raise OzonError("По этой поставке заявка уже создана — сначала отмените её")
+    if s.get("status") == "supply":
+        raise OzonError(f"Заявка в «{s['name']}» уже отправляется в Озон — дождитесь, потом её можно отменить")
+    if not redirectable(batch, s):
+        raise OzonError("У общей заявки на все кластеры заменить можно только кластер, который Озон не принял")
+    return s
+
+
 def apply_replacement(batch, key, cluster_id, cluster_name, retry=False):
     """Перенаправляет поставку в другой кластер (можно в уже выбранный — уйдёт отдельной заявкой).
     retry=True — повторная попытка в тот же кластер: название и кластер не меняются."""
@@ -106,7 +129,7 @@ def apply_replacement(batch, key, cluster_id, cluster_name, retry=False):
         s.update({"cluster_id": cluster_id, "cluster_name": cluster_name, "name": cluster_name, "key": new_key,
                   "status": "new", "error": None})
     for f in ("draft_id", "draft_at", "slots", "slots_at", "storage_wh", "ozon_cluster_name", "tried_slots",
-              "excluded", "actual_cluster", "mismatch"):
+              "excluded", "actual_cluster", "mismatch", "no_slots_at"):
         s.pop(f, None)
     note = "Повторная попытка" if retry else f"Кластер заменён: «{old_name}» → «{cluster_name}»"
     s.setdefault("warn", []).append(note)
@@ -183,6 +206,10 @@ def same_cluster(expected, got):
 
 class LimitError(OzonError):
     """Озон пускает в кластер не всё — нужен выбор пользователя (s["limit"])."""
+
+
+class Redirected(OzonError):
+    """Пользователь заменил кластер поставки, пока она создавалась, — создание в старом кластере прекращается."""
 
 
 class NoSlots(OzonError):
@@ -364,8 +391,19 @@ class Run:
         return best
 
     # ================================================================ ОТДЕЛЬНЫЕ ЗАЯВКИ
+    def redirect_wanted(self, s):
+        """Для поставки выбрана замена кластера (или объединение с другой), ещё не применённая."""
+        key = skey(s)
+        return any(x[0] == key for x in REPLACE.get(self.bid, [])) or \
+            any(x[0] == key for x in MERGE.get(self.bid, []))
+
+    def check_redirect(self, s):
+        if self.redirect_wanted(s):
+            raise Redirected(f"Создание в «{s['name']}» остановлено — кластер заменяется")
+
     def create_draft(self, s):
         self.check_stop()
+        self.check_redirect(s)
         self.set(s, "draft")
         body = {"cluster_info": {"macrolocal_cluster_id": int(s["cluster_id"]), "items": self.items_of(s)},
                 "deletion_sku_mode": "FULL", "delivery_info": self.delivery_info()}
@@ -374,6 +412,7 @@ class Run:
         if not draft_id:
             raise OzonError("Черновик не создан: " + (_errors_text(r.get("errors")) or "нет draft_id"))
         info = self.poll_draft(draft_id)
+        self.check_redirect(s)
         if info.get("status") != "SUCCESS":
             raise OzonError("Черновик не создан: " + (_errors_text(info.get("errors")) or info.get("status", "")))
         cl = (info.get("clusters") or [None])[0]
@@ -505,6 +544,7 @@ class Run:
             else:
                 avail = [x for x in s["slots"] if S.key(x) not in {S.key(t) for t in s["tried_slots"]}]
                 slot = self.take_slot(avail, s)
+            self.check_redirect(s)
             self.set(s, "supply")
             try:
                 order_id = self.submit_supply(s["draft_id"], "CROSSDOCK", [s], slot, s)
@@ -549,6 +589,7 @@ class Run:
         self.check_stop()
         if not self.draft_alive(s):
             self.create_draft(s)
+        self.check_redirect(s)
         self.set(s, "supply")
         try:
             order_id = self.submit_supply(s["draft_id"], "CROSSDOCK", [s], None, s)
@@ -846,6 +887,8 @@ class Run:
             dst["items"], dst["boxes"] = items, boxes
             dst.pop("items_orig", None)
             dst.pop("boxes_orig", None)
+            for f in ("draft_id", "draft_at", "slots", "slots_at"):   # черновик был со старым составом
+                dst.pop(f, None)
             self.log(f"Объединено: {what}", dst)
             self.save()
             return False
@@ -1488,7 +1531,9 @@ class Run:
             b["phase"] = "drafts"
             self.save()
             for s in ships:
-                if s.get("order_id"):
+                if self.redirect_wanted(s):
+                    self.take_replacements()
+                if s.get("order_id") or s.get("cancelled"):
                     continue
                 if self.draft_alive(s) and s.get("slots") is not None and s["status"] == "draft_ok":
                     continue
@@ -1507,7 +1552,9 @@ class Run:
                 self.pipe_add(s)
         later = []                           # города без слотов — спросим ещё раз в конце
         for s in ships:
-            if s.get("order_id") or skey(s) in self.failed_now or s["status"] == "done":
+            if self.redirect_wanted(s):
+                self.take_replacements()         # замена выбрана, пока до этого кластера не дошли
+            if s.get("order_id") or s.get("cancelled") or skey(s) in self.failed_now or s["status"] == "done":
                 continue
             if later:
                 self.retry_due(later)        # пока идут черновики — проверяем, не появились ли места
@@ -1749,8 +1796,10 @@ class Run:
     # --------------------------------------------------------- обёртки
     def retry_due(self, later):
         """Повторный запрос слотов у отложенных городов, чья минута уже прошла (без ожидания)."""
+        if any(self.redirect_wanted(s) for s in later):
+            self.take_replacements()
         for s in list(later):
-            if s.get("cancelled") or s.get("order_id") or skey(s) in self.failed_now:
+            if s.get("cancelled") or s.get("order_id") or skey(s) in self.failed_now or "no_slots_at" not in s:
                 later.remove(s)
                 continue
             if time.time() < s["no_slots_at"] + RETRY_NO_SLOTS:
@@ -1774,14 +1823,22 @@ class Run:
                  f"без таймслота", lvl="warn")
         pending = list(later)
         while pending:
-            pending = [s for s in pending if not s.get("cancelled") and not s.get("order_id")]
+            if any(self.redirect_wanted(x) for x in pending):
+                self.take_replacements()         # кластер заменили, пока ждали таймслотов
+            pending = [s for s in pending if not s.get("cancelled") and not s.get("order_id") and "no_slots_at" in s]
             if not pending:
                 break
             s = min(pending, key=lambda x: x["no_slots_at"])
+            redirect = False
             while time.time() < s["no_slots_at"] + RETRY_NO_SLOTS:   # ждём, двигая конвейер
                 self.check_stop()
                 self.pipe_tick()
+                if any(self.redirect_wanted(x) for x in pending):
+                    redirect = True
+                    break
                 self.api.sleep(min(2.0, max(0.1, s["no_slots_at"] + RETRY_NO_SLOTS - time.time())))
+            if redirect:
+                continue
             s["slots_at"] = 0                # слоты запросим заново
             if time.time() >= deadline:      # слоты так и не появились — заявка без таймслота
                 pending.remove(s)
@@ -1801,6 +1858,11 @@ class Run:
     def safe(self, s, fn, later=None, quiet=False):
         try:
             fn(s)
+        except Redirected as e:
+            s.pop("no_slots_at", None)
+            self.set(s, "new")
+            self.log(str(e), s)
+            self.take_replacements()             # сразу в новый кластер (или к выбранной поставке)
         except NoSlots as e:
             if later is None or self.stop.is_set():
                 self.failed_now.add(skey(s))

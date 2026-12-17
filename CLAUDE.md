@@ -134,6 +134,8 @@
   (`items_plan`/`boxes_plan` — штрихкоды по плану). Частичный случай (`PARTIAL_…` с обоими bundle) на настоящем Озоне не видели.
   `NOT_AVAILABLE_MATRIX` на всё, а кабинет пускает часть (Калининград 16 из 20, число API не даёт) — `probe_matrix`:
   пробные черновики делением пополам до `FULL_AVAILABLE`, дальше тот же `limit` (3.11.2).
+  «Заменить кластер» и во время создания (4.6.0): `redirectable`/`check_redirectable` (не при status supply), в работе —
+  `redirect_wanted`/`check_redirect` → `Redirected` в `safe` → `take_replacements`; сценарий `redirect_live`.
   «Заменить кластер» (`askReplace`) — рекомендованный кластер ★ по спросу: `/api/batch/recommend` → `app.replace_options`
   (`demand.plan` на все штуки товаров партии без непринятых кластеров минус уже едущее в партии; 3.12.0).
 - Отказ при создании заявки (4xx) — заявки точно нет; отметка `submitting` защищает от дублей при перезапуске.
