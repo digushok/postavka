@@ -98,6 +98,7 @@ def apply_replacement(batch, key, cluster_id, cluster_name, retry=False):
     kits = batch.get("kits")
     if kits and kits.get("alloc") and key in kits["alloc"]:
         kits["alloc"][new_key] = kits["alloc"].pop(key)
+    s["queued"] = True                           # в интерфейсе — «ждёт очереди», пока не начали создавать
     if retry:
         s.update({"key": new_key, "status": "new", "error": None})
     else:
@@ -218,6 +219,8 @@ class Run:
             ST.save_batch(self.pid, self.batch)
 
     def set(self, ship, status, error=None):
+        if status != "new":
+            ship.pop("queued", None)             # «ждёт очереди» — пока заявку не начали создавать
         ship["status"] = status
         ship["error"] = error
         self.save()
@@ -764,18 +767,26 @@ class Run:
             self.log(f"Новая поставка: {sum(s['items'].values())} шт, {len(s['boxes'])} кор."
                      + (", без таймслота" if s.get("want_noslot") else ""), s)
             queue.append((skey(s), None, None, "limit"))   # «limit» — состав готов, только создать заявку
-        for key, cid, name, retry in queue:
+        todo = []
+        for key, cid, name, retry in queue:     # сначала все в «ждёт очереди» — видно сразу, а не по одному
             try:
                 if retry == "limit":            # состав уже урезан apply_limit — только создать заявку
                     s = next(x for x in self.batch["shipments"] if skey(x) == key and not x.get("cancelled"))
+                    s["queued"] = True
                 else:
                     s = apply_replacement(self.batch, key, cid, name, retry)
-            except OzonError as e:
-                self.log(str(e), lvl="error")
+            except (OzonError, StopIteration) as e:
+                self.log(str(e) or "Поставка не найдена", lvl="error")
                 continue
             self.failed_now.discard(key)
             self.failed_now.discard(skey(s))
+            todo.append(s)
+        if todo:
             self.save()
+        for s in todo:
+            if s.get("order_id") or s.get("cancelled"):
+                s.pop("queued", None)
+                continue
             multi_pending = self.batch.get("multi") and not (self.batch.get("order") or {}).get("order_id")
             ready = (self.batch.get("chosen_slot") or s.get("want_noslot")
                      or (self.batch.get("mode") in ("auto", "none") and not self.batch.get("multi"))

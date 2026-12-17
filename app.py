@@ -475,6 +475,10 @@ def _batch_view(pid, b):
     f = W.FILLING.get(b["id"])
     if f and W.filling(b["id"]):
         b["filling"] = {"done": f["done"], "total": f["total"]}
+    wait = {x[0] for x in W.REPLACE.get(b["id"], [])} | {x[0] for x in W.LIMIT.get(b["id"], [])}
+    if wait and b["running"]:                    # нажали «Повторить», а программа ещё занята — «ждёт очереди»
+        b["shipments"] = [dict(s, queued=True) if W.skey(s) in wait and not s.get("order_id") else s
+                          for s in b["shipments"]]
     b["labels_done"] = ST.load_labels_done(pid, b["id"])
     b["barcodes"] = _barcodes_view(pid, b)
     return b
@@ -1522,12 +1526,42 @@ def api_batch_retry(b):
     return _redo_shipment(b["id"], b["key"], None, None, True)
 
 
+def api_batch_retry_all(b):
+    """«Повторить все»: ещё раз создать заявки во всех кластерах, которые Озон не принял."""
+    pid = ST.get_profile()["id"]
+    bid = b["id"]
+    bt = ST.load_batch(pid, bid)
+    if not bt:
+        raise OzonError("Партия не найдена")
+    if bt.get("phase") == "cancelling":
+        raise OzonError("Сейчас отменяются заявки — дождитесь окончания")
+    keys = [W.skey(s) for s in bt["shipments"] if W.replaceable(s)]
+    if W.is_running(bid):
+        have = {x[0] for x in W.REPLACE.get(bid, [])}
+        keys = [k for k in keys if k not in have]
+        if not keys:
+            raise OzonError("Все несозданные кластеры уже ждут очереди")
+        W.REPLACE.setdefault(bid, []).extend((k, None, None, True) for k in keys)
+        return {"queued": True, "count": len(keys)}
+    if not keys:
+        raise OzonError("Несозданных кластеров нет")
+    for k in keys:
+        W.apply_replacement(bt, k, None, None, True)
+    if bt.get("phase") in ("done", "cancelled"):
+        bt["phase"] = "partial"
+    ST.save_batch(pid, bt)
+    W.start(pid, bid)
+    return {"started": True, "count": len(keys)}
+
+
 def _redo_shipment(bid, key, cid, name, retry):
     pid = ST.get_profile()["id"]
     if W.is_running(bid):
         bt = ST.load_batch(pid, bid)
         if bt.get("phase") == "cancelling":
             raise OzonError("Сейчас отменяются заявки — дождитесь окончания")
+        if any(x[0] == key for x in W.REPLACE.get(bid, [])):
+            return {"queued": True}              # уже ждёт очереди — второй раз не ставим
         W.REPLACE.setdefault(bid, []).append((key, cid, name, retry))
         return {"queued": True}
     bt = ST.load_batch(pid, bid)
@@ -1803,7 +1837,7 @@ ROUTES = {
     "/api/batch/stop": api_batch_stop, "/api/batch/cancel": api_batch_cancel,
     "/api/batch/rebuild": api_batch_rebuild,
     "/api/batch/ack": api_batch_ack, "/api/matrix/import": api_matrix_import, "/api/batch/rename": api_batch_rename, "/api/product_label/upload": api_product_label_upload, "/api/batch/label_done": api_batch_label_done, "/api/batch/check_labels": api_batch_check_labels,
-    "/api/batch/relabel": api_batch_relabel, "/api/batch/replace": api_batch_replace, "/api/batch/recommend": api_batch_recommend, "/api/batch/retry": api_batch_retry, "/api/batch/limit": api_batch_limit, "/api/demand/status": api_demand_status, "/api/demand/settings": api_demand_settings, "/api/demand/plan": api_demand_plan, "/api/demand/groups": api_demand_groups, "/api/demand/bind": api_demand_bind, "/api/demand/top": api_demand_top, "/api/plan/overview": api_plan_overview, "/api/plan/run": api_plan_run, "/api/plan/lines": api_plan_lines, "/api/plan/lines/save": api_plan_lines_save, "/api/plan/status": api_plan_status, "/api/plan/hide": api_plan_hide, "/api/plan/manual": api_plan_manual, "/api/demand/newplan": api_demand_newplan, "/api/drafts": api_drafts, "/api/draft/save": api_draft_save, "/api/draft/load": api_draft_load, "/api/draft/delete": api_draft_delete, "/api/products/find_new": api_find_new, "/api/products/search": api_product_search, "/api/products/latest_kind": api_latest_kind, "/api/demand/recommend": api_demand_recommend, "/api/job/status": api_job_status, "/api/demand/categories": api_demand_categories, "/api/batch/delete": api_batch_delete,
+    "/api/batch/relabel": api_batch_relabel, "/api/batch/replace": api_batch_replace, "/api/batch/recommend": api_batch_recommend, "/api/batch/retry": api_batch_retry, "/api/batch/retry_all": api_batch_retry_all, "/api/batch/limit": api_batch_limit, "/api/demand/status": api_demand_status, "/api/demand/settings": api_demand_settings, "/api/demand/plan": api_demand_plan, "/api/demand/groups": api_demand_groups, "/api/demand/bind": api_demand_bind, "/api/demand/top": api_demand_top, "/api/plan/overview": api_plan_overview, "/api/plan/run": api_plan_run, "/api/plan/lines": api_plan_lines, "/api/plan/lines/save": api_plan_lines_save, "/api/plan/status": api_plan_status, "/api/plan/hide": api_plan_hide, "/api/plan/manual": api_plan_manual, "/api/demand/newplan": api_demand_newplan, "/api/drafts": api_drafts, "/api/draft/save": api_draft_save, "/api/draft/load": api_draft_load, "/api/draft/delete": api_draft_delete, "/api/products/find_new": api_find_new, "/api/products/search": api_product_search, "/api/products/latest_kind": api_latest_kind, "/api/demand/recommend": api_demand_recommend, "/api/job/status": api_job_status, "/api/demand/categories": api_demand_categories, "/api/batch/delete": api_batch_delete,
     "/api/newcards/start": api_newcards_start, "/api/newcards/list": api_newcards_list, "/api/newcards/action": api_newcards_action,
     "/api/export": api_export, "/api/import": api_import,
     "/api/legacy/find": api_legacy_find, "/api/legacy/import": api_legacy_import, "/api/batch/sync": api_batch_sync, "/api/open": api_open_folder,
