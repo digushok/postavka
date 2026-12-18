@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Печать — Поставки Ozon</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<style>
+  html, body { margin: 0; height: 100%; font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: #14161f; background: #f5f6fa; }
+  body { display: flex; flex-direction: column; }
+  .bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 14px; background: #fff; border-bottom: 1px solid #e7e9f0; }
+  .bar b { flex: 1; min-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .btn { border: 0; border-radius: 8px; padding: 7px 14px; font: inherit; cursor: pointer; background: #eeedfd; color: #4338ca; text-decoration: none; }
+  .btn.primary { background: #4f46e5; color: #fff; }
+  .muted { color: #7b8092; font-size: 13px; }
+  label { display: inline-flex; align-items: center; gap: 6px; color: #3d4150; font-size: 13px; cursor: pointer; }
+  iframe.pf { position: absolute; width: 0; height: 0; border: 0; visibility: hidden; }
+  .msg { margin: 40px auto; max-width: 560px; padding: 16px 20px; background: #fff; border-radius: 12px; border: 1px solid #e7e9f0; }
+  .msg.err { border-color: #f3c3bf; color: #d43b30; }
+</style>
+</head>
+<body>
+<div class="bar">
+  <b id="ttl">Печать</b>
+  <span class="muted" id="st">Загружаю файл…</span>
+  <label title="Вкладка закроется сама, когда окно печати закроют"><input type="checkbox" id="autoClose" checked> закрыть вкладку после печати</label>
+  <a class="btn" id="dl" href="#">Открыть файл</a>
+  <button class="btn primary" id="printBtn" disabled>Печать ещё раз</button>
+</div>
+<div id="box" class="msg">Загружаю файл…</div>
+<script>
+// Обёртка для PDF: сразу открывает окно печати и закрывает вкладку, когда окно печати закрыли.
+// PDF в браузере — отдельный просмотрщик, в него свой код не вставить, поэтому файл лежит в скрытом фрейме
+// этой страницы (как в Print.js), а сама страница видит, когда окно печати закрылось.
+(function () {
+  const q = new URLSearchParams(location.search);
+  const src = q.get("src") || "";
+  const title = q.get("t") || "Печать";
+  const $ = (id) => document.getElementById(id);
+  const KEY = "print_autoclose";
+  document.title = title + " — печать";
+  $("ttl").textContent = title;
+  $("autoClose").checked = localStorage.getItem(KEY) !== "0";
+  $("autoClose").onchange = (e) => localStorage.setItem(KEY, e.target.checked ? "1" : "0");
+  const fail = (text) => { $("st").textContent = ""; $("box").className = "msg err"; $("box").textContent = text; };
+  // только свои адреса — чужой сайт этой страницей не открыть
+  if (!src.startsWith("/") || src.startsWith("//")) return fail("Не указан файл для печати.");
+  $("dl").href = src;
+
+  let frame = null, printing = false, closed = false;
+  function finish() {                 // окно печати закрыли (напечатали или отменили)
+    if (!printing || closed) return;
+    printing = false;
+    $("st").textContent = "";
+    $("box").textContent = "Окно печати закрыто.";
+    if (!$("autoClose").checked) return;
+    closed = true;
+    window.close();
+    // браузер не дал закрыть (вкладку открыли не из программы) — просто подсказка
+    setTimeout(() => { if (!window.closed) { closed = false; $("st").textContent = "";
+      $("box").textContent = "Окно печати закрыто — эту вкладку можно закрыть."; } }, 300);
+  }
+  function doPrint() {
+    if (!frame) return;
+    printing = true;
+    $("st").textContent = "Окно печати открыто";
+    $("box").textContent = "Окно печати открыто. Когда его закроют, вкладка закроется сама.";
+    const w = frame.contentWindow;
+    // Firefox (PDF — обычная страница) даёт afterprint. Chrome/Edge — нет: пока открыто окно печати, страница
+    // не получает ни фокуса, ни мыши; первое из них после — окно печати закрыли.
+    try { w.addEventListener("afterprint", () => setTimeout(finish, 100), { once: true }); } catch (e) { }
+    const evs = ["focus", "mousemove", "mousedown", "keydown", "touchstart"];
+    const back = () => { evs.forEach((n) => window.removeEventListener(n, back)); setTimeout(finish, 200); };
+    setTimeout(() => evs.forEach((n) => window.addEventListener(n, back)), 1500);
+    const t0 = Date.now();
+    try { w.focus(); w.print(); if (Date.now() - t0 > 1000) setTimeout(finish, 200); }   // print() ждал окно печати
+    catch (e) { printing = false; $("st").textContent = ""; $("box").textContent = "Не удалось открыть окно печати — нажмите «Открыть файл» и напечатайте из него."; }
+  }
+  $("printBtn").onclick = doPrint;
+  window.addEventListener("afterprint", () => setTimeout(finish, 100));
+
+  fetch(src, { credentials: "same-origin" }).then(async (r) => {
+    if (!r.ok) throw new Error((await r.text()) || ("Ошибка " + r.status));
+    const blob = await r.blob();
+    frame = document.createElement("iframe");
+    frame.className = "pf";
+    frame.src = URL.createObjectURL(new Blob([blob], { type: "application/pdf" }));
+    frame.onload = () => {
+      $("printBtn").disabled = false;
+      setTimeout(doPrint, 400);       // окно печати — сразу, как файл загрузился
+    };
+    document.body.appendChild(frame);
+  }).catch((e) => fail(String(e.message || e)));
+})();
+</script>
+</body>
+</html>
