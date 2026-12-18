@@ -1243,7 +1243,7 @@ function renderBatch(b) {
   h += barcodesCard(b);
   const groups = b.groups || [];
   const files = b.files;
-  h += `<div class="card"><div class="card-h"><div><h2>Этикетки</h2><p class="sub">${files ? "Один файл — одинаковые коробки. Печатайте и клейте на любую коробку этого состава." : "Появятся, когда поставки будут созданы"}</p></div><div class="actions">${files?.all ? `<a class="btn soft" target="_blank" href="${fileUrl(b, files.all)}">Все этикетки</a>` : ""}${files?.packing ? `<a class="btn soft" target="_blank" href="${fileUrl(b, files.packing)}">Лист сборки</a>` : ""}${files && !busy ? '<button class="btn ghost" id="bCheckLabels">Проверить этикетки</button>' : ""}${files ? '<button class="btn ghost" id="bLabelsFolder">Папка</button>' : ""}</div></div>`;
+  h += `<div class="card"><div class="card-h"><div><h2>Этикетки</h2><p class="sub">${files ? "Один файл — одинаковые коробки. Печатайте и клейте на любую коробку этого состава." : "Появятся, когда поставки будут созданы"}</p></div><div class="actions">${files?.all ? `<a class="btn soft" target="_blank" data-print href="${printUrl(fileUrl(b, files.all), "Все этикетки")}">Все этикетки</a>` : ""}${files?.packing ? `<a class="btn soft" target="_blank" href="${fileUrl(b, files.packing)}">Лист сборки</a>` : ""}${files && !busy ? '<button class="btn ghost" id="bCheckLabels">Проверить этикетки</button>' : ""}${files ? '<button class="btn ghost" id="bLabelsFolder">Папка</button>' : ""}</div></div>`;
   const chk = b.labels_check;
   if (chk && files) h += `<div class="banner ${chk.ok ? "" : "err"}" style="margin:0 0 12px">${chk.ok ? "✓ " : ""}<b>Проверка этикеток:</b> ${esc(chk.summary)}${chk.at ? ` <span class="muted small">(${esc(chk.at)})</span>` : ""}
       ${!chk.ok && (chk.problems || []).length ? `<ul style="margin:8px 0 0">${chk.problems.slice(0, 12).map((p) => `<li>${esc(p)}</li>`).join("")}</ul>` : ""}
@@ -1257,7 +1257,7 @@ function renderBatch(b) {
     const dn = lDone[g.id];
     const mark = files ? `<label class="done-tg" title="Отметьте, когда этикетки этого состава напечатаны и наклеены"><input type="checkbox" data-done="${esc(g.id)}" ${dn ? "checked" : ""}> ${dn ? `Готово · ${esc(dn.at)}` : "Готово"}</label>` : "";
     const inner = `<div class="pdf">PDF</div><div><div class="fn">${esc(g.name)} × ${fmt(g.qty)} шт</div><div class="fm">${g.total} кор · ${g.cities.map((c) => esc(c.name) + (c.count > 1 ? ` ×${c.count}` : "")).join(", ")}${f?.missing ? `<br><span class="warn-text">не готово для ${f.missing} пост.</span>` : ""}</div></div><div class="num">${String(i + 1).padStart(2, "0")}</div>`;
-    const card = f?.file ? `<a class="fcard" target="_blank" href="${fileUrl(b, f.file)}">${inner}</a>` : `<div class="fcard off">${inner}</div>`;
+    const card = f?.file ? `<a class="fcard" target="_blank" data-print href="${printUrl(fileUrl(b, f.file), `${g.name} × ${g.qty} шт`)}">${inner}</a>` : `<div class="fcard off">${inner}</div>`;
     return `<div class="fwrap ${dn ? "done" : ""}">${card}${mark}</div>`;
   }).join("") + `</div></div>`;
 
@@ -1665,14 +1665,22 @@ function barcodesCard(b) {
         <div class="bc-a">${x.has_label && !x.cities
           ? `<button class="btn soft sm" disabled title="Ни одна заявка с этим товаром не создана">Штрихкоды</button>`
           : x.has_label
-          ? `<span class="bc-pair"><a class="btn soft sm" target="_blank" href="/barcodes/${encodeURIComponent(b.id)}/${encodeURIComponent(x.sku)}${shopQ()}">Штрихкоды</a><a class="link small" data-bcup="${esc(x.sku)}" title="Загрузить другую этикетку товара">заменить</a></span>`
+          ? `<span class="bc-pair"><a class="btn soft sm" target="_blank" data-print href="${printUrl(`/barcodes/${encodeURIComponent(b.id)}/${encodeURIComponent(x.sku)}${shopQ()}`, `Штрихкоды — ${x.name}`)}">Штрихкоды</a><a class="link small" data-bcup="${esc(x.sku)}" title="Загрузить другую этикетку товара">заменить</a></span>`
           : `<button class="btn primary sm" data-bcup="${esc(x.sku)}" title="Скачайте этикетку товара в кабинете Озона и загрузите сюда — один раз для этого товара">Загрузить этикетку</button>`}
         ${x.cargo
-          ? `<a class="btn soft sm" target="_blank" href="/cargo/${encodeURIComponent(b.id)}/${encodeURIComponent(x.sku)}${shopQ()}" title="Этикетки грузомест этого товара из Озона, на каждой — сколько в ней штук">Грузоместа</a>${x.cargo_missing ? `<span class="warn-text small" title="Этикетки ещё не получены для ${x.cargo_missing} пост.">не все</span>` : ""}`
+          ? `<a class="btn soft sm" target="_blank" data-print href="${printUrl(`/cargo/${encodeURIComponent(b.id)}/${encodeURIComponent(x.sku)}${shopQ()}`, `Грузоместа — ${x.name}`)}" title="Этикетки грузомест этого товара из Озона, на каждой — сколько в ней штук">Грузоместа</a>${x.cargo_missing ? `<span class="warn-text small" title="Этикетки ещё не получены для ${x.cargo_missing} пост.">не все</span>` : ""}`
           : `<button class="btn soft sm" disabled title="Этикетки грузомест появятся, когда поставки будут созданы">Грузоместа</button>`}
         <label class="done-tg" title="Штрихкоды этого товара наклеены"><input type="checkbox" data-done="sku:${esc(x.sku)}" ${dn ? "checked" : ""}>${dn ? esc(dn.at) : ""}</label></div></div>`;
     }).join("")}</div><input type="file" id="bcFile" accept=".pdf,application/pdf" class="hidden"></div>`;
 }
+// PDF для печати открывается через print.html: окно печати сразу, вкладка закрывается после печати (4.7.0)
+function printUrl(src, title) { return `/print.html?src=${encodeURIComponent(src)}&t=${encodeURIComponent(title || "")}`; }
+// вкладку печати открывает программа (window.open) — тогда браузер разрешит ей закрыться самой
+document.addEventListener("click", (e) => {
+  const a = e.target.closest("a[data-print]");
+  if (!a || e.ctrlKey || e.metaKey || e.shiftKey || e.button) return;
+  if (window.open(a.href, "_blank")) e.preventDefault();
+});
 function fileUrl(b, rel) { return `/files/${encodeURIComponent(b.id)}/${rel.split("/").map(encodeURIComponent).join("/")}${shopQ()}`; }
 // Сводка таймслотов партии коротко: «18.12 пт — 13 · 19.12 сб — 1» (часы — во всплывающей подсказке).
 // Один-два разных слота показываются как есть.
