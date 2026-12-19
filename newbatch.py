@@ -1315,8 +1315,8 @@ def plan(profile, products, clusters, refs, rules=None, today=None, path=None, s
                 cache, share_refs, size_refs, report, aw = auto_refs(c, shop, products, rules, today, kind, evs)
             if not share_refs:
                 raise DM.DemandError("Подходящих прошлых партий не нашлось (того же вида товара, с 4+ общими "
-                                     "объёмами, за последние " + str(rules["auto_ref_days"]) + " дн.) — отметьте "
-                                     "образцы вручную в блоке «Образцы»")
+                                     "объёмами, за последние " + str(rules["auto_ref_days"]) + " дн.) — выберите "
+                                     "образцы сами")
             refs = list(dict.fromkeys(share_refs + size_refs))
             for key in refs:
                 p, w = cache[key]
