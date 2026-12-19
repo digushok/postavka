@@ -1998,6 +1998,7 @@ document.addEventListener("change", (e) => {                 // вид това�
     $("#ndVols").innerHTML = vs.map((v) => `<label class="chk" style="margin-right:12px"><input type="checkbox" class="nd-v" value="${esc(v)}" checked> ${esc(v)}</label>`).join("") || '<span class="muted small">у свежих партий этого вида объёмов нет — впишите ниже</span>';
   }).catch(() => {});
 });
+const NB_PICK_ERR = /Подходящих прошлых партий|По выбранным партиям|Отметьте «(доли|размер)»/;
 async function nbRun(recalc) {
   // строки без SKU, но с «Коротко» (32 ГБ, 64 ГБ…) — товары новой партии без карточки
   for (const p of D.products) if (!p.sku && (p.short || "").trim()) p.sku = "~" + p.short.trim();
@@ -2011,9 +2012,14 @@ async function nbRun(recalc) {
   const btn = recalc ? $("#nbRecalc") : $("#calcNew"); const label = btn.textContent;
   btn.disabled = true; btn.textContent = "Считаю…";
   const ctx = { prods, st, prev, refetch: (skip) => fetchNew(prods, st, skip) };
-  try { DMR = nbCtx(await ctx.refetch(D.dm_skip || []), ctx); }
-  catch (e) { toast(e.message, true); return; }
-  finally { btn.disabled = false; btn.textContent = label; }
+  for (;;) {
+    try { DMR = nbCtx(await ctx.refetch(D.dm_skip || []), ctx); break; }
+    catch (e) {
+      // образцы не подобрались или выбранные не подходят — дать выбрать самому и посчитать снова
+      if (!NB_PICK_ERR.test(e.message) || !(await nbPickDialog(e.message))) { btn.disabled = false; btn.textContent = label; if (!NB_PICK_ERR.test(e.message)) toast(e.message, true); return; }
+    }
+  }
+  btn.disabled = false; btn.textContent = label;
   if (DMR.auto) D.nb_report = DMR.auto.report;
   saveDraft();
   const yes = await confirmBox(demandHtml(DMR), "Применить");
@@ -2092,6 +2098,93 @@ document.addEventListener("click", async (e) => {            // «Подобра
   if (!e.target.closest("#nbAuto") || !DMR) return;
   delete D.nb_manual; await nbRefresh();
 });
+/* ---- «Выбрать образцы»: все прошлые партии магазина (группы SKU «Статистики Ozon»), доли и размер — галочками ---- */
+let NB_GROUPS = null;                                        // {shop, groups} — на время открытой страницы
+async function nbGroups() {
+  if (!NB_GROUPS || NB_GROUPS.pid !== (APP.profile || {}).id) {
+    const G = await api("/api/demand/groups");
+    NB_GROUPS = { pid: (APP.profile || {}).id, groups: G.groups || [] };
+  }
+  return NB_GROUPS.groups;
+}
+// sh / sz — уже выбранные ключи; kind — вид новой партии; report — почему автоподбор пропустил группу
+function nbPickHtml(groups, sh, sz, kind, report, inline) {
+  const why = Object.fromEntries((report || []).map((x) => [x.key, x.why || ""]));
+  const same = (g) => !kind || !g.kind || g.kind === kind;
+  const rows = [...groups].sort((a, b) => (sh.has(b.key) || sz.has(b.key)) - (sh.has(a.key) || sz.has(a.key)) || String(b.first).localeCompare(String(a.first)));
+  return `<h3>Образцы для новой партии</h3>
+    <p class="small">Отметьте прошлые партии, по которым считать: <b>доли</b> — как делятся продажи между объёмами, <b>размер</b> — сколько продаётся за дни партии. Нужен хотя бы один образец в долях и один в размере.</p>
+    <div class="row" style="gap:12px;align-items:center;flex-wrap:wrap">
+      <input type="search" id="nbPickQ" placeholder="Поиск: название или группа" style="flex:1;min-width:200px">
+      ${kind ? `<label class="chk" style="display:flex;align-items:center;gap:6px;white-space:nowrap"><input type="checkbox" id="nbPickKind" checked style="width:auto;margin:0"> только ${esc((NB_KINDS[kind] || kind).toLowerCase())}</label>` : ""}
+      <span class="small muted" id="nbPickN"></span>
+    </div>
+    <div class="scroll" style="max-height:55vh;margin-top:8px"><table class="grid small" id="nbPickT"><thead><tr><th>Доли</th><th>Размер</th><th>Партия</th><th>Объёмы</th><th>Продажи</th><th class="r">Продано, шт</th></tr></thead><tbody>
+    ${rows.map((g) => `<tr data-q="${esc((g.key + " " + g.name + " " + (g.all_names || []).join(" ")).toLowerCase())}" data-same="${same(g) ? 1 : 0}"${same(g) || sh.has(g.key) || sz.has(g.key) ? "" : ' class="hidden"'}>
+      <td data-l="Доли"><input type="checkbox" class="nbp-sh" value="${esc(g.key)}" ${sh.has(g.key) ? "checked" : ""}></td>
+      <td data-l="Размер"><input type="checkbox" class="nbp-sz" value="${esc(g.key)}" ${sz.has(g.key) ? "checked" : ""}></td>
+      <td class="full ttl"><b>${esc(g.name || g.key)}</b> <span class="muted">${esc(g.key)}</span>${why[g.key] ? `<div class="muted">автоподбор: ${esc(why[g.key])}</div>` : ""}</td>
+      <td data-l="Объёмы">${esc((g.variants || []).join(", ") || "—")}</td>
+      <td data-l="Продажи">${g.first ? `${esc(dmy(g.first))} – ${esc(dmy(g.last))}` : "—"}</td>
+      <td class="r" data-l="Продано, шт">${fmt(g.units)}</td></tr>`).join("") || '<tr><td colspan="6" class="muted">В «Статистике Ozon» нет групп SKU этого магазина</td></tr>'}
+    </tbody></table></div>
+    ${inline ? `<div class="row r" style="margin-top:10px;gap:8px"><button class="btn ghost" id="nbPickBack">Назад</button><button class="btn primary" id="nbPickOk">Посчитать по выбранным</button></div>` : ""}`;
+}
+function nbPickFilter() {
+  const q = ($("#nbPickQ") || {}).value ? $("#nbPickQ").value.trim().toLowerCase() : "";
+  const k = $("#nbPickKind") ? $("#nbPickKind").checked : false;
+  let n = 0;
+  for (const tr of document.querySelectorAll("#nbPickT tbody tr[data-q]")) {
+    const on = tr.querySelector("input:checked");
+    const show = !!on || ((!q || tr.dataset.q.includes(q)) && (!k || tr.dataset.same === "1"));
+    tr.classList.toggle("hidden", !show); if (show) n++;
+  }
+  if ($("#nbPickN")) $("#nbPickN").textContent = `показано ${n}`;
+}
+document.addEventListener("input", (e) => { if (e.target.id === "nbPickQ") nbPickFilter(); });
+document.addEventListener("change", (e) => { if (e.target.id === "nbPickKind") nbPickFilter(); });
+const nbPickRead = () => {
+  const ck = (c) => [...document.querySelectorAll(`#modalBody .${c}`)].filter((x) => x.checked).map((x) => x.value);
+  return { sh: ck("nbp-sh"), sz: ck("nbp-sz") };
+};
+const nbPickOk = (m) => {
+  if (m.sh.length && m.sz.length) return true;
+  toast("Отметьте хотя бы один образец в «Доли» и один в «Размер»", true); return false;
+};
+// из окна результата: список вместо результата, «Посчитать по выбранным» — пересчёт, «Назад» — как было
+document.addEventListener("click", async (e) => {
+  const t = e.target.closest("#nbPick,#nbPickOk,#nbPickBack");
+  if (!t || !DMR) return;
+  const foot = [$("#modalYes"), $("#modalNo")];
+  if (t.id === "nbPick") {
+    let groups;
+    try { groups = await nbGroups(); } catch (err) { return toast(err.message, true); }
+    const r = DMR;
+    $("#modalBody").innerHTML = nbPickHtml(groups, new Set(r.share_refs || []), new Set(r.size_refs || []), r.kind || D.nb_kind,
+      (r.auto || {}).report || D.nb_report, true);
+    foot.forEach((b) => b.classList.add("hidden")); nbPickFilter();
+    return;
+  }
+  if (t.id === "nbPickOk") { const m = nbPickRead(); if (!nbPickOk(m)) return; D.nb_manual = m; saveDraft(); }
+  foot.forEach((b) => b.classList.remove("hidden"));
+  $("#modalBody").innerHTML = demandHtml(DMR);
+  if (t.id === "nbPickOk") await nbRefresh();
+});
+// автоподбор ничего не нашёл (или выбранные не подошли) — выбрать образцы самому; true — выбрали
+async function nbPickDialog(msg) {
+  let groups;
+  try { groups = await nbGroups(); } catch (err) { toast(err.message, true); return false; }
+  const m0 = D.nb_manual || { sh: [], sz: [] };
+  for (;;) {
+    const pr = confirmBox(`<div class="banner warn" style="margin:0 0 10px">${esc(msg)}</div>` +
+      nbPickHtml(groups, new Set(m0.sh), new Set(m0.sz), D.nb_kind, D.nb_report, false), "Посчитать");
+    nbPickFilter();
+    if (!(await pr)) return false;
+    const m = nbPickRead();
+    if (nbPickOk(m)) { D.nb_manual = m; saveDraft(); return true; }
+    m0.sh = m.sh; m0.sz = m.sz;
+  }
+}
 // убрать кластер из расчёта / вернуть — пересчёт, окно остаётся открытым
 document.addEventListener("click", async (e) => {
   const t = e.target.closest("[data-dmskip],[data-dmback]");
@@ -2179,7 +2272,7 @@ function demandHtml(r) {
       <label class="fld" style="max-width:220px">На сколько дней партия<input type="number" class="nb-days" min="1" max="120" value="${R.target_days}" ${r.st ? "" : "disabled"} title="Впишите число и нажмите Enter или «Применить» — пересчитается сразу" style="font-weight:600"></label>
       <div class="small" style="padding-bottom:6px">${r.size_rules && r.size_rules.target_days.src === "введено" ? "только для этого расчёта, настройка магазина не меняется" : `по умолчанию — из настроек магазина (target_days)`}</div>
     </div>
-    <p class="small" style="margin-top:8px">Образцы ${man ? `<b>выбраны вручную</b> <button class="link" id="nbAuto">подобрать автоматически</button>` : "подобраны автоматически"}: доли — ${refsTxt([...shSet])}; размер — ${refsTxt([...szSet])}.${r.kind ? ` <span class="muted">Вид товара: ${esc(NB_KINDS[r.kind] || r.kind)}.</span>` : ""}</p>
+    <p class="small" style="margin-top:8px">Образцы ${man ? "<b>выбраны вручную</b>" : "подобраны автоматически"}: доли — ${refsTxt([...shSet])}; размер — ${refsTxt([...szSet])}. ${r.st ? `<button class="btn soft" id="nbPick" style="padding:2px 10px" title="Список всех прошлых партий магазина: отметить, по каким считать доли объёмов и размер">Выбрать образцы</button> ` : ""}${man ? `<button class="link" id="nbAuto">подобрать автоматически</button>` : ""}${r.kind ? ` <span class="muted">Вид товара: ${esc(NB_KINDS[r.kind] || r.kind)}.</span>` : ""}</p>
     <p class="small">По образцам${r.size_refs ? ` (${r.size_refs.map(esc).join(", ")})` : ""} за ${R.target_days} дн. от старта продаётся ≈ <b>${fmt(r.sold_target)} шт</b> — сумма средних продаж по дням: ${(r.curve || []).slice(0, R.target_days).map((v, k) => { const f = r.refs.some((x) => (x.filled || [])[k]); return `<span title="день ${k}${f ? " — досчитан (образец распродан или день пропущен)" : ""}" style="white-space:nowrap${f ? ";font-style:italic" : ""}">д${k} ${fmt(Math.round(v))}${f ? "*" : ""}</span>`; }).join(", ")}${(r.curve || []).slice(0, R.target_days).some((_, k) => r.refs.some((x) => (x.filled || [])[k])) ? ` <span class="muted">(* — досчитано)</span>` : ""}. ${r.size_refs && r.refs.some((x) => (x.filled || []).some(Boolean)) ? ` <span class="muted">Досчитанные дни образца весят × ${R.filled_curve_weight ?? 0.3} от реальных.</span>` : ""} Чтобы к ${R.target_days}-му дню продалось ${Math.round(R.sell_through * 100)}%, нужно ≈ <b>${fmt(r.size)} шт</b>. Итого в партии <b>${fmt(r.total)} шт</b>: 80% продастся примерно к ${r.days80}-му дню, 90% — к ${r.days90}-му. <span class="muted">Пик ≈ ${f1(r.peak)} шт/день, разгон ${r.ramp.map((v) => Math.round(v * 100) + "%").join(" / ")} — для справки.</span></p>
     ${r.size_rules ? `<p class="small muted">Правила размера: дней: ${r.size_rules.target_days.value} (${esc(r.size_rules.target_days.src)}), sell_through = ${r.size_rules.sell_through.value} (${esc(r.size_rules.sell_through.src)}), досчёт после распродажи образца × ${r.size_rules.soldout_decay.value} в день (${esc(r.size_rules.soldout_decay.src)}). Изменить — Настройки → «Расчёт по спросу».</p>` : ""}
     <div class="scroll"><table class="grid"><thead><tr><th>Товар</th><th class="r" title="Цена продавца на старте новой партии (необязательно). Заполнена — образцы сравниваются с ней: у кого разницы цен между соседними объёмами как здесь, у того больше вес в долях">Цена на старте, ₽</th><th class="r">Доля</th><th class="r">По расчёту</th>${r.prev ? '<th class="r" title="Сколько сейчас в черновике">В черновике</th>' : ""}<th class="r">В партии</th></tr></thead><tbody>
