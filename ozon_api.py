@@ -23,6 +23,19 @@ DEFAULT_INTERVAL = 0.6        # один и тот же метод — не ча
 GLOBAL_INTERVAL = 0.22        # все запросы вместе — не чаще ~4–5 в секунду (лимит Озона на продавца)
 
 
+# Лимит Озона общий на продавца, поэтому счётчик частоты — один на магазин (Client-Id) для всех
+# партий и фоновых задач: две партии одного магазина чередуются, а не получают 429 (4.7.1).
+_PACERS = {}
+_PACERS_LOCK = threading.Lock()
+
+
+def _pacer(key):
+    with _PACERS_LOCK:
+        if key not in _PACERS:
+            _PACERS[key] = (threading.Lock(), {})
+        return _PACERS[key]
+
+
 class OzonError(Exception):
     def __init__(self, message, status=None, path=None, body=None):
         super().__init__(message)
@@ -38,8 +51,8 @@ class OzonClient:
         self.log = log            # функция log(str) для журнала запросов
         self.demo = demo          # объект демо-Озона (mock) вместо сети
         self.speed = speed        # множитель интервалов (для демо — меньше)
-        self._last = {}
-        self._lock = threading.Lock()
+        key = ("demo", id(demo)) if demo is not None else ("shop", self.client_id)
+        self._lock, self._last = _pacer(key)     # общий на магазин: время последних вызовов методов
         self.stop_flag = None     # threading.Event — прервать ожидание
 
     # ---------------------------------------------------------------
