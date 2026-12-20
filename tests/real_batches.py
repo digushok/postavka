@@ -1,5 +1,6 @@
 """Образцы «Новой партии» по выгрузке заказов Озона (посчитано пользователем): заказы штук в день (с отменами)
 и медиана цены продавца за день по объёмам. День 0 = дата старта партии. Для тестов правил долей и размера."""
+import math
 import os
 import random
 import sqlite3
@@ -159,3 +160,163 @@ def build(folder, groups, today=date(2026, 12, 9), events=None, seed=7):
 
 
 CL = [{"id": i, "name": n} for i, n in CLUSTERS]
+
+
+# ---------------------------------------------------------------- birshop 7сд (Планирование, 5.1.0)
+# Восстановлено по выгрузкам заказов пользователя (см. «Проверка Планирования 7сд», 20.12.2026): заказы по дням
+# без отмен (опт включён), опт по дням, остатки на 19.12 16:38, цены продавца 128 ГБ и смены 19.12, доля «платит».
+# Состав по объёмам по дням пользователь не давал — восстановлен: до 18.12 10:00 — «ранняя» смесь, после — смесь по
+# темпам «сколько дней хватит» (32 — 4,5 дн., 128 — 4,3, 256 — 4,9, 512 — 3,7, 1 ТБ — 8,8, 2 ТБ — 4,9; 64 — ~5 с оптом).
+SD7_REAL = {
+    "key": "7сд", "shop": "birshop", "name": "Карта памяти SD birshop", "start": date(2026, 12, 14),
+    "vars": V7,
+    "batch": dict(zip(V7, (550, 800, 1400, 1000, 550, 400, 300))),           # 5 000 шт
+    "left": dict(zip(V7, (232, 376, 698, 398, 305, 226, 190))),              # остаток на 19.12 16:38 = 2 425
+    "until": datetime(2026, 12, 19, 16, 38),                                 # данные загружены по это время (МСК)
+    # штук без отмен за день (с оптом), опт за день: {объём: шт}, часы с какого и по какое (дробное — 16:38)
+    "days": [
+        (date(2026, 12, 14), 103, {}, 13, 24),
+        (date(2026, 12, 15), 376, {"128 ГБ": 30}, 0, 24),
+        (date(2026, 12, 16), 667, {}, 0, 24),
+        (date(2026, 12, 17), 625, {"64 ГБ": 20, "128 ГБ": 20, "256 ГБ": 15}, 0, 24),
+        (date(2026, 12, 18), 535, {"64 ГБ": 25, "256 ГБ": 20}, 0, 24),
+        (date(2026, 12, 19), 269, {"64 ГБ": 16, "128 ГБ": 15}, 0, 16 + 38 / 60),
+    ],
+    "bulk_hour": 12,                                   # опт — заказами по 5 шт в 12–13 ч
+    "late_from": datetime(2026, 12, 18, 10, 0),        # с этого часа — смесь «по темпам»
+    "late_rate": dict(zip(V7, (51.6, 60.0, 162.0, 81.0, 82.0, 25.7, 38.8))),  # шт/сутки без опта
+    # заказы по часам суток (МСК): днём ~21–24 в час, вечером ~30–40, ночью ~3–10
+    "hours": [8, 5, 4, 3, 3, 4, 6, 10, 15, 18, 21, 22, 22, 22, 22, 22, 23, 26, 32, 36, 38, 38, 30, 18],
+    "cancel_pct": 7,                                   # отмен ~5–10% — сверх заказов без отмен
+    # цена продавца 128 ГБ: (с какого времени, цена)
+    "price128": [(datetime(2026, 12, 14, 0), 3199), (datetime(2026, 12, 15, 0), 3349),
+                 (datetime(2026, 12, 15, 14), 3749), (datetime(2026, 12, 16, 0), 3999),
+                 (datetime(2026, 12, 17, 0), 4299), (datetime(2026, 12, 17, 14), 4449),
+                 (datetime(2026, 12, 18, 0), 4699), (datetime(2026, 12, 18, 14), 4949),
+                 (datetime(2026, 12, 19, 0), 4349), (datetime(2026, 12, 19, 12), 4449)],
+    "price_k": {"32 ГБ": 0.55, "64 ГБ": 0.75, "128 ГБ": 1.0, "256 ГБ": 1.05,
+                "512 ГБ": 4799 / 4949, "1 ТБ": 4899 / 4949, "2 ТБ": 4749 / 4949},
+    # смены цен 19.12 (уравнять сроки): объём → [(с какого времени, цена)]
+    "price_19": {"512 ГБ": [(datetime(2026, 12, 19, 0), 4799), (datetime(2026, 12, 19, 9), 4399),
+                            (datetime(2026, 12, 19, 13), 4499)],
+                 "1 ТБ": [(datetime(2026, 12, 19, 0), 4899), (datetime(2026, 12, 19, 11), 4449)],
+                 "2 ТБ": [(datetime(2026, 12, 19, 0), 4749), (datetime(2026, 12, 19, 9), 4499),
+                          (datetime(2026, 12, 19, 13), 4299)]},
+    # доля, которую платит покупатель: (с какого времени, доля)
+    "paid": [(datetime(2026, 12, 14, 0), 0.47), (datetime(2026, 12, 16, 11), 0.32), (datetime(2026, 12, 17, 0), 0.35),
+             (datetime(2026, 12, 18, 10), 0.375), (datetime(2026, 12, 19, 10), 0.415)],
+}
+
+
+def _at(steps, t):
+    v = steps[0][1]
+    for since, x in steps:
+        if t >= since:
+            v = x
+    return v
+
+
+def sd7_price(B, v, t):
+    """Цена продавца объёма на момент t и сколько платит покупатель."""
+    if t.date() == date(2026, 12, 19) and v in B["price_19"]:
+        p = _at(B["price_19"][v], t)
+    else:
+        p = round(_at(B["price128"], t) * B["price_k"][v])
+    return p, round(p * _at(B["paid"], t))
+
+
+def build_sd7(folder, B=SD7_REAL, stable_prices=False, extra=None):
+    """ozon.db «Статистики Ozon» с партией 7сд по SD7_REAL: заказы по часам (каждый — отправление), опт — заказами
+    по 5 шт, отмены сверх (каждый ~14-й), снимок остатков 19.12 в 16:40, старт в batch_start, сбор заказов
+    в run_methods. stable_prices — цены не менялись (для проверки кривой затухания). extra — [(время, объём, шт)]
+    доп. заказы. → (путь, {объём: продано без отмен})."""
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, "ozon.db")
+    if os.path.exists(path):
+        os.remove(path)
+    c = sqlite3.connect(path)
+    c.executescript("""
+        CREATE TABLE hist_posting (shop TEXT, posting_number TEXT, scheme TEXT, date_msk TEXT, status TEXT,
+                                   cluster_from TEXT, cluster_to TEXT);
+        CREATE TABLE hist_posting_item (shop TEXT, scheme TEXT, posting_number TEXT, sku INTEGER, date_msk TEXT,
+                                        status TEXT, quantity REAL, price REAL, name TEXT, created_at TEXT,
+                                        customer_price REAL);
+        CREATE TABLE snap_stock_cluster (shop TEXT, date_msk TEXT, snapshot_at TEXT, sku INTEGER, cluster_id INTEGER,
+            warehouse_id INTEGER, cluster_name TEXT, available INTEGER, valid INTEGER, transit INTEGER,
+            requested INTEGER, replenishment INTEGER, ads_cluster REAL, returns_in INTEGER);
+        CREATE TABLE sku_groups (shop TEXT, sku INTEGER, offer_id TEXT, group_key TEXT, source TEXT, collected_at TEXT);
+        CREATE TABLE batch_start (shop TEXT, group_key TEXT, start_date TEXT);
+        CREATE TABLE run_methods (run_id INTEGER, shop TEXT, collector TEXT, status TEXT, started_at TEXT);
+    """)
+    shop, V = B["shop"], B["vars"]
+    sku = {v: 3100000001 + i for i, v in enumerate(V)}
+    for v in V:
+        c.execute("INSERT INTO sku_groups VALUES (?,?,?,?,?,?)", (shop, sku[v], f"7SD-{v}", B["key"], "auto", ""))
+    c.execute("INSERT INTO batch_start VALUES (?,?,?)", (shop, B["key"], B["start"].isoformat()))
+    c.execute("INSERT INTO run_methods VALUES (1, ?, 'postings', 'ok', ?)",
+              (shop, (B["until"] - timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%SZ")))
+    hw = B["hours"]
+    # сколько продано (без опта) по объёмам: партия − остаток − опт
+    bulk_v = {v: 0 for v in V}
+    for _d, _n, bulk, _a, _b in B["days"]:
+        for v, q in bulk.items():
+            bulk_v[v] += q
+    retail = {v: B["batch"][v] - B["left"][v] - bulk_v[v] for v in V}
+    # часы с весами и смесью: поздняя смесь — по темпам, ранняя — остаток
+    slots = []
+    for d, n, bulk, a, b in B["days"]:
+        r_day = n - sum(bulk.values())
+        hs = [(h, hw[h] * min(1.0, b - h)) for h in range(int(a), int(math.ceil(b)))]
+        tw = sum(w for _, w in hs)
+        for h, w in hs:
+            slots.append((datetime(d.year, d.month, d.day, h), r_day * w / tw, min(1.0, b - h)))
+    lr = B["late_rate"]
+    late_tot = sum(q for t, q, _ in slots if t >= B["late_from"])
+    late = {v: late_tot * lr[v] / sum(lr.values()) for v in V}
+    early_tot = sum(q for t, q, _ in slots if t < B["late_from"])
+    early = {v: (retail[v] - late[v]) / early_tot for v in V}
+    assert all(x >= 0 for x in early.values()), early
+    n = 0
+    acc = {v: 0.0 for v in V}
+    done = {v: 0 for v in V}
+    sold = {v: 0 for v in V}
+    rows = []
+    for t, q, part in slots:
+        for v in V:
+            acc[v] += q * (late[v] / late_tot if t >= B["late_from"] else early[v])
+            k = int(round(acc[v])) - done[v]
+            done[v] += k
+            for m in range(k):
+                rows.append((t + timedelta(minutes=int((m + 0.5) * 60 * part / k)), v, 1))
+    for d, _n, bulk, _a, _b in B["days"]:
+        for v, q in bulk.items():
+            for m in range(q // 5):
+                rows.append((datetime(d.year, d.month, d.day, B["bulk_hour"], 10 + m), v, 5))
+    rows.sort()
+    rows = [(t, v, q, False) for t, v, q in rows] + [(t, v, q, True) for t, v, q in extra or []]
+    cancel_every = round(100 / B["cancel_pct"])
+    for t, v, q, ext in rows:
+        for canc in ((False, True) if not ext and (n + 1) % (cancel_every - 1) == 0 else (False,)):
+            n += 1
+            p, paid = sd7_price(B, v, t if not stable_prices else datetime(2026, 12, 19, 12))
+            if stable_prices:
+                paid = round(p * 0.415)
+            st = "cancelled" if canc else "delivered"
+            c.execute("INSERT INTO hist_posting VALUES (?,?,?,?,?,?,?)",
+                      (shop, f"S7-{n}", "FBO", t.date().isoformat(), st, CLUSTERS[0][1], CLUSTERS[0][1]))
+            c.execute("INSERT INTO hist_posting_item VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                      (shop, "FBO", f"S7-{n}", sku[v], t.date().isoformat(), st, q, p, f"{B['name']} {v}",
+                       (t - timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%SZ"), paid))
+            if not canc:
+                sold[v] += q
+    snap = (B["until"] + timedelta(minutes=2) - timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    for v in V:
+        c.execute("INSERT INTO snap_stock_cluster VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                  (shop, B["until"].date().isoformat(), snap, sku[v], int(CLUSTERS[0][0]), 1, CLUSTERS[0][1],
+                   B["batch"][v] - sold[v], 0, 0, 0, 0, 0, 0))
+    c.commit()
+    c.close()
+    import json
+    with open(os.path.join(folder, "shops.json"), "w", encoding="utf-8") as f:
+        json.dump({"shops": [{"code": shop, "name": shop, "client_id": "123"}]}, f, ensure_ascii=False)
+    return path, sold

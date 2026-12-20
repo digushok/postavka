@@ -2812,6 +2812,17 @@ function plTails(tails, s) {
   const tot = tails.reduce((a, x) => a + x.total, 0);
   return `<details class="pl-tails small"><summary>Остатки старых партий: <b>${fmt(tot)} шт</b> <span class="muted">(${tails.length})</span></summary><div class="muted">${tails.map((x) => `<a class="link" data-plk="${esc(x.key)}" data-plp="${esc(s.profile_id)}">${esc(x.group)}</a> — ${fmt(x.total)} шт${x.way ? ` (в пути ${fmt(x.way)})` : ""}`).join(" · ")}</div></details>`;
 }
+// «19.12 16:38» из «2026-12-19 16:38»
+function plHm(t) { return t ? `${dmy(t.slice(0, 10)).slice(0, 5)} ${t.slice(11, 16)}` : ""; }
+// по какое время данные и как посчитан прогноз партии (5.1.0)
+function plDataLine(it) {
+  const a = it.data_at || {};
+  const parts = [];
+  if (a.orders) parts.push(`заказы до ${plHm(a.orders)}`);
+  if (a.stock) parts.push(`остатки на ${plHm(a.stock)}`);
+  if (it.forecast_how) parts.push(`прогноз ${esc(it.forecast_how)}`);
+  return parts.length ? `<div class="muted small pl-data" title="Когда «Статистика Ozon» загрузила заказы и снимок остатков. «Продано» — по заказам до этого времени.">${parts.join(" · ")}</div>` : "";
+}
 function plLineCard(it, s, l) {
   const late = it.order_by && it.order_by < PLN.today && !it.order_now;
   const L = (l && l.title) || it.line_title || it.title, pc = (s.rules || {}).plan_next_batch_pct || 75, cn = it.created_next;
@@ -2828,7 +2839,7 @@ function plLineCard(it, s, l) {
   const plLead = (x) => x.lead ? `<span title="Срок доставки: ${esc(x.lead.src)}${x.lead.shops ? " — " + Object.entries(x.lead.shops).map(([k, v]) => `${esc(k)} ${plN(v)} дн.`).join(", ") : ""}. Считается от «принято на точке отгрузки» до дня, когда в продаже ${x.lead.pct || 80}% штук">срок ${plN(x.lead.days, 0)} дн.</span>` : "";
   const step = (lbl, d, cls, sub) => `<div class="pl-step ${cls || ""}"><span>${lbl}</span><b>${d}</b><i>${sub || ""}</i></div>`;
   const nxDate = it.next ? it.next.date : it.arrive;
-  const steps = `<div class="pl-steps">${step("Кончится", it.slow ? "—" : plD(it.runout), it.gap ? "bad" : "", it.first && it.first.date !== it.runout ? `первым ${esc(it.first.what)} ${plD(it.first.date)}` : "")}
+  const steps = `<div class="pl-steps">${step("Кончится", it.slow ? "—" : plD(it.runout), it.gap ? "bad" : "", [it.runout_at && !it.slow ? `≈ ${it.runout_at.slice(11, 13)} ч` : "", it.first && it.first.date !== it.runout ? `первым ${esc(it.first.what)} ${plD(it.first.date)}` : ""].filter(Boolean).join(" · "))}
     ${step(it.next ? "Отправлена" : late ? "Отправить" : "Отправить до", it.next ? "✓" : late ? "сейчас" : plOb(it), it.next ? "ok" : it.status, it.next ? "" : late ? `надо было до ${plD(it.order_by)} · ${plLead(it)}` : it.pct_note ? esc(it.pct_note) : plLead(it))}
     ${step("Приедет", it.slow ? "—" : plD(nxDate), it.gap ? "bad" : it.next ? "ok" : "", it.suggest && it.suggest.qty && !it.next ? `≈ ${fmt(it.suggest.qty)} шт` : it.next && it.next.qty ? `${fmt(it.next.qty)} шт` : "")}</div>`;
   const sp = Math.max(0, Math.min(100, it.sold_pct || 0));
@@ -2854,7 +2865,7 @@ function plLineCard(it, s, l) {
   return `<div class="pl-line pl-${it.status}" data-plk="${esc(it.key)}" data-plp="${esc(s.profile_id)}">
     <div class="pl-line-h"><span class="pl-name">${PL_ST[it.status]} ${esc(L)}</span><span class="chip plain">сейчас ${esc(it.title)} · д${it.day}</span>${PLN.shops.length > 1 ? `<span class="muted small">${esc(s.profile)}</span>` : ""}${plHideBtn(it, s)}</div>
     ${plMeta(it)}
-    <div class="pl-say">${say.join("<br>")}</div>${steps}${prog}${plAxis()}${plTrack(it, s)}${vols}${tails}</div>`;
+    <div class="pl-say">${say.join("<br>")}</div>${plDataLine(it)}${steps}${prog}${plAxis()}${plTrack(it, s)}${vols}${(it.lag || []).length ? `<div class="small warn-text">${it.lag.map(esc).join("<br>")}</div>` : ""}${tails}</div>`;
 }
 // артикул продавца и последняя подтверждённая приёмка на склад Озона — в каждой строке плана
 function plMeta(it) {
@@ -2934,10 +2945,10 @@ function planCard(it, sp) {
   if (it.order_by) vl.push({ x: dx(it.order_by), label: "отправить до", color: it.status === "green" ? "#138a52" : "#d43b30" });
   if (it.next) vl.push({ x: dx(it.next.date), label: b ? "партия" : "поставка", color: "#b26a00" });
   const chart = plChart([{ pts: (it.history || []).map(([d, v]) => [dx(d), v]), color: "#138a52" }, { pts: (it.forecast || []).map(([d, v]) => [dx(d), v]), color: "#5b5bd6", dash: true }], vl, { xfmt: xd });
-  const curve = b && it.curve.length ? plChart([{ pts: it.actual.map((v, i) => [i, v]), color: "#138a52", bars: true }, { pts: it.curve.map((v, i) => [i, v]), color: "#5b5bd6", dash: true }],
-    [{ x: it.day, label: "сегодня", color: "#5b5bd6" }], { h: 160, xfmt: (x) => "д" + x }) : "";
+  const curve = b && it.curve.length ? plChart([{ pts: it.actual.map((v, i) => [i, v]), color: "#138a52", bars: true }, { pts: it.curve.map((v, i) => [i, v]).filter((p) => p[1] != null), color: "#5b5bd6", dash: true }],
+    [{ x: it.age ?? it.day, label: "сегодня", color: "#5b5bd6" }], { h: 160, xfmt: (x) => "д" + (it.age != null ? x + 1 : x) }) : "";
   const cl = !b ? `<h3>По кластерам</h3><div class="scroll"><table class="grid small"><thead><tr><th>Кластер</th><th class="r">Спрос, шт/д</th><th class="r">Есть, шт</th><th class="r">Хватит</th><th class="r">Срок поставки</th><th class="r">Отправить до</th><th>Что там</th></tr></thead><tbody>${it.clusters.filter((x) => x.demand > 0 || x.have > 0).map((x) => `<tr><td class="full">${esc(x.name)} <span class="muted small">${plN(x.share, 0)}%</span></td><td class="r" data-l="Спрос, шт/д">${plN(x.demand)}</td><td class="r" data-l="Есть, шт">${fmt(x.now)}${x.way ? ` <span class="muted">+${fmt(x.way)}</span>` : ""}</td><td class="r" data-l="Хватит">${x.days == null ? "—" : plN(x.days) + " дн. · " + plD(x.runout)}</td><td class="r" data-l="Срок поставки">${plN(x.lead)} дн. <span class="muted small">${esc(x.lead_src)}</span></td><td class="r" data-l="Отправить до">${x.order_by && x.status !== "frozen" ? `<span class="${x.order_by < PLN.today ? "err-text" : ""}">${plD(x.order_by)}</span>` : "—"}</td><td data-l="Что там">${{ none: `<span class="err-text">своего товара нет${x.own_off >= 2 ? ` ${x.own_off} дн.` : ""}</span>`, frozen: '<span class="muted">❄ заморожено — можно не возить</span>', low: '<span class="warn-text">кончится раньше, чем доедет поставка</span>', ok: "" }[x.status]}</td></tr>`).join("")}</tbody></table></div>`
-    : `<h3>${it.pb ? "По цветам" : "По объёмам"}</h3><p class="muted small">Доли — ${esc(it.share_src)}; кривая — образцы ${esc((it.refs || []).join(", ") || "—")}${it.k ? `, партия идёт ×${plN(it.k, 2)} к ним` : ""}. Старт ${plD(it.start)} (${esc(it.start_how || "")}).</p><div class="scroll"><table class="grid small"><thead><tr><th>${it.pb ? "Цвет" : "Объём"}</th><th class="r">Остаток, шт</th><th class="r">Доля</th><th class="r">Продаётся, шт/д</th><th class="r">Кончится</th><th class="r">&lt; ${esc(sp.rules.plan_low_units)} шт</th></tr></thead><tbody>${it.volumes.map((v) => `<tr><td class="full"><b>${esc(v.variant)}</b>${v.sinks ? ' <span class="warn-text small">проседает в поиске</span>' : ""}</td><td class="r" data-l="Остаток, шт">${fmt(v.now)}${v.way ? ` <span class="muted">+${fmt(v.way)}</span>` : ""}${v.ret ? ` <span class="muted">+${fmt(v.ret)} возвр.</span>` : ""}</td><td class="r" data-l="Доля">${plN(v.share, 0)}%</td><td class="r" data-l="Продаётся, шт/д">${plN(v.rate, 0)}</td><td class="r" data-l="Кончится">${v.days == null ? "—" : `${plD(v.runout)} <span class="muted">(${plN(v.days)} дн.)</span>`}</td><td class="r" data-l="Меньше порога">${plD(v.low)}</td></tr>`).join("")}</tbody></table></div>`;
+    : `<h3>${it.pb ? "По цветам" : "По объёмам"}</h3><p class="muted small">Доли — ${esc(it.share_src)}; кривая — образцы ${esc((it.refs || []).join(", ") || "—")}${it.k ? `, партия идёт ×${plN(it.k, 2)} к ним` : ""}. Старт ${plD(it.start)} (${esc(it.start_how || "")})${it.age != null ? " = д1" : ""}.</p>${plDataLine(it)}<div class="scroll"><table class="grid small"><thead><tr><th>${it.pb ? "Цвет" : "Объём"}</th><th class="r">Остаток, шт</th><th class="r">Доля</th><th class="r">Продаётся, шт/д</th><th class="r">Кончится</th><th class="r">&lt; ${esc(sp.rules.plan_low_units)} шт</th></tr></thead><tbody>${it.volumes.map((v) => `<tr><td class="full"><b>${esc(v.variant)}</b>${v.sinks ? ' <span class="warn-text small">проседает в поиске</span>' : ""}</td><td class="r" data-l="Остаток, шт">${fmt(v.now)}${v.way ? ` <span class="muted">+${fmt(v.way)}</span>` : ""}${v.ret ? ` <span class="muted">+${fmt(v.ret)} возвр.</span>` : ""}</td><td class="r" data-l="Доля">${plN(v.share, 0)}%</td><td class="r" data-l="Продаётся, шт/д">${plN(v.rate, 0)}${v.bulk ? ` <span class="muted small" title="Опт (от ${esc(sp.rules.plan_bulk_units ?? 3)} шт одного артикула в заказе): уменьшает остаток, в доли спроса не входит">в т.ч. опт ${plN(v.bulk, 0)}</span>` : ""}</td><td class="r" data-l="Кончится">${v.days == null ? "—" : `${plD(v.runout)} <span class="muted">(${plN(v.days)} дн.)</span>`}</td><td class="r" data-l="Меньше порога">${plD(v.low)}</td></tr>`).join("")}</tbody></table></div>`;
   const warns = [...(it.warnings || []), ...(it.demand_warnings || []).filter((w) => !/распродажи Озона|в продаже с/.test(w))];
   const m = it.next || {};
   confirmBox(`<h3 class="dm-wide">${PL_ST[it.status]} ${esc(it.title)} <span class="muted small">${esc(sp.profile)}${b ? ` · партия, д${it.day}, продано ${plN(it.sold_pct, 0)}%` : ""}</span></h3>

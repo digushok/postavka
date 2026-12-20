@@ -148,7 +148,7 @@ def test_batch_sd6_runs_out_64_first_gap_to_7sd():
     items = {it["key"]: it for it in r["items"]}
     assert set(items) == {"g:6сд"}                               # распроданные 3–5сд — не в списке
     it = items["g:6сд"]
-    assert it["kind"] == "batch" and it["day"] == 6 and it["start"] == "2026-12-03"
+    assert it["kind"] == "batch" and it["day"] == 7 and it["start"] == "2026-12-03"      # 03.12 = д1
     assert it["stock"]["total"] == round(1482 + 180 * 0.45)
     assert 450 <= it["sales"]["calc"] <= 600                      # ~540 шт/день и падает
     assert it["runout"] in ("2026-12-11", "2026-12-12")
@@ -287,7 +287,7 @@ def test_batch_order_by_from_75_pct_on_day2():
         _add_snaps(path, "birshop", "6сд", {v: round(4500 * sh[v] / 100) for v in RB.V7},
                    ["2026-12-03", "2026-12-04"])
         it = plan(dict(PROF, name="birshop", ozon_data_shop="birshop"), RB.CL, today=T, path=path)["items"][0]
-    assert it["day"] == 2
+    assert it["day"] == 3                                        # старт 03.12 = д1, 05.12 = д3
     p75 = it["pct_dates"][75]
     assert p75 < it["runout"] and it["order_by"] == PL._add(p75, -9)
     assert 2 <= PL._days_between(it["order_by"], PL._add(it["runout"], -9)) <= 4
@@ -317,7 +317,9 @@ def test_batch_sold_without_cancelled():
     total = a["stock"]["total"]
     assert b["sold"] < a["sold"] * 0.95
     assert b["sold_pct"] == round(b["sold"] / (b["sold"] + total) * 100, 1)
-    assert abs(b["sales"]["calc"] - a["sales"]["calc"]) < 1        # скорость — с отменами, как была
+    # расход остатка — без отменённого (оно вернулось на склад), с 5.1.0; доли спроса — с отменами, как были
+    assert 0.8 < b["sales"]["calc"] / a["sales"]["calc"] < 0.97
+    assert all(abs(x["share"] - y["share"]) < 3 for x, y in zip(a["volumes"], b["volumes"]))
 
 
 def test_sold_pct_example_600_60_460():

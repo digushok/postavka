@@ -110,6 +110,11 @@ DEFAULT_RULES = {
     "plan_supply_months": 2,
     "plan_lead_skip": [{"from": "11-11", "to": "11-30"}],
     "plan_lead_arrive_pct": 80,
+    "plan_recent_hours": 48,
+    "plan_recent_min_units": 30,
+    "plan_bulk_units": 3,
+    "plan_price_change_pct": 3,
+    "plan_lag_days": 3,
 }
 
 RULES_HELP = {
@@ -145,6 +150,11 @@ RULES_HELP = {
     "undated_transit": "По спросу: что считать с «в пути», у которого нет даты прихода (перемещения Озона, заявки без таймслота): now — доступно сразу (как до 3.8), never — не придёт до конца срока. Свои заявки с таймслотом считаются по дате. В окне «По спросу» можно переключить для одного расчёта",
     "plan_lead_arrive_pct": "Планирование: партия считается приехавшей, когда в продаже столько % её штук (срок доставки по заявкам)",
     "plan_lead_skip": "Планирование: поставки, отгруженные в эти дни, не берутся в срок доставки (очереди распродаж): [{\"from\": \"ММ-ДД\", \"to\": \"ММ-ДД\"}]",
+    "plan_recent_hours": "Планирование, партия в продаже: темп каждого объёма — за столько последних полных часов (час суток к тому же часу: ночь не тянет сутки вниз)",
+    "plan_recent_min_units": "Планирование: меньше стольких штук за эти часы — темп по-старому (кривая образцов / последние дни)",
+    "plan_bulk_units": "Планирование: опт — столько и больше штук одного артикула в одном заказе; опт уменьшает остаток, но не входит в доли спроса",
+    "plan_price_change_pct": "Планирование: цена продавца или покупателя за последние часы окна менялась больше чем на столько % — прогноз ровно по этому темпу, без кривой затухания",
+    "plan_lag_days": "Планирование: объём кончается на столько дней позже (раньше) остальных — подсказка снизить (поднять) цену",
     "plan_supply_months": "Планирование: только товары, принятые на склад Озона за столько последних календарных месяцев (от последней подтверждённой приёмки SKU)",
     "returns_factor": "Какую долю товаров «возвращаются от покупателей» считать запасом к приезду поставки (0.45 = 45%): возврат идёт до склада 1–3 недели, часть не годится к продаже",
     "cancel_warn_pp": "Предупреждать, если отмен в кластере больше, чем в среднем по товару, на столько процентных пунктов",
@@ -228,7 +238,8 @@ def check_rules(rules):
               "target_days", "max_days", "sell_through", "ref_half_life_days", "partial_day_pct", "returns_factor",
               "price_band_pct", "price_off_weight", "sale_day_weight", "low_own_uplift",
               "plan_buffer_days", "plan_warn_days", "plan_frozen_days", "plan_low_units", "plan_next_batch_pct",
-              "plan_top_count", "plan_top_days", "plan_supply_months", "plan_lead_arrive_pct", "cancel_warn_pp", "cancel_warn_min_orders", "uplift_window_days", "variant_out_pct",
+              "plan_top_count", "plan_top_days", "plan_supply_months", "plan_lead_arrive_pct", "plan_recent_hours", "plan_recent_min_units", "plan_bulk_units",
+              "plan_price_change_pct", "plan_lag_days", "cancel_warn_pp", "cancel_warn_min_orders", "uplift_window_days", "variant_out_pct",
               "share_price_pct", "tail_sale_pct", "tail_left_pct", "share_min_days", "soldout_stock_pct",
               "soldout_sold_pct", "soldout_out_share", "auto_ref_days", "auto_ref_max", "auto_size_min_days",
               "auto_size_peak_pct", "share_gap_rub", "filled_curve_weight", "soldout_decay", "variant_low_units",
