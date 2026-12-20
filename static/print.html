@@ -45,7 +45,14 @@
   const fail = (text) => { $("st").textContent = ""; $("box").className = "msg err"; $("box").textContent = text; };
   // только свои адреса — чужой сайт этой страницей не открыть
   if (!src.startsWith("/") || src.startsWith("//")) return fail("Не указан файл для печати.");
-  $("dl").href = src;
+  const job = src.split("?")[0] === "/api/batch/reprint";
+  const preview = job && q.has("preview");
+  if (job) $("dl").hidden = true;
+  else $("dl").href = src;
+  if (preview) {
+    $("autoClose").parentElement.style.display = "none";
+    $("printBtn").textContent = "Печать";
+  }
 
   let frame = null, printing = false, closed = false;
   function finish() {                 // окно печати закрыли (напечатали или отменили)
@@ -79,13 +86,30 @@
   $("printBtn").onclick = doPrint;
   window.addEventListener("afterprint", () => setTimeout(finish, 100));
 
-  fetch(src, { credentials: "same-origin" }).then(async (r) => {
+  fetch(src, job ? { method: "POST", headers: { "Content-Type": "application/json" },
+    body: decodeURIComponent(location.hash.slice(1)) } : { credentials: "same-origin" }).then(async (r) => {
+    if (!r.ok && job) throw new Error((await r.json()).error);
     if (!r.ok) throw new Error((await r.text()) || ("Ошибка " + r.status));
     const blob = await r.blob();
     frame = document.createElement("iframe");
     frame.className = "pf";
     frame.src = URL.createObjectURL(new Blob([blob], { type: "application/pdf" }));
+    if (job) {
+      $("dl").href = frame.src;
+      $("dl").hidden = false;
+    }
+    if (preview) {
+      $("box").hidden = true;
+      frame.className = "";
+      frame.style = "flex:1;border:0";
+    }
     frame.onload = () => {
+      if (preview) {
+        $("st").textContent = "";
+        $("printBtn").disabled = false;
+        $("printBtn").onclick = () => location.replace(location.href.replace("&preview=1#", "#"));
+        return;
+      }
       $("printBtn").disabled = false;
       setTimeout(doPrint, 400);       // окно печати — сразу, как файл загрузился
     };

@@ -755,3 +755,12 @@ thead.stuck th { background: var(--card, #fff); box-shadow: 0 1px 0 var(--line, 
   .top .tabs button { flex: none; padding-left: 2px; padding-right: 2px; }
 }
 @media (max-width: 400px) { .top .tabs { gap: 2px; } .top .tabs button { font-size: 13px; padding-left: 1px; padding-right: 1px; } }
+
+#reprint { margin: 12px 0; }
+#reprint .row { flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+#rpSearch { flex: 1 1 380px; min-width: 0; }
+#reprint select { max-width: 100%; width: auto; }
+#reprint .scroll { max-height: 56vh; overflow: auto; }
+#reprint tr.rp-anchor td { background: #fff0bd; color: #583900; }
+#reprint td:last-child button { margin: 3px; }
+#labelMore summary { cursor: pointer; margin-bottom: 12px; }
