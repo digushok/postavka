@@ -1576,6 +1576,26 @@ def _redo_shipment(bid, key, cid, name, retry):
     return {"started": True}
 
 
+def api_reprint(b):
+    pid = ST.get_profile()["id"]
+    bid = b["id"]
+    if not re.fullmatch(r"[a-zA-Z0-9_-]+", bid) or W.is_running(bid):
+        raise OzonError("Дождитесь окончания создания поставок")
+    batch = ST.load_batch(pid, bid)
+    if not batch or batch.get("phase") in ("cancelling", "cancelled"):
+        raise OzonError("Партия недоступна")
+    index, pages = L.reprint_index(batch, ST.batch_dir(pid, bid))
+    if "ids" not in b:
+        return index
+    try:
+        data = L.reprint_pdf(index, pages, b.get("revision"), b["ids"])
+    except ValueError as e:
+        raise OzonError(str(e)) from e
+    if W.is_running(bid) or ST.load_batch(pid, bid) != batch:
+        raise OzonError("Партия изменилась. Откройте её заново.")
+    return data
+
+
 def api_batch_check_labels(b):
     """Пересобрать файлы этикеток и проверить: каждая этикетка ровно один раз, в своём файле."""
     pid = ST.get_profile()["id"]
@@ -1830,6 +1850,7 @@ def api_open_folder(b):
 
 
 ROUTES = {
+    "/api/batch/reprint": api_reprint,
     "/api/state": api_state, "/api/profile/save": api_profile_save, "/api/profile/new": api_profile_new,
     "/api/profile/select": api_profile_select, "/api/profile/delete": api_profile_delete,
     "/api/check": api_check, "/api/clusters": api_clusters, "/api/dropoff": api_dropoff,
@@ -1956,6 +1977,8 @@ class H(BaseHTTPRequestHandler):
                                        errors=(OzonError,))}
             else:
                 res = fn(body)
+            if isinstance(res, bytes):
+                return self._send(200, res, "application/pdf")
             extra = None
             if ST.current() and ST.current() != before:
                 extra = {"Set-Cookie": f"{COOKIE}={ST.current()}; Path=/; Max-Age=31536000; SameSite=Lax"}

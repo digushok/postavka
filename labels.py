@@ -502,3 +502,109 @@ def build_barcodes(label_pdf, plan, out_path, short=""):
                                else [(f"{q} шт", 0.30), (city, 0.20)]))
         pages += [page] * q
     return _write_reversed(pages, out_path)
+
+
+def reprint_index(batch, bdir):
+    """Привязка только по действующему номеру, без предположений о порядке коробок."""
+    import json
+    from collections import Counter
+
+    products = {str(p["sku"]): p for p in batch.get("products") or []}
+    rows, owners, paths = {}, {}, {}
+    counts = Counter()
+    for ship in batch["shipments"]:
+        if ship.get("cancelled") or _failed(ship):
+            continue
+        for box in ship.get("boxes") or []:
+            cid = str((ship.get("cargo_ids") or {}).get(str(box["key"])) or "")
+            if not cid.isdigit() or int(cid) <= 0:
+                continue
+            sku, qty = str(box["sku"]), int(box["qty"])
+            gid = f"{sku}x{qty}"
+            p = products.get(sku, {})
+            counts[cid] += 1
+            rows[cid] = dict(id=cid, sku=sku, qty=qty, city=ship.get("name", ""),
+                             name=p.get("short") or p.get("name") or sku, full=p.get("name", ""),
+                             offer=p.get("offer_id", ""), order=str(ship.get("order_number") or ship["order_id"]),
+                             orderId=str(ship["order_id"]), group=gid)
+            rel = (ship.get("labels") or {}).get(gid)
+            owners[cid] = os.path.join(bdir, rel) if rel else None
+
+
+    pages, hashes, sources = {}, {}, []
+    bad = set()
+    files = batch.get("files") or {}
+    # В старых партиях иногда остались только объединённые PDF.
+    groups = {g["id"]: os.path.join(bdir, g["file"]) for g in files.get("groups") or [] if g.get("file")}
+    common = os.path.join(bdir, files["all"]) if files.get("all") else None
+    for cid, path in owners.items():
+        if not path or not os.path.isfile(path):
+            group = groups.get(rows[cid]["group"])
+            owners[cid] = group if group and os.path.isfile(group) else common
+
+    def read(path):
+        try:
+            return list(PdfReader(path).pages)
+        except Exception:
+            return []
+
+    for path in set(filter(None, owners.values())):
+        order = []
+        for page in read(path):
+            try:
+                raw = page.extract_text() or ""
+            except Exception:
+                raw = ""
+            hits = rows.keys() & set(re.findall(r"\d+", raw) + re.findall(r"\d+", re.sub(r"\s+", "", raw)))
+            cid = next(iter(hits)) if len(hits) == 1 else None
+            # Не принимать совпадение с номером заявки за ID заменённого места.
+            field = re.search(r"(?:ID\s+ГРУЗОВОГО\s+МЕСТА|CARGO)\s*[:№]?\s*([0-9 ]+)", raw, re.I)
+            if field and field[1].replace(" ", "") != cid:
+                cid = None
+            order.append(cid)
+            if not cid or owners[cid] != path or counts[cid] != 1 or cid in pages:
+                bad.update(hits)
+                continue
+            pages[cid] = page
+            hashes[cid] = page_hash(page)
+        paths[path] = order
+    for cid in bad:
+        pages.pop(cid, None)
+    for cid, row in rows.items():
+        row["ready"] = cid in pages
+
+    def source(name, ids):
+        if ids and set(ids) <= pages.keys() and len(set(ids)) == len(ids):
+            sources.append(dict(name=name, ids=ids))
+
+    for sku in dict.fromkeys(r["sku"] for r in rows.values()):
+        plan, _ = cargo_plan(batch, bdir, sku)
+        ids = [cid for path, _ in plan for cid in paths.get(path) or []]
+        if ids and all(paths.get(path) for path, _ in plan):
+            p = products.get(sku, {})
+            source("По товарам · Грузоместа — " + (p.get("short") or p.get("name") or sku), ids[::-1])
+
+    # У готовых файлов читаем фактический порядок, включая старые версии программы.
+    by_hash = {hashes[c]: c for c in pages}
+    for gid, path in [*groups.items(), (None, common)]:
+        if path:
+            ids = [by_hash.get(page_hash(p)) for p in read(path)]
+            if not gid or all(c and rows[c]["group"] == gid for c in ids):
+                source(os.path.basename(path), ids)
+    revision = hashlib.sha256(json.dumps([rows, sorted(hashes.items()), sources]).encode()).hexdigest()
+    return dict(rows=list(rows.values()), sources=sources, revision=revision), pages
+
+
+def reprint_pdf(index, pages, revision, ids):
+    """Печатаем в порядке выбора, без титульных страниц и повторного чтения файлов."""
+    import io
+    if (revision != index["revision"] or not isinstance(ids, list) or not ids
+            or any(not isinstance(c, str) or c not in pages for c in ids) or len(set(ids)) != len(ids)):
+        raise ValueError("Этикетки изменились или не подтверждены. Откройте партию заново.")
+    qty = {r["id"]: r["qty"] for r in index["rows"]}
+    writer = PdfWriter()
+    for cid in ids:
+        writer.add_page(_stamp_qty(pages[cid], qty[cid])).rotate(180)
+    out = io.BytesIO()
+    writer.write(out)
+    return out.getvalue()

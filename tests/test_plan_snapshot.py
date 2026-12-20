@@ -68,13 +68,12 @@ def test_no_acceptance_detail():
     from tests import ozon_data_fixture as F
     with tempfile.TemporaryDirectory() as d:
         path = os.path.join(d, "o.db")
-        sqlite3.connect(path).close()
-        c = sqlite3.connect(path)
-        c.executescript(F.SUPPLY_MIN_DDL)
-        c.close()
-        assert "нет ни одной заявки" in PL.no_acceptance_detail(sqlite3.connect(path), "Discon", ["111"])
-        F.accept(path, "Discon", 111, "2026-12-02", qty_accepted=0)
-        assert "принято 0 шт" in PL.no_acceptance_detail(sqlite3.connect(path), "Discon", ["111"])
-        F.accept(path, "Discon", 222, None, state="IN_TRANSIT", qty_accepted=None)
-        t = PL.no_acceptance_detail(sqlite3.connect(path), "Discon", ["222"])
-        assert "«в пути», дата приёмки не записана" in t
+        from contextlib import closing
+        with closing(sqlite3.connect(path)) as c:
+            c.executescript(F.SUPPLY_MIN_DDL)
+            assert "нет ни одной заявки" in PL.no_acceptance_detail(c, "Discon", ["111"])
+            F.accept(path, "Discon", 111, "2026-12-02", qty_accepted=0)
+            assert "принято 0 шт" in PL.no_acceptance_detail(c, "Discon", ["111"])
+            F.accept(path, "Discon", 222, None, state="IN_TRANSIT", qty_accepted=None)
+            t = PL.no_acceptance_detail(c, "Discon", ["222"])
+            assert "«в пути», дата приёмки не записана" in t

@@ -1243,11 +1243,17 @@ function renderBatch(b) {
   h += barcodesCard(b);
   const groups = b.groups || [];
   const files = b.files;
-  h += `<div class="card"><div class="card-h"><div><h2>Этикетки</h2><p class="sub">${files ? "Один файл — одинаковые коробки. Печатайте и клейте на любую коробку этого состава." : "Появятся, когда поставки будут созданы"}</p></div><div class="actions">${files?.all ? `<a class="btn soft" target="_blank" data-print href="${printUrl(fileUrl(b, files.all), "Все этикетки")}">Все этикетки</a>` : ""}${files?.packing ? `<a class="btn soft" target="_blank" href="${fileUrl(b, files.packing)}">Лист сборки</a>` : ""}${files && !busy ? '<button class="btn ghost" id="bCheckLabels">Проверить этикетки</button>' : ""}${files ? '<button class="btn ghost" id="bLabelsFolder">Папка</button>' : ""}</div></div>`;
+  h += `<div class="card"><h2>Этикетки</h2>
+    <p class="sub">Перепечатка отдельных грузомест. Для массовой печати используйте «По товарам».</p>
+    <div id="reprint">${busy ? "Дождитесь окончания работы" : files ? "Проверяю номера…" : "Этикетки ещё не готовы"}</div>
+    <details id="labelMore"><summary>Ещё</summary><div class="actions">
+    ${files?.packing ? `<a class="btn soft" target="_blank" href="${fileUrl(b, files.packing)}">Лист сборки</a>` : ""}
+    ${files && !busy ? '<button class="btn ghost" id="bCheckLabels">Проверить этикетки</button><button class="btn ghost" id="bRelabel">Перезапросить у Ozon</button>' : ""}
+    ${files ? '<button class="btn ghost" id="bLabelsFolder">Папка</button>' : ""}</div>`;
   const chk = b.labels_check;
   if (chk && files) h += `<div class="banner ${chk.ok ? "" : "err"}" style="margin:0 0 12px">${chk.ok ? "✓ " : ""}<b>Проверка этикеток:</b> ${esc(chk.summary)}${chk.at ? ` <span class="muted small">(${esc(chk.at)})</span>` : ""}
       ${!chk.ok && (chk.problems || []).length ? `<ul style="margin:8px 0 0">${chk.problems.slice(0, 12).map((p) => `<li>${esc(p)}</li>`).join("")}</ul>` : ""}
-      ${!chk.ok && !busy ? `<div class="row"><button class="btn danger sm" id="bRelabel">Перезапросить этикетки</button><span class="muted small">По одной на каждое грузоместо — так ошибка исключена. Старые файлы этикеток не печатайте.</span></div>` : ""}</div>`;
+      </div>`;
   const lDone = b.labels_done || {};
   const nDone = files ? groups.filter((g) => lDone[g.id]).length : 0;
   // что осталось сделать руками: наклеить этикетки (с полоской) и пропуск
@@ -1257,14 +1263,17 @@ function renderBatch(b) {
     const dn = lDone[g.id];
     const mark = files ? `<label class="done-tg" title="Отметьте, когда этикетки этого состава напечатаны и наклеены"><input type="checkbox" data-done="${esc(g.id)}" ${dn ? "checked" : ""}> ${dn ? `Готово · ${esc(dn.at)}` : "Готово"}</label>` : "";
     const inner = `<div class="pdf">PDF</div><div><div class="fn">${esc(g.name)} × ${fmt(g.qty)} шт</div><div class="fm">${g.total} кор · ${g.cities.map((c) => esc(c.name) + (c.count > 1 ? ` ×${c.count}` : "")).join(", ")}${f?.missing ? `<br><span class="warn-text">не готово для ${f.missing} пост.</span>` : ""}</div></div><div class="num">${String(i + 1).padStart(2, "0")}</div>`;
-    const card = f?.file ? `<a class="fcard" target="_blank" data-print href="${printUrl(fileUrl(b, f.file), `${g.name} × ${g.qty} шт`)}">${inner}</a>` : `<div class="fcard off">${inner}</div>`;
+    const card = `<div class="fcard">${inner}</div>`;
     return `<div class="fwrap ${dn ? "done" : ""}">${card}${mark}</div>`;
-  }).join("") + `</div></div>`;
+  }).join("") + `</div></details></div>`;
 
-  h += `<details class="card" ${b.phase === "error" || b.phase === "partial" || b.running ? "open" : ""}><summary>Журнал</summary><div class="log" id="logBox">${(b.log || []).map((l) => `<div class="${l.lvl}"><span class="t">${esc(l.t)}</span> ${l.city ? "<b>" + esc(l.city) + "</b> · " : ""}${esc(l.msg)}</div>`).join("") || '<span class="muted">пусто</span>'}</div><div class="muted small" style="margin-top:8px">Подробный журнал запросов к Ozon — файл api.log в папке партии.</div></details>`;
-  const keepOpen = $("#batchView details")?.open;
+  h += `<details id="batchLog" class="card" ${b.phase === "error" || b.phase === "partial" || b.running ? "open" : ""}><summary>Журнал</summary><div class="log" id="logBox">${(b.log || []).map((l) => `<div class="${l.lvl}"><span class="t">${esc(l.t)}</span> ${l.city ? "<b>" + esc(l.city) + "</b> · " : ""}${esc(l.msg)}</div>`).join("") || '<span class="muted">пусто</span>'}</div><div class="muted small" style="margin-top:8px">Подробный журнал запросов к Ozon — файл api.log в папке партии.</div></details>`;
+  const more = $("#labelMore")?.open;
+  const keepOpen = $("#batchLog")?.open;
   $("#batchView").innerHTML = h;
-  if (keepOpen !== undefined) $("#batchView details").open = keepOpen;
+  if (keepOpen !== undefined) $("#batchLog").open = keepOpen;
+  $("#labelMore").open = !!more;
+  if (files && !busy) bindReprint(b, $("#reprint"));
   const lb = $("#logBox"); lb.scrollTop = lb.scrollHeight;
 
   $("#backList").onclick = () => { closeBatch(); loadBatches(); };
@@ -3109,3 +3118,112 @@ $("#plSave").onclick = () => {
   window.uixFold = foldAll;
   window.uixStick = later;
 })();
+
+// Выбор относится к одному снимку партии в одном магазине.
+let reprintState;
+async function bindReprint(b, root) {
+  const key = [APP.shop, b.id].join("/");
+  let data;
+  try { data = await api("/api/batch/reprint", { id: b.id }); }
+  catch (e) { root.textContent = e.message; return; }
+  if (!root.isConnected) return;
+  const { rows, sources, revision } = data;
+  const changed = reprintState?.key === key && reprintState.revision !== revision;
+  if (reprintState?.key !== key || changed) reprintState = { key, revision, picked: new Set() };
+  const { picked } = reprintState;
+  const byId = new Map(rows.map(r => [r.id, r]));
+  const blocked = rows.filter(r => !r.ready).length;
+  function filter(field, title) {
+    const values = new Map(rows.map(r => [r[field], field === "sku" ? r.name : r[field]]));
+    return `<select aria-label="${title}" data-field="${field}"><option value="">${title}</option>${[...values].map(([k,v]) =>
+      `<option value="${esc(k)}">${esc(v)}</option>`).join("")}</select>`;
+  }
+  root.innerHTML = `
+    ${changed ? '<p class="warn-text">Этикетки изменились. Выбор сброшен.</p>' : ""}
+    ${blocked ? `<p class="warn-text">Не подтверждено грузомест — ${blocked}. Проверьте этикетки в «Ещё».</p>` : ""}
+    <div class="row"><input type="search" id="rpSearch" placeholder="Номер или последние 4–6 цифр, заявка, товар, город" aria-label="Поиск или сканирование грузоместа">
+      ${filter("sku","Товар")}${filter("city","Кластер")}${filter("qty","Шт.")}</div>
+    <p class="muted small">Сканируйте номер в поле поиска. Enter отмечает точное совпадение. Печать идёт в порядке выбора.</p>
+    <div id="rpNear"></div>
+    <div class="row"><span id="rpCount"></span><button class="btn primary" id="rpPrint">Печатать выбранные</button>
+      <button class="btn ghost" id="rpClear">Снять выбор</button></div>
+    <div class="scroll"><table class="grid"><thead><tr><th>Выбор</th><th>Товар</th><th>Кластер</th><th>Шт.</th>
+      <th>Грузоместо</th><th>Действия</th></tr></thead><tbody></tbody></table></div>`;
+  const search = $("#rpSearch"), filters = $$("select[data-field]", root);
+  const near = $("#rpNear"), body = $("tbody", root);
+  let visible, anchor, source;
+  function openPdf(ids, preview = false) {
+    const url = printUrl("/api/batch/reprint" + shopQ(), ids.length === 1 ? "Грузоместо " + ids[0] : "Грузоместа · " + ids.length);
+    window.open(url + (preview ? "&preview=1" : "") + "#" + encodeURIComponent(JSON.stringify({ id:b.id, revision, ids })), "_blank");
+  }
+  function count() {
+    $("#rpCount").textContent = `Грузомест ${visible.length} из ${rows.length} · Выбрано ${picked.size}`;
+    $("#rpClear").disabled = $("#rpPrint").disabled = !picked.size;
+  }
+  function draw() {
+    const q = search.value.trim().toLowerCase();
+    const exact = byId.has(q);
+    visible = source ? source.ids.map(id => byId.get(id)) : rows.filter(r =>
+      filters.every(f => !f.value || String(r[f.dataset.field]) === f.value) &&
+      (exact ? r.id === q : (/^\d{4,6}$/.test(q) && r.id.endsWith(q)) ||
+        [r.name,r.full,r.offer,r.sku,r.city,r.order,r.orderId].some(v => String(v).toLowerCase().includes(q))));
+    body.innerHTML = visible.map(r => `<tr data-cid="${r.id}" class="${anchor === r.id ? "rp-anchor" : ""}">
+      <td data-l="Выбор"><input type="checkbox" aria-label="Выбрать ${r.id}" ${picked.has(r.id) ? "checked" : ""} ${r.ready ? "" : "disabled"}></td>
+      <td data-l="Товар">${esc(r.name)}${b.labels_done?.[r.group] ? " ✓" : ""}</td>
+      <td data-l="Кластер">${esc(r.city)}<div class="muted small">№ ${esc(r.order)}</div></td>
+      <td data-l="Шт.">${r.qty}</td>
+      <td data-l="Грузоместо">${r.ready ? `<button class="link" data-action="preview">${r.id}</button>` : r.id}
+        ${anchor === r.id ? "<b> · Последняя целая</b>" : ""}</td>
+      <td data-l="Действия">${r.ready ? `<button class="btn soft sm" data-action="print">Печать</button>
+        ${!source && sources.some(s => s.ids.includes(r.id)) ? '<button class="link small" data-action="near">Показать соседние</button>' : ""}` : "Нет подтверждения"}</td></tr>`).join("") ||
+      '<tr><td data-l="Поиск" colspan="6">Нет грузомест</td></tr>';
+    count();
+    if (source) $(".rp-anchor", body).scrollIntoView({block:"center"});
+  }
+  function reset() {
+    anchor = source = null;
+    near.innerHTML = "";
+    draw();
+  }
+  function neighbors(id) {
+    const choices = sources.filter(s => s.ids.includes(id));
+    near.innerHTML = `<div class="row">Исходный файл <select aria-label="Исходный файл">
+      ${choices.length > 1 ? '<option value="">Выберите файл…</option>' : ""}
+      ${choices.map((s,i) => `<option value="${i}">${esc(s.name)}</option>`).join("")}</select>
+      <button class="btn ghost sm">К поиску</button></div>
+      <p class="muted small">Страницы исходного файла идут сверху вниз. Отметьте испорченные этикетки после последней целой.</p>`;
+    $("button", near).onclick = reset;
+    const select = $("select", near);
+    select.onchange = () => {
+      source = choices[select.value];
+      anchor = source ? id : null;
+      draw();
+    };
+    select.onchange();
+    if (!source) { select.scrollIntoView({block:"center"}); select.focus(); }
+  }
+  body.onclick = e => {
+    const id = e.target.closest("tr")?.dataset.cid;
+    if (e.target.type === "checkbox") {
+      if (e.target.checked) picked.add(id); else picked.delete(id);
+      count();
+    }
+    if (e.target.dataset.action === "preview") openPdf([id], true);
+    if (e.target.dataset.action === "print") openPdf([id]);
+    if (e.target.dataset.action === "near") neighbors(id);
+  };
+  search.oninput = reset;
+  search.onkeydown = e => {
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    if (visible.length === 1 && visible[0].ready && visible[0].id === search.value.trim()) {
+      picked.add(visible[0].id);
+      draw();
+    }
+    search.select();
+  };
+  filters.forEach(f => f.onchange = reset);
+  $("#rpClear").onclick = () => { picked.clear(); draw(); };
+  $("#rpPrint").onclick = () => openPdf([...picked]);
+  draw();
+}
