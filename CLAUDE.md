@@ -96,7 +96,11 @@
   `/api/plan/overview`, `/api/plan/manual` (`plan_manual` в магазине); настройки `plan_*` в `DEFAULT_RULES`.
   Заявки «Статистики Ozon» 1.9.0 — `supply_data`: поставка = (order_id, supply_id), JOIN состава по (shop, order_id,
   supply_id), `is_closed`, `eta_date`, `accepted_date`; что едет — витрина `mart_supply_eta`, срок — `supply_lead_time`
-  (orders ≥ 3). Линейки (3.7.0): ровно `LINES` Микро/Юсб/ПБ; группа в линейке — `group_line`: выбор `plan_lines`
+  (orders ≥ 3). Партия в продаже (5.1.0): `recent_rates` — темп объёмов за `plan_recent_hours` (48) ч по часам суток,
+  вес «платит» ±10%, опт (`plan_bulk_units`) — в расход, не в доли; цены менялись (`plan_price_change_pct`) — `mode` flat,
+  иначе curve/decay; симуляция по часам от `data_times` (заказы до / остатки на, `data_at`), `lag` — «отстаёт/опережает»;
+  `day` = age + 1 (старт = д1), `age` — от старта. Фикстура `RB.SD7_REAL`/`build_sd7`, тесты `tests/test_plan_sd7.py`.
+  Линейки (3.7.0): ровно `LINES` Микро/Юсб/ПБ; группа в линейке — `group_line`: выбор `plan_lines`
   ({группа: micro|usb|pb|""}) или шаблон `plan_line_rules` (по умолчанию `DEFAULT_LINE_RULES`), подсказка
   `guess_line` (само не включает); настройки — `line_settings`, `/api/plan/lines(/save)`, `loadLineSet`. Текущая партия
   линейки (нет с остатком — `last_gone`: последняя партия и почему её нет, 3.14.1), хвосты `tail_of` (без «отправить до»), созданная следующая `created_next`/`auto_next`, `sp["lines"]`.

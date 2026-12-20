@@ -7,6 +7,7 @@
   продажам текущей партии (во сколько раз она идёт быстрее / медленнее образцов), по объёмам — доли.
 «Отправить до» = кончится − lead_time_days − plan_buffer_days. Все правила — `docs/Правила_расчёта_Поставки.md`.
 """
+import bisect
 import calendar
 import math
 import re
@@ -460,6 +461,168 @@ def _msk_day(ts):
     return _iso((dt + timedelta(hours=3)).date())
 
 
+def _msk_dt(ts):
+    """Время UTC «2026-12-19T13:38:00Z» (как в «Статистике Ozon») → время по Москве без пояса; просто дата → None."""
+    s = str(ts or "").strip()
+    if len(s) < 16:
+        return None
+    try:
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00").replace(" ", "T"))
+    except ValueError:
+        return None
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
+    return dt + timedelta(hours=3)
+
+
+def _hm(dt):
+    """→ «19.12 16:38»."""
+    return dt.strftime("%d.%m %H:%M") if dt else ""
+
+
+def data_times(c, shop):
+    """По какое время загружены заказы и остатки (время МСК): заказы — последний успешный сбор «postings»
+    (runs/run_methods «Статистики Ozon»), а если его нет или он раньше — последний заказ; остатки — snapshot_at
+    последнего снимка. → (заказы, остатки), None — неизвестно."""
+    orders = stock = None
+    if "created_at" in DM._columns(c, "hist_posting_item"):
+        row = c.execute("SELECT MAX(created_at) FROM hist_posting_item WHERE shop = ? AND scheme = 'FBO'",
+                        (shop,)).fetchone()
+        orders = _msk_dt(row[0]) if row else None
+    if NB._has_table(c, "run_methods") and {"collector", "started_at", "status"} <= DM._columns(c, "run_methods"):
+        row = c.execute("SELECT MAX(started_at) FROM run_methods WHERE shop = ? AND collector = 'postings' "
+                        "AND status = 'ok'", (shop,)).fetchone()
+        run = _msk_dt(row[0]) if row and row[0] else None
+        if run and (orders is None or run > orders):
+            orders = run
+    if "snapshot_at" in DM._columns(c, "snap_stock_cluster"):
+        row = c.execute("SELECT MAX(snapshot_at) FROM snap_stock_cluster WHERE shop = ?", (shop,)).fetchone()
+        stock = _msk_dt(row[0]) if row else None
+    return orders, stock
+
+
+def _med(xs):
+    xs = sorted(xs)
+    n = len(xs)
+    return (xs[n // 2] if n % 2 else (xs[n // 2 - 1] + xs[n // 2]) / 2) if n else None
+
+
+def recent_rates(c, shop, skus, var, s0, until, rules, stock_at=None):
+    """Темп партии в продаже — по последним plan_recent_hours (48) полным часам до until (время МСК).
+    Час суток сравнивается с тем же часом: сутки = сумма средних по 24 часам (ночь не тянет вниз, неполный день
+    не занижает). Часы, когда цена для покупателя объёма отличалась от текущей больше чем на price_band_pct %, —
+    с весом price_off_weight (как «По спросу»). Опт (≥ plan_bulk_units шт одного SKU в заказе) — отдельно: в расход
+    остатка, не в доли спроса. Отменённое не расходует остаток. → None, если часов или штук мало (тогда — старый
+    расчёт), иначе {cons: шт/сутки без опта и отмен, dem: спрос для долей, bulk: опт шт/сутки, prof: доли часов
+    суток, changed: [что менялось], after: заказы после снимка остатков, from/to/hours/units}."""
+    H = int(rules["plan_recent_hours"]) or 48
+    end = until.replace(minute=0, second=0, microsecond=0)
+    beg = max(end - timedelta(hours=H), datetime(s0.year, s0.month, s0.day))
+    nh = int((end - beg).total_seconds() // 3600)
+    cols = DM._columns(c, "hist_posting_item")
+    if nh < 12 or "created_at" not in cols:
+        return None
+    cp = "i.customer_price" if "customer_price" in cols else "NULL"
+    q = ",".join("?" * len(skus))
+    rows = c.execute(
+        f"SELECT i.sku, i.created_at, i.quantity, i.price, {cp}, "
+        f"       (i.status = 'cancelled' OR COALESCE(p.status, '') = 'cancelled') "
+        f"FROM hist_posting_item i LEFT JOIN hist_posting p ON p.shop = i.shop AND p.posting_number = i.posting_number "
+        f"WHERE i.shop = ? AND i.scheme = 'FBO' AND i.sku IN ({q})", (shop, *[int(x) for x in skus])).fetchall()
+    bulk_n, cnt_c = float(rules["plan_bulk_units"]) or 3, bool(rules["count_cancelled"])
+    band, off = float(rules["price_band_pct"]) / 100, float(rules["price_off_weight"])
+    thr = float(rules["plan_price_change_pct"]) / 100
+    vs = sorted(set(var.values()))
+    prof, units = [0.0] * 24, 0.0
+    hrs = {v: {} for v in vs}
+    whole = {v: 0.0 for v in vs}
+    seen = {v: [] for v in vs}
+    after = {v: 0.0 for v in vs}
+    pf = end - timedelta(days=7)
+    # «платит» есть не у всех заказов (отчёт ЛК догружается позже) — у остальных: цена продавца × доля «платит»
+    # ближайшего заказа того же объёма, где она есть (иначе цена продавца у всех — одна шкала)
+    parsed = sorted((dt, var.get(str(sku)), qty, price, cprice, canc) for sku, ts, qty, price, cprice, canc in rows
+                    for dt in [_msk_dt(ts)] if dt is not None and var.get(str(sku)) is not None)
+    ratios = {}
+    for dt, v, _q, price, cprice, _c in parsed:
+        if price and cprice:
+            ratios.setdefault(v, []).append((dt, float(cprice) / float(price)))
+
+    def paid(v, dt, price, cprice):
+        if cprice or not price:
+            return float(cprice or 0)
+        rs = ratios.get(v)
+        if not rs:
+            return float(price)
+        i = bisect.bisect_right(rs, (dt, float("inf"))) - 1
+        return float(price) * rs[max(0, i)][1]
+    for dt, v, qty, price, cprice, canc in parsed:
+        qty = float(qty or 0)
+        big = qty >= bulk_n
+        if stock_at and stock_at <= dt < until and not canc:
+            after[v] += qty
+        if dt >= end:
+            continue
+        if dt >= pf and not canc and not big:
+            prof[dt.hour] += qty
+        if dt < beg:
+            continue
+        h = int((dt - beg).total_seconds() // 3600)
+        b = hrs[v].setdefault(h, [0.0, 0.0, [], []])
+        if big:
+            whole[v] += 0 if canc else qty
+        else:
+            b[0] += 0 if canc else qty
+            b[1] += qty if (cnt_c or not canc) else 0
+            units += 0 if canc else qty
+        bp = paid(v, dt, price, cprice)
+        if bp:
+            b[2].append(bp)
+            seen[v].append((dt, bp))
+        if price:
+            b[3].append(float(price))
+    if units < float(rules["plan_recent_min_units"]):
+        return None
+    tp = sum(prof)
+    prof = [x / tp for x in prof] if tp >= 50 else [1 / 24] * 24
+    cons, dem, bulk, offh, changed = {}, {}, {}, {}, []
+    for v in vs:
+        last = [p for _, p in sorted(seen[v])[-10:]]
+        cur = _med(last)
+        nc, nd, den = [0.0] * 24, [0.0] * 24, [0.0] * 24
+        offh[v] = 0
+        for h in range(nh):
+            sl = (beg + timedelta(hours=h)).hour
+            b = hrs[v].get(h)
+            w = 1.0
+            if b and b[2] and cur and abs(_med(b[2]) / cur - 1) > band + 1e-9:
+                w = off
+                offh[v] += 1
+            den[sl] += w
+            if b:
+                nc[sl] += w * b[0]
+                nd[sl] += w * b[1]
+        cov = [x for x in range(24) if den[x] > 0]
+        pc = sum(prof[x] for x in cov) or 1.0
+        cons[v] = sum(nc[x] / den[x] for x in cov) / pc
+        dem[v] = sum(nd[x] / den[x] for x in cov) / pc
+        bulk[v] = whole[v] * 24 / nh
+        # цены менялись: цена продавца по часам (медиана часа) или цена покупателя первой и второй половины окна
+        sel = [_med(b[3]) for _, b in sorted(hrs[v].items()) if b[3]]
+        if sel and max(sel) / min(sel) - 1 > thr:
+            a_, b_ = sel[0], sel[-1]
+            changed.append(f"{v}: цена {fmt_int(a_)} → {fmt_int(b_)}" if abs(b_ / a_ - 1) > thr else
+                           f"{v}: цена {fmt_int(min(sel))}–{fmt_int(max(sel))}")
+            continue
+        half = beg + timedelta(hours=nh / 2)
+        a_ = _med([p for d, p in seen[v] if beg <= d < half])
+        b_ = _med([p for d, p in seen[v] if half <= d < end])
+        if a_ and b_ and abs(b_ / a_ - 1) > thr:
+            changed.append(f"{v}: платит {fmt_int(a_)} → {fmt_int(b_)}")
+    return {"cons": cons, "dem": dem, "bulk": bulk, "prof": prof, "changed": changed, "after": after,
+            "off_hours": offh, "from": beg, "to": end, "hours": nh, "units": units}
+
+
 def _in_skip(day, skip):
     md = day[5:10]
     for e in skip or []:
@@ -853,9 +1016,10 @@ def pb_curve(c, shop, keys, starts, rules, today):
 
 
 def plan_batch(c, shop, key, skus, names, profile, path, clusters, rules, today, last, stale, warnings, starts,
-               sup=None, light=False, pb=None):
+               sup=None, light=False, pb=None, data=None):
     """light — старая партия линейки (хвост): без кривой образцов (самое долгое), прогноз от последних 3 дней.
-    pb — партия повербанков: {"refs": ключи прошлых партий ПБ}; варианты — цвета, кривая — pb_curve."""
+    pb — партия повербанков: {"refs": ключи прошлых партий ПБ}; варианты — цвета, кривая — pb_curve.
+    data — (заказы до, остатки на) из data_times: тогда темп — по последним 48 ч (recent_rates), см. там."""
     W = int(rules["demand_window_days"])
     since, until = _iso(today - timedelta(days=W)), _iso(today - timedelta(days=1))
     G = NB._load_group(c, shop, key)
@@ -942,7 +1106,7 @@ def plan_batch(c, shop, key, skus, names, profile, path, clusters, rules, today,
             base = curve[n] if n < len(curve) else tail_lvl * decay ** (n - len(curve) + 1)
             return k * base
         return recent * decay ** (j + 1)              # образцов нет — от последних 3 дней, со спадом
-    if nb_err and not light:
+    if nb_err and not light and not (data and data[0]):
         warnings.append(f"Кривая образцов не посчитана ({nb_err}) — прогноз от продаж последних {nr} дней со спадом "
                         f"× {_num(decay)} в день")
     # доли объёмов: свои за последние 3 дня (≥ 100 шт), иначе образцов
@@ -967,6 +1131,21 @@ def plan_batch(c, shop, key, skus, names, profile, path, clusters, rules, today,
     else:
         shares, share_src = {v: 1 / len(vols) for v in vols}, "поровну"
     low = float(rules["plan_low_units"])
+    # партия в продаже: темп по последним часам (если заказов с временем достаточно)
+    until, stock_at = data or (None, None)
+    fresh = recent_rates(c, shop, G["skus"], var, s0, until, rules, None if stale else stock_at) \
+        if until and not light and age > 0 else None
+    if nb_err and not light and data and data[0]:
+        warnings.append(f"Кривая образцов не посчитана ({nb_err}) — прогноз по темпу последних часов" if fresh else
+                        f"Кривая образцов не посчитана ({nb_err}) — прогноз от продаж последних {nr} дней со спадом "
+                        f"× {_num(decay)} в день")
+    if fresh:
+        for v, n_ in fresh["after"].items():          # снимок остатков раньше последних заказов — минус они
+            if n_ and v in vols:
+                vols[v]["now"] = max(0, vols[v]["now"] - n_)
+        if not stale and stock_at and sum(fresh["after"].values()):
+            warnings.append(f"Остатки — снимок {_hm(stock_at)} минус {fmt_int(sum(fresh['after'].values()))} шт "
+                            f"заказов после него")
     total = sum(x["now"] + x["way"] + x["ret"] * rf for x in vols.values())
     # прогноз по дням и объёмам: объём продаёт свою долю, пока у него есть товар; кончившийся объём не продаёт
     order = sorted(vols) if pb is not None else sorted(vols, key=NB.vol_key)
@@ -974,23 +1153,89 @@ def plan_batch(c, shop, key, skus, names, profile, path, clusters, rules, today,
     now_left = {v: float(vols[v]["now"]) for v in order}
     out_d = {v: None for v in order}
     low_d = {v: (_iso(today) if vols[v]["now"] < low else None) for v in order}
-    capped, cum = [], []
-    acc = 0.0
-    for j in range(120):
-        day_tot = 0.0
-        for v in order:
-            want = rate(j) * shares.get(v, 0.0)
-            got = min(want, left[v])
-            if out_d[v] is None and want > 0 and got < want - 1e-9:
-                out_d[v] = j + (got / want)
-            left[v] -= got
-            now_left[v] -= got
-            if low_d[v] is None and now_left[v] < low:
-                low_d[v] = _iso(today + timedelta(days=j))
-            day_tot += got
-        capped.append(day_tot)
-        acc += day_tot
-        cum.append(acc)
+    capped, cum, want_day = [0.0] * 120, [], [0.0] * 120
+    pre, mode, fhow, vrate = 0.0, None, None, None
+    if fresh:
+        # по часам от момента данных: объём — свой темп (без опта) × доля часа суток + опт ровно по суткам
+        t00 = datetime(today.year, today.month, today.day)
+        origin = max(until, stock_at) if stock_at and not stale else until
+        dem = fresh["dem"]
+        sd = sum(dem.get(v, 0.0) for v in order) or 1.0
+        shares = {v: dem.get(v, 0.0) / sd for v in order}
+        share_src = f"свои за {fresh['hours']} ч (без опта)"
+        decay = float(rules["soldout_decay"])
+        mid = fresh["to"] - timedelta(hours=fresh["hours"] / 2)
+
+        def cv(n):
+            return curve[n] if n < len(curve) else tail_lvl * decay ** (n - len(curve) + 1)
+        if fresh["changed"]:
+            mode = "flat"
+            fhow = (f"по последним {fresh['hours']} ч (цены менялись: " + "; ".join(fresh["changed"][:3]) +
+                   ("…" if len(fresh["changed"]) > 3 else "") + ")")
+        elif curve and k:
+            mode = "curve"
+            base = cv((mid.date() - s0).days) or 1.0
+            fhow = f"темп последних {fresh['hours']} ч × кривая образцов (цены 2 суток не менялись)"
+        else:
+            mode = "decay"
+            fhow = f"темп последних {fresh['hours']} ч со спадом × {_num(decay)} в день (цены не менялись, образцов нет)"
+
+        def factor(t):
+            if mode == "curve":
+                return min(1.5, cv((t.date() - s0).days) / base)
+            if mode == "decay":
+                return decay ** max(0.0, (t - fresh["to"]).total_seconds() / 86400)
+            return 1.0
+        vrate = {v: fresh["cons"].get(v, 0.0) + fresh["bulk"].get(v, 0.0) for v in order}
+        prof = fresh["prof"]
+        t = origin
+        for _ in range(120 * 24 + 24):
+            nxt = (t + timedelta(hours=1)).replace(minute=0, second=0, microsecond=0)
+            frac = (nxt - t).total_seconds() / 3600
+            j = (t.date() - today).days
+            if j >= 120:
+                break
+            f = factor(t)
+            for v in order:
+                want = (fresh["cons"].get(v, 0.0) * prof[t.hour] + fresh["bulk"].get(v, 0.0) / 24) * f * frac
+                got = min(want, max(0.0, left[v]))
+                if out_d[v] is None and want > 0 and got < want - 1e-9:
+                    out_d[v] = (t - t00).total_seconds() / 86400 + frac * (got / want) / 24
+                left[v] -= got
+                now_left[v] -= got
+                if low_d[v] is None and now_left[v] < low:
+                    low_d[v] = _iso(max(today, t.date()))
+                if j < 0:
+                    pre += got
+                else:
+                    capped[j] += got
+                    want_day[j] += want
+            t = nxt
+        acc = pre
+        for x in capped:
+            acc += x
+            cum.append(acc)
+
+        def rate(j):
+            return want_day[j] if 0 <= j < len(want_day) else 0.0
+    else:
+        capped, acc = [], 0.0
+        for j in range(120):
+            day_tot = 0.0
+            for v in order:
+                want = rate(j) * shares.get(v, 0.0)
+                got = min(want, left[v])
+                if out_d[v] is None and want > 0 and got < want - 1e-9:
+                    out_d[v] = j + (got / want)
+                left[v] -= got
+                now_left[v] -= got
+                if low_d[v] is None and now_left[v] < low:
+                    low_d[v] = _iso(today + timedelta(days=j))
+                day_tot += got
+            capped.append(day_tot)
+            acc += day_tot
+            cum.append(acc)
+    out_d = {v: (max(0.0, d) if d is not None else None) for v, d in out_d.items()}
     # партия кончилась: кончившиеся объёмы вместе — не меньше soldout_out_share % долей (как в «Новой партии»)
     # или товара не осталось
     need = float(rules["soldout_out_share"]) / 100
@@ -1005,7 +1250,8 @@ def plan_batch(c, shop, key, skus, names, profile, path, clusters, rules, today,
         x = vols[v]
         vol_out.append({"variant": v, "skus": x["skus"], "now": x["now"], "way": x["way"], "ret": x["ret"],
                         "have": round(x["now"] + x["way"] + x["ret"] * rf), "share": round(shares.get(v, 0.0) * 100, 1),
-                        "rate": round(rate(0) * shares.get(v, 0.0), 1),
+                        "rate": round(vrate[v] if vrate else rate(0) * shares.get(v, 0.0), 1),
+                        "bulk": round(fresh["bulk"].get(v, 0.0), 1) if fresh else None,
                         "days": round(out_d[v], 1) if out_d[v] is not None else None,
                         "runout": _date_after(today, out_d[v]) if out_d[v] is not None else None,
                         "low": low_d[v], "sinks": x["now"] < low})
@@ -1034,6 +1280,32 @@ def plan_batch(c, shop, key, skus, names, profile, path, clusters, rules, today,
     if sub_tot:
         warnings.append(f"Остатки — по снимку {_dmy(last)} минус {sub_tot} шт заказов после него")
     ref_curve = [round(x * (k or 1), 1) for x in curve] if curve else []
+    lag = []
+    if fresh and days_left is not None:
+        # объём кончается заметно позже / раньше остальных — подсказка по цене (сравнение с серединой объёмов)
+        ds = sorted(x["days"] for x in vol_out if x["days"] is not None)
+        mid_d = ds[len(ds) // 2] if ds else None
+        lg = float(rules["plan_lag_days"])
+        for x in vol_out:
+            if mid_d is None or not x["have"]:
+                continue
+            if x["days"] is None or x["days"] - mid_d > lg:
+                lag.append(f"{x['variant']} отстаёт ({'дольше 4 мес.' if x['days'] is None else 'до ' + _dm(x['runout'])}"
+                           f", остальные ≈ {_dm(_date_after(today, mid_d))}) — снизить цену")
+            elif mid_d - x["days"] > lg:
+                lag.append(f"{x['variant']} опережает (кончится {_dm(x['runout'])}, остальные ≈ "
+                           f"{_dm(_date_after(today, mid_d))}) — поднять цену")
+    if fresh:
+        # график: до вчера — кривая образцов × k (если есть), дальше — прогноз по дням до конца партии
+        a0 = (until.date() - s0).days
+        end_n = age + int(math.floor(days_left)) if days_left is not None else age + 30
+        ref_curve = [ref_curve[n] if n < len(ref_curve) else None for n in range(a0)]
+        while len(ref_curve) < a0:
+            ref_curve.append(None)
+        if a0 == age - 1 and a0 >= 0:                 # день данных неполный: факт + досчёт до конца дня
+            ref_curve.append(round(act[a0] + pre, 1))
+        for j in range(0, max(0, end_n - age + 1)):
+            ref_curve.append(round(capped[j], 1) if j < len(capped) else 0.0)
     if sup and sup["lead_all"]:
         lead = {"days": sup["lead_all"][0], "src": "по заявкам"}
         if sup.get("lead_how") == "transit":
@@ -1041,12 +1313,19 @@ def plan_batch(c, shop, key, skus, names, profile, path, clusters, rules, today,
     else:
         lead = {"days": float(rules["lead_time_days"]), "src": "настройка"}
     return {
-        "kind": "batch", "rf": rf, "group": key, "start": start, "start_how": how, "day": age,
+        "kind": "batch", "rf": rf, "group": key, "start": start, "start_how": how, "day": age + 1, "age": age,
+        "data_at": {"orders": until.strftime("%Y-%m-%d %H:%M") if until else None,
+                    "stock": stock_at.strftime("%Y-%m-%d %H:%M") if stock_at else None},
+        "forecast_how": fhow, "mode": mode, "lag": lag,
+        "runout_at": (datetime(today.year, today.month, today.day) + timedelta(days=max(0.0, days_left))).strftime(
+            "%Y-%m-%d %H:%M") if fresh and days_left is not None else None,
+        "bulk": round(sum(fresh["bulk"].values()), 1) if fresh else None,
         "stock": {"now": sum(x["now"] for x in vols.values()), "way": sum(x["way"] for x in vols.values()),
                   "ret": sum(x["ret"] for x in vols.values()), "total": round(total)},
         "sales": {"d3": round(sum(act[-3:]) / 3, 1) if age >= 3 else round(sum(act) / max(1, age), 1),
-                  "d7": round(sum(act[-7:]) / min(7, max(1, age)), 1), "calc": round(rate(0), 1)},
-        "rate": rate(0), "days_left": days_left, "volumes": vol_out,
+                  "d7": round(sum(act[-7:]) / min(7, max(1, age)), 1),
+                  "calc": round(sum(vrate.values()) if vrate else rate(0), 1)},
+        "rate": sum(vrate.values()) if vrate else rate(0), "days_left": days_left, "volumes": vol_out,
         "first": {"what": first["variant"], "days": first["days"], "date": first["runout"]} if first else None,
         "sold": round(sold), "sold_pct": round(sold / batch_size * 100, 1) if batch_size else None,
         "pct_dates": pct_dates, "pct_passed": sorted(set(pct_passed)), "k": round(k, 2) if k else None, "refs": ref_keys, "share_src": share_src,
@@ -1054,7 +1333,7 @@ def plan_batch(c, shop, key, skus, names, profile, path, clusters, rules, today,
         if size_next else None,
         "history": sorted(hist.items())[-30:], "lead": lead,
         "inbound_ozon": inbound_of(sup, set(G["skus"]), way_cl, clusters),
-        "forecast_fn": lambda j: capped[j] if j < len(capped) else 0.0,
+        "forecast_fn": lambda j: (capped[j] if j < len(capped) else 0.0) + (pre if j == 0 else 0.0),
         "lost_fn": lambda j: max(0.0, rate(j) - (capped[j] if j < len(capped) else 0.0)),
     }
 
@@ -1187,11 +1466,13 @@ def _finish(it, rules, today, manual, inbound, sup=None):
         it["lost"] = {"units": round(units), "rub": round(units * it["price_rub"]) if it.get("price_rub") else None}
     # прогноз остатка по дням (для графика и календаря)
     fc, left, j = [], float(it["stock"]["total"]), 0
-    while left > 0 and j < 90:
+    stop = it["runout"] if it["kind"] == "batch" and it.get("mode") else None   # партия: график — до её конца
+    while left > 0 and j < 90 and (not stop or _iso(today + timedelta(days=j)) <= stop):
         fc.append([_iso(today + timedelta(days=j)), round(left)])
         left -= rate(j)
         j += 1
-    fc.append([_iso(today + timedelta(days=j)), 0])
+    if not stop or left <= 0:
+        fc.append([_iso(today + timedelta(days=j)), 0])
     it["forecast"] = fc
     # подсказки
     hints = []
@@ -1202,6 +1483,7 @@ def _finish(it, rules, today, manual, inbound, sup=None):
         if gap and it.get("first"):
             hints.append(f"Растянуть мягко: поднять цену одного объёма ~5% (начать с {it['first']['what']} — кончится "
                          f"первым), снизить ставки кликов (рекламу не выключать) — или ускорить следующую партию")
+        hints += it.get("lag") or []
         hints += ["Правило: следующую партию запускать при 70–80% проданного текущей (обычно д9–11)",
                   "Правило: партию не растягивать дальше ~14-го дня от старта",
                   f"Правило: меньше {rules['plan_low_units']} шт объёма на всех складах — карточка проседает в поиске"]
@@ -1235,6 +1517,7 @@ def shop_plan(profile, clusters=None, manual=None, inbound=None, today=None, pat
                 (shop,))]
         clusters = [{"id": str(x["id"]), "name": x["name"]} for x in clusters if x.get("id")]
         stale = bool(last) and (today - date.fromisoformat(last)).days >= 2
+        dts = data_times(c, shop)
         if stale:
             warnings.append(f"Остатки устарели: последний снимок {_dmy(last)} — прогноз от него минус продажи после")
         if not last:
@@ -1392,7 +1675,7 @@ def shop_plan(profile, clusters=None, manual=None, inbound=None, today=None, pat
                                and gfirst.get(k, "") < gfirst.get(key, "")]}
             w = []
             it = plan_batch(c, shop, key, ss, G_names, profile, path, clusters, rules, today, last, stale, w, starts,
-                            sup, light=newest.get(ln) != key, pb=pb)
+                            sup, light=newest.get(ln) != key, pb=pb, data=dts)
             if it and it["stock"]["total"] <= 0 and sold_after_snapshot(c, shop, ss, last) > 0:
                 # по снимку 0, а после снимка товар заказывают со склада — снимок неполный (обрыв сбора остатков)
                 w.append("По снимку остатков " + (_dmy(last) if last else "—") + " — 0 шт, но после снимка товар "
@@ -1458,7 +1741,9 @@ def shop_plan(profile, clusters=None, manual=None, inbound=None, today=None, pat
                                                                               if k.startswith("plan_") or k in (
                                                                                   "lead_time_days", "returns_factor")},
             "items": items, "lines": lines, "hidden": sorted(hidden, key=lambda x: (not x["manual"], x["title"])),
-            "supply_cut": cut, "supply_months": months, "warnings": warnings, "top": top, "supply_orders": sup is not None,
+            "supply_cut": cut, "supply_months": months, "warnings": warnings,
+            "data_at": {"orders": dts[0].strftime("%Y-%m-%d %H:%M") if dts[0] else None,
+                        "stock": dts[1].strftime("%Y-%m-%d %H:%M") if dts[1] else None, "stock_day": last}, "top": top, "supply_orders": sup is not None,
             "lead_all": sup["lead_all"] if sup else None}
 
 
