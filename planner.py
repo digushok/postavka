@@ -189,3 +189,46 @@ def group_boxes(boxes_by_city, products, city_order, city_names=None):
 
 def chunks(lst, size=MAX_BOXES_PER_REQUEST):
     return [lst[i:i + size] for i in range(0, len(lst), size)]
+
+
+# Название партии (5.4.0): «категория товаров + дата создания», например «Карты памяти 21.12.2026».
+# Вручную вписанное («Переименовать») — главнее; пустое — снова такое.
+EXTRA_CATS = ((r"повербанк|power\s?bank|внешн\w* аккумулятор|\bpb\b", "Повербанки"),
+              (r"геймпад|джойстик|gamepad", "Геймпады"), (r"видеоняня|радионяня|няня", "Видеоняни"),
+              (r"регистратор", "Видеорегистраторы"), (r"камер", "Камеры"))
+
+
+def item_category(name, cats=None, sku=None):
+    """Категория товара для названия партии: по названию, иначе тип Озона из «Статистики Ozon», иначе None."""
+    import newbatch as NB
+    k = NB.kind_of(name)
+    if k:
+        return NB.KINDS[k].capitalize()
+    n = str(name or "").lower().replace("ё", "е")
+    for rx, cat in EXTRA_CATS:
+        if re.search(rx, n):
+            return cat
+    return (cats or {}).get(str(sku)) if sku is not None else None
+
+
+def batch_category(products, cats=None, kind=None):
+    """Категория партии по её товарам: одна — «Карты памяти», две — «Карты памяти и флешки», больше — «Разные товары»."""
+    import newbatch as NB
+    found = []
+    for x in products or []:
+        c = item_category(x.get("name"), cats, x.get("sku")) or item_category(x.get("short"))
+        if c and c not in found:
+            found.append(c)
+    if not found and kind in NB.KINDS:
+        found = [NB.KINDS[kind].capitalize()]
+    if not found:
+        return "Товары"
+    if len(found) == 1:
+        return found[0]
+    if len(found) == 2:
+        return found[0] + " и " + found[1][:1].lower() + found[1][1:]
+    return "Разные товары"
+
+
+def auto_title(products, created, cats=None, kind=None):
+    return f"{batch_category(products, cats, kind)} {str(created or '').split(' ')[0]}".strip()

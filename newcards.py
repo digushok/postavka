@@ -23,6 +23,7 @@ import traceback
 import urllib.error
 import urllib.request
 
+import planner as P
 import storage as ST
 import worker as W
 from ozon_api import OzonError
@@ -96,8 +97,18 @@ def _log(rec, msg):
 def view(rec):
     """Для страницы: без тела формы."""
     out = {k: rec.get(k) for k in ("id", "created", "title", "state", "error", "items", "batch_id", "log", "group",
-                                   "model", "checks", "next_check")}
+                                   "model", "checks", "next_check", "demo")}
     out["state_text"] = STATES.get(rec["state"], rec["state"])
+    body = rec.get("body") or {}
+    out["name"] = P.auto_title(body.get("products"), rec.get("created"), kind=rec.get("kind"))
+    try:                                         # для строки в списке партий — как у обычной партии
+        order = [str(c.get("cluster_id")) for c in body.get("cities") or [] if c.get("cluster_id")]
+        matrix = {str(k): {str(s): int(q or 0) for s, q in (v or {}).items()} for k, v in (body.get("matrix") or {}).items()}
+        boxes = P.build_boxes(matrix, body.get("products") or [], order, body.get("layouts") or {})
+        out["cities"] = len([c for c in order if any(q > 0 for q in matrix.get(c, {}).values())])
+        out["boxes"] = sum(len(v) for v in boxes.values())
+    except Exception:                            # noqa: BLE001 — только для показа
+        out["cities"], out["boxes"] = len(body.get("cities") or []), None
     return out
 
 

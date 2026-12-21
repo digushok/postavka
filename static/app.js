@@ -1129,41 +1129,54 @@ async function loadBatches() {
   $("#batchView").classList.add("hidden"); $("#batchList").classList.remove("hidden");
   try {
     const [r, nc] = await Promise.all([api("/api/batches"), api("/api/newcards/list").catch(() => ({ items: [] }))]);
-    $("#batchList").innerHTML = `<div class="page-h"><h1>Партии поставок</h1></div>` + ncHtml(nc.items) + (r.batches.length ? `<div class="blist">` +
-      r.batches.map((b) => `<div class="bitem" data-id="${esc(b.id)}">
-        <div><div class="t">${esc(b.title || b.created)}</div><div class="m">${b.demo ? "демо · " : ""}${b.title ? esc(b.created) : `партия ${esc(b.id)}`}</div></div>
-        <div>${b.phase === "cancelling" || b.phase === "cancelled" ? tag(PHASE, b.phase) : b.running ? '<span class="chip run">выполняется</span>' : tag(PHASE, b.phase)}</div>
-        <div><div class="t">${b.done}/${b.cities}</div><div class="m">поставок готово</div></div>
-        <div><div class="t">${fmt(b.boxes)}</div><div class="m">коробок</div></div>
-        <div><div class="t">${shortSlots(b.slot)}</div><div class="m">таймслот</div></div>
-        <div>${b.labels ? `<div class="t ${b.labels_done === b.labels ? "good" : ""}">${b.labels_done === b.labels ? "✓ " : ""}${b.labels_done}/${b.labels}</div><div class="m">этикетки наклеены</div>` : ""}</div>
-        <div class="arrow">›</div></div>`).join("") + "</div>"
+    // партии с новыми карточками — такие же строки, как обычные; пока поставки нет — строка записи «Новые карточки»
+    const rows = [...r.batches.map((b) => ({ id: b.id, html: batchRow(b) })), ...ncRows(nc.items).map((x) => ({ id: x.id, html: ncRow(x) }))]
+      .sort((a, b) => (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
+    $("#batchList").innerHTML = `<div class="page-h"><h1>Партии поставок</h1></div>` + (rows.length ? `<div class="blist">` + rows.map((x) => x.html).join("") + "</div>"
       : `<div class="card"><div class="empty-state">Пока нет созданных партий. Создайте первую во вкладке «Новая поставка».</div></div>`);
-    $$("#batchList [data-id]").forEach((a) => (a.onclick = () => showBatch(a.dataset.id)));
+    $$("#batchList [data-ncrow]").forEach((a) => (a.onclick = (e) => { if (!e.target.closest(".nc-more")) a.classList.toggle("open"); }));
+    $$("#batchList [data-id]").forEach((a) => (a.onclick = (e) => { e.preventDefault(); e.stopPropagation(); showBatch(a.dataset.id); }));
   } catch (e) { $("#batchList").innerHTML = `<div class="banner err">${esc(e.message)}</div>`; }
 }
 // «Создать карточки и поставку» (4.2.0): карточки в «Характеристиках» → модерация Озона → поставка
 const NC_CHIP = { creating: "run", moderation: "run", supply: "run", declined: "err", done: "ok", error: "err", cancelled: "" };
 const NC_IT = { moderation: ["run", "на модерации"], ok: ["ok", "прошла"], declined: ["err", "отклонена"] };
 let ncTimer = null;
-function ncHtml(items) {
+// строка партии в списке; название — «категория + дата» (или вписанное вручную, 5.4.0)
+const batchRow = (b) => `<div class="bitem" data-id="${esc(b.id)}">
+  <div><div class="t">${esc(b.name || b.title || b.created)}</div><div class="m">${b.demo ? "демо · " : ""}создана ${esc(b.created)}</div></div>
+  <div>${b.phase === "cancelling" || b.phase === "cancelled" ? tag(PHASE, b.phase) : b.running ? '<span class="chip run">выполняется</span>' : tag(PHASE, b.phase)}</div>
+  <div><div class="t">${b.done}/${b.cities}</div><div class="m">поставок готово</div></div>
+  <div><div class="t">${fmt(b.boxes)}</div><div class="m">коробок</div></div>
+  <div><div class="t">${shortSlots(b.slot)}</div><div class="m">таймслот</div></div>
+  <div>${b.labels ? `<div class="t ${b.labels_done === b.labels ? "good" : ""}">${b.labels_done === b.labels ? "✓ " : ""}${b.labels_done}/${b.labels}</div><div class="m">этикетки наклеены</div>` : ""}</div>
+  <div class="arrow">›</div></div>`;
+// записи «Создать карточки и поставку», у которых поставки ещё нет (создана — в списке её партия, как у всех)
+function ncRows(items) {
   clearTimeout(ncTimer);
   const live = items.filter((x) => ["creating", "moderation", "supply", "declined"].includes(x.state));
-  const recent = items.filter((x) => !live.includes(x)).slice(0, 3);
-  if (!live.length && !recent.length) return "";
+  const recent = items.filter((x) => !live.includes(x) && !x.batch_id && x.state !== "done").slice(0, 3);
   if (live.some((x) => x.state !== "declined")) ncTimer = setTimeout(() => { if (!openBatch && !$("#batchList").classList.contains("hidden")) loadBatches(); }, 30000);
-  const one = (x) => `<div class="card nc" data-nc="${esc(x.id)}">
-    <div class="bhead"><h2>Новые карточки → поставка${x.title ? " · " + esc(x.title) : ""}</h2><span class="chip ${NC_CHIP[x.state] || ""}">${esc(x.state_text)}</span></div>
-    <div class="muted small">${esc(x.created)}${x.group ? ` · группа «${esc(x.group)}»` : ""}${x.checks ? ` · проверок в Озоне: ${x.checks}` : ""}${x.batch_id ? ` · <a href="#" data-id="${esc(x.batch_id)}">открыть партию ${esc(x.batch_id)}</a>` : ""}</div>
+  return [...live, ...recent];
+}
+const ncRow = (x) => `<div class="bitem nc${["declined", "error"].includes(x.state) ? " open" : ""}" data-nc="${esc(x.id)}" data-ncrow="1">
+  <div><div class="t">${esc(x.name || x.title || x.created)}</div><div class="m">${x.demo ? "демо · " : ""}создана ${esc(x.created)}</div></div>
+  <div><span class="chip ${NC_CHIP[x.state] || ""}">${esc(x.state_text)}</span></div>
+  <div><div class="t">0/${x.cities ?? "—"}</div><div class="m">поставок готово</div></div>
+  <div><div class="t">${x.boxes == null ? "—" : fmt(x.boxes)}</div><div class="m">коробок</div></div>
+  <div><div class="t">—</div><div class="m">таймслот</div></div>
+  <div></div>
+  <div class="arrow">›</div>
+  <div class="nc-more">
+    <div class="muted small">Новые карточки${x.group ? ` · группа «${esc(x.group)}»` : ""}${x.checks ? ` · проверок в Озоне: ${x.checks}` : ""}</div>
     ${x.error ? `<div class="banner ${x.state === "declined" ? "warn" : "err"}">${esc(x.error)}</div>` : ""}
     ${Object.keys(x.items || {}).length ? `<table class="grid" style="margin-top:8px"><tbody>${Object.entries(x.items).map(([v, it]) => `<tr><td data-l="Объём"><b>${esc(v)}</b></td><td data-l="Артикул">${esc(it.offer_id)}</td><td data-l="SKU">${esc(it.sku || "—")}</td><td data-l="Статус"><span class="chip ${(NC_IT[it.status] || [""])[0]}">${(NC_IT[it.status] || ["", it.status])[1]}</span>${it.error ? `<div class="err-text">${esc(it.error)}</div>` : ""}</td></tr>`).join("")}</tbody></table>` : ""}
     <div class="actions" style="margin-top:8px">${x.state === "moderation" ? '<button class="btn soft sm" data-nca="check">Проверить сейчас</button>' : ""}${x.state === "declined" ? '<button class="btn primary sm" data-nca="skip">Создать поставку без отклонённых</button>' : ""}${x.state === "error" && !Object.keys(x.items || {}).length ? '<button class="btn primary sm" data-nca="retry">Повторить</button>' : ""}${["creating", "moderation", "declined", "error"].includes(x.state) ? '<button class="btn ghost sm" data-nca="cancel">Отменить</button>' : ""}</div>
-    ${x.log && x.log.length ? `<details class="small muted"><summary>Ход</summary>${x.log.map(esc).join("<br>")}</details>` : ""}</div>`;
-  return live.map(one).join("") + recent.map(one).join("");
-}
+    ${x.log && x.log.length ? `<details class="small muted"><summary>Ход</summary>${x.log.map(esc).join("<br>")}</details>` : ""}</div></div>`;
 document.addEventListener("click", async (e) => {
   const b = e.target.closest("[data-nca]");
   if (!b) return;
+  e.stopPropagation();
   const id = b.closest("[data-nc]").dataset.nc, act = b.dataset.nca;
   if (act === "cancel" && !(await confirmBox("<h3>Отменить?</h3><p>Поставка не создастся. Карточки в Озоне останутся — убрать их можно в «Характеристиках Ozon»: журнал → «Откатить».</p>", "Отменить"))) return;
   b.disabled = true;
@@ -1202,7 +1215,7 @@ function renderBatch(b) {
   const pref = b.slot_pref || {};
   const slotText = b.chosen_slot_human || (b.mode === "auto" ? `желаемо ${dmy(pref.date || pref.date_from)} ${pref.time || pref.time_from || ""}` : b.mode === "none" ? "без таймслота" : "выбор из списка");
   let h = `<a class="back" id="backList">← Все партии</a>
-    <div class="card"><div class="bhead"><h2>${b.title ? `${esc(b.title)} <span class="muted small bdate">от ${esc(b.created)}</span>` : `Партия от ${esc(b.created)}`}</h2><button class="icon-sm-plain" id="bRename" title="Переименовать партию" aria-label="Переименовать партию"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></button>${busy && b.phase !== "cancelling" ? '<span class="chip run">выполняется</span>' : tag(PHASE, b.phase)}${b.demo ? '<span class="chip plain">демо</span>' : ""}
+    <div class="card"><div class="bhead"><h2>${esc(b.name || b.title || `Партия от ${b.created}`)} <span class="muted small bdate">создана ${esc(b.created)}</span></h2><button class="icon-sm-plain" id="bRename" title="Переименовать партию" aria-label="Переименовать партию"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></button>${busy && b.phase !== "cancelling" ? '<span class="chip run">выполняется</span>' : tag(PHASE, b.phase)}${b.demo ? '<span class="chip plain">демо</span>' : ""}
     <div class="actions">
       ${b.running && b.phase !== "cancelling" ? '<button class="btn" id="bStop">Остановить</button>' : ""}
       ${!busy && noSlot.length && b.phase !== "cancelled" ? `<button class="btn primary" id="bFillSlots" title="Поставить таймслот всем заявкам этой партии, у которых его нет — так же, как при создании: по желаемому дню и времени или один слот из списка">Заполнить таймслоты (${new Set(noSlot.map((s) => String(s.order_id))).size})</button>` : ""}
@@ -1335,7 +1348,7 @@ function renderBatch(b) {
   };
   $("#bRename").onclick = async () => {
     promptBox._v = b.title || "";
-    const ok = await confirmBox(`<h3>Название партии</h3><input id="promptIn" maxlength="120" placeholder="Например: Карты памяти, неделя 48" value="${esc(b.title || "")}"><p class="muted small">Пустое название — снова «Партия от ${esc(b.created)}».</p>`, "Сохранить");
+    const ok = await confirmBox(`<h3>Название партии</h3><input id="promptIn" maxlength="120" placeholder="${esc(b.auto_name || "")}" value="${esc(b.title || "")}"><p class="muted small">Пустое название — снова «${esc(b.auto_name || "")}» (категория товаров и дата создания).</p>`, "Сохранить");
     const title = (promptBox._v || "").trim(); promptBox._v = "";
     if (!ok) return;
     try { await api("/api/batch/rename", { id: b.id, title }); } catch (e) { toast(e.message, true); }
@@ -2348,7 +2361,7 @@ async function renderLogs() {
   box.innerHTML = `<div class="muted">Загружаю…</div>`;
   try {
     const list = ((await api("/api/batches")).batches || []).filter((b) => b.api_log).slice(0, 30);
-    box.innerHTML = list.length ? list.map((b) => `<div class="shop-row"><div><b>${esc(b.title || `Партия от ${b.created}`)}</b><div class="muted small">${b.title ? esc(b.created) : ""}${b.demo ? (b.title ? " · " : "") + "демо" : ""}</div></div><div class="acts"><a class="link" href="/files/${encodeURIComponent(b.id)}/api.log${shopQ()}" download>Скачать api.log</a></div></div>`).join("")
+    box.innerHTML = list.length ? list.map((b) => `<div class="shop-row"><div><b>${esc(b.name || b.title || `Партия от ${b.created}`)}</b><div class="muted small">${esc(b.created)}${b.demo ? " · демо" : ""}</div></div><div class="acts"><a class="link" href="/files/${encodeURIComponent(b.id)}/api.log${shopQ()}" download>Скачать api.log</a></div></div>`).join("")
       : `<div class="muted">Журналов пока нет — они появляются после создания партии.</div>`;
   } catch (e) { box.innerHTML = `<div class="err-text">${esc(e.message)}</div>`; }
 }

@@ -353,6 +353,7 @@ def load_batch(pid, bid):
         t = _read(os.path.join(batch_dir(pid, bid), "title.json"), None)
         if b is not None and isinstance(t, dict):
             b["title"] = t.get("title") or ""
+            b["renamed"] = True                 # название вписано вручную («Переименовать»)
         return b
 
 

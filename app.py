@@ -398,6 +398,30 @@ def api_plan(b):
             "boxes": {k: len(v) for k, v in boxes.items()}}
 
 
+def _db_cats(skus):
+    """Типы товаров Озона из «Статистики Ozon» для SKU, которых не понять по названию; нет базы — {}."""
+    try:
+        import demand as DM
+        p = ST.get_profile()
+        path = DM.db_path(p)
+        shop, _ = DM.pick_shop(path, p)
+        c = DM.connect(path)
+        try:
+            cats = DM._cat_rows(c, shop)
+        finally:
+            c.close()
+        return {s: cats[s] for s in skus if s in cats}
+    except Exception:                                   # noqa: BLE001 — название партии не важнее создания
+        return {}
+
+
+def batch_name(b):
+    """Как партия называется в списке и в карточке."""
+    if b.get("renamed") and b.get("title"):
+        return b["title"]
+    return b.get("auto_title") or P.auto_title(b.get("products"), b.get("created"))
+
+
 def api_batch_create(b):
     p = ST.get_profile()
     products = []
@@ -452,8 +476,11 @@ def api_batch_create(b):
         raise OzonError("Один и тот же кластер выбран для двух городов")
     bid = ST.new_batch_id()
     names = {s["cluster_id"]: s["name"] for s in shipments}
+    created = time.strftime("%d.%m.%Y %H:%M")
+    unknown = [x["sku"] for x in products if not (P.item_category(x["name"]) or P.item_category(x["short"]))]
     batch = {
-        "id": bid, "created": time.strftime("%d.%m.%Y %H:%M"), "title": b.get("title") or "",
+        "id": bid, "created": created, "title": "",
+        "auto_title": P.auto_title(products, created, _db_cats(unknown) if unknown else None),
         "mode": b.get("mode", "manual"), "slot_pref": b.get("slot_pref"), "multi": bool(b.get("multi")),
         "dropoff": b.get("dropoff") or p["dropoff"],
         "pass": b.get("pass") if b.get("pass") is not None else p.get("pass"),
@@ -481,6 +508,9 @@ def _batch_view(pid, b):
                           for s in b["shipments"]]
     b["labels_done"] = ST.load_labels_done(pid, b["id"])
     b["barcodes"] = _barcodes_view(pid, b)
+    b["name"], b["auto_name"] = batch_name(b), b.get("auto_title") or P.auto_title(b.get("products"), b.get("created"))
+    if not b.get("renamed"):
+        b["title"] = ""
     return b
 
 
@@ -491,7 +521,8 @@ def api_batches(_):
         ships = b["shipments"]
         if all(s.get("cancelled") for s in ships):      # отменённая партия — показываем её состав
             ships = [dict(s, cancelled=False) for s in ships]
-        out.append({"id": b["id"], "created": b["created"], "title": b.get("title"), "phase": b["phase"],
+        out.append({"id": b["id"], "created": b["created"], "title": b.get("title") if b.get("renamed") else "",
+                    "name": batch_name(b), "phase": b["phase"],
                     "cities": len([s for s in ships if not s.get("cancelled")]),
                     "boxes": sum(len(s["boxes"]) for s in ships if not s.get("cancelled")),
                     "done": len([s for s in ships if s["status"] == "done"]),
@@ -906,7 +937,7 @@ def _plan_inbound(pid, today):
             for sku, q in (s.get("items") or {}).items():
                 if int(q or 0) > 0:
                     out.append({"date": day, "sku": str(sku), "qty": int(q), "what": s.get("name") or "",
-                                "batch": bt.get("title") or bt["id"], "order_id": s.get("order_id"),
+                                "batch": batch_name(bt), "order_id": s.get("order_id"),
                                 "cluster_id": s.get("cluster_id")})
     return out
 
@@ -1738,7 +1769,7 @@ def api_batch_rename(b):
         raise OzonError("Нет такой партии")
     title = re.sub(r"\s+", " ", str(b.get("title") or "")).strip()[:120]
     ST.rename_batch(pid, b["id"], title)
-    return {"title": title}
+    return {"title": title, "name": batch_name(ST.load_batch(pid, b["id"]))}
 
 
 def cargo_file(bid, sku):
@@ -1941,7 +1972,7 @@ class H(BaseHTTPRequestHandler):
             if full.endswith(".log"):           # журнал запросов к Озону — скачивается файлом
                 ctype = "text/plain"
                 b = ST.load_batch(ST.get_profile()["id"], bid) or {}
-                name = re.sub(r'[\\/:*?"<>|]+', " ", f"api {b.get('title') or 'партия ' + str(b.get('created') or bid)}.log")
+                name = re.sub(r'[\\/:*?"<>|]+', " ", f"api {batch_name(b)}.log")
                 extra = {"Content-Disposition": f"attachment; filename=\"api.log\"; filename*=UTF-8''{urllib.parse.quote(name)}"}
             else:
                 ctype = mimetypes.guess_type(full)[0] or "application/octet-stream"
