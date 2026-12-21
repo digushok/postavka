@@ -40,11 +40,19 @@ def test_sold_and_left_on_19_12():
 
 
 def test_batch_runs_out_not_26():
-    """2. Партия кончится к 24–25.12, а не 26.12. По темпам пользователя 512 ГБ и 128 ГБ (вместе 45% спроса) кончатся
-    вечером 23.12 — по правилу «кончившиеся объёмы ≥ 40% спроса» это конец партии; допускаем вечер 23.12."""
+    """2. Партия кончится, когда продано plan_next_batch_pct % (5.3.0): при 75% — 21.12; 75% уже пройдено — по
+    объёмам (кончились 40% спроса): 512 ГБ и 128 ГБ вечером 23.12, не 26.12."""
     it, _r, _ = _plan()
+    assert it["runout"] == it["pct_dates"][75] == "2026-12-21" and it["end_how"] == "продано 75%"
+    global PROF
+    old = PROF
+    PROF = dict(old, calc_rules={"plan_next_batch_pct": 50})          # 51% уже продано
+    try:
+        it, _r, _ = _plan()
+    finally:
+        PROF = old
+    assert "уже продано" in it["end_how"]
     assert "2026-12-23 12:00" <= it["runout_at"] <= "2026-12-25 23:59"
-    assert it["runout"] < "2026-12-26"
 
 
 def test_volume_dates():
@@ -157,7 +165,7 @@ def test_end_by_sold_pct():
     global PROF
     base, _r, _ = _plan()
     old = PROF
-    PROF = dict(old, calc_rules={"plan_end_pct": 99, "plan_next_batch_pct": 99})
+    PROF = dict(old, calc_rules={"plan_next_batch_pct": 99})
     try:
         it, _r, _ = _plan()
     finally:

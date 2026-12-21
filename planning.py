@@ -1304,7 +1304,7 @@ def plan_batch(c, shop, key, skus, names, profile, path, clusters, rules, today,
         jj = next((i for i, a in enumerate(cum) if sold + a >= tgt), None)
         pct_dates[pc] = _iso(today + timedelta(days=jj)) if jj is not None else None
     # «кончится» по проценту проданного (plan_end_pct), если задан и ещё не пройден: день и час, когда продано столько %
-    end_pc, end_how = float(rules.get("plan_end_pct") or 0), None
+    end_pc, end_how = float(rules["plan_next_batch_pct"]), None
     if end_pc > 0 and batch_size:
         tgt = batch_size * end_pc / 100
         if sold < tgt:
@@ -1316,6 +1316,8 @@ def plan_batch(c, shop, key, skus, names, profile, path, clusters, rules, today,
             else:
                 days_left = None
             end_how = f"продано {_num(end_pc)}%"
+        else:
+            end_how = f"{_num(end_pc)}% уже продано — по объёмам"
     with_days = [x for x in vol_out if x["days"] is not None]
     first = min(with_days, key=lambda x: x["days"]) if with_days else None
     sinks = [x["variant"] for x in vol_out if x["sinks"]]

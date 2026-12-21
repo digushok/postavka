@@ -151,9 +151,9 @@ def test_batch_sd6_runs_out_64_first_gap_to_7sd():
     assert it["kind"] == "batch" and it["day"] == 7 and it["start"] == "2026-12-03"      # 03.12 = д1
     assert it["stock"]["total"] == round(1482 + 180 * 0.45)
     assert 450 <= it["sales"]["calc"] <= 600                      # ~540 шт/день и падает
-    assert it["runout"] in ("2026-12-11", "2026-12-12")
+    assert it["runout"] == it["pct_dates"][75] == "2026-12-09"     # партия кончилась = 75% продано (5.3.0)
     assert it["first"]["what"] == "64 ГБ" and it["first"]["date"] <= "2026-12-11"
-    assert it["status"] == "red" and 2 <= it["gap"] <= 4
+    assert it["status"] == "red" and it["gap"] == 6
     assert any("Растянуть" in h and "64 ГБ" in h for h in it["hints"])
     assert it["lost"]["units"] > 0
     assert it["sold_pct"] > 60 and it["pct_dates"][90]
@@ -289,9 +289,8 @@ def test_batch_order_by_from_75_pct_on_day2():
         it = plan(dict(PROF, name="birshop", ozon_data_shop="birshop"), RB.CL, today=T, path=path)["items"][0]
     assert it["day"] == 3                                        # старт 03.12 = д1, 05.12 = д3
     p75 = it["pct_dates"][75]
-    assert p75 < it["runout"] and it["order_by"] == PL._add(p75, -9)
-    assert 2 <= PL._days_between(it["order_by"], PL._add(it["runout"], -9)) <= 4
-    assert "75%" in it["pct_note"]
+    assert p75 == it["runout"] and it["order_by"] == PL._add(p75, -9)     # кончилась = 75% продано (5.3.0)
+    assert it["end_how"] == "продано 75%"
 
 
 def test_batch_sold_without_cancelled():

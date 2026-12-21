@@ -99,7 +99,7 @@
   (orders ≥ 3). Партия в продаже (5.1.0): `recent_rates` — темп объёмов за `plan_recent_hours` (48) ч по часам суток,
   вес «платит» ±10%, опт (`plan_bulk_units`) — в расход, не в доли; цены менялись (`plan_price_change_pct`) — `mode` flat,
   иначе curve/decay; симуляция по часам от `data_times` (заказы до / остатки на, `data_at`), `lag` — «отстаёт/опережает»;
-  `day` = age + 1 (старт = д1), `age` — от старта. Фикстура `RB.SD7_REAL`/`build_sd7`, тесты `tests/test_plan_sd7.py`.
+  конец партии = дата `plan_next_batch_pct` % проданного (5.3.0, пройдено — по объёмам), `day` = age + 1 (старт = д1), `age` — от старта. Фикстура `RB.SD7_REAL`/`build_sd7`, тесты `tests/test_plan_sd7.py`.
   Линейки (3.7.0): ровно `LINES` Микро/Юсб/ПБ; группа в линейке — `group_line`: выбор `plan_lines`
   ({группа: micro|usb|pb|""}) или шаблон `plan_line_rules` (по умолчанию `DEFAULT_LINE_RULES`), подсказка
   `guess_line` (само не включает); настройки — `line_settings`, `/api/plan/lines(/save)`, `loadLineSet`. Текущая партия
