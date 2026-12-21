@@ -15,6 +15,7 @@ import sqlite3
 from datetime import date, datetime, timedelta, timezone
 
 import demand as DM
+import progress as PR
 import newbatch as NB
 
 BIG_CLUSTER = 0.10          # «крупный» кластер — от 10% спроса товара
@@ -1911,7 +1912,8 @@ def line_settings(profile, path=None):
             if NB._has_table(c, "sku_groups") else []
         last = stock_dates(c, shop)
         rows = []
-        for g in gl:
+        for n, g in enumerate(gl):
+            PR.report(n, len(gl), "группа " + g["key"])
             auto = line_by_rule(g["key"], rules)
             line = group_line(g["key"], rules, man)
             guess = guess_line(g.get("all_names") or [])

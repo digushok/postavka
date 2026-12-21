@@ -676,7 +676,8 @@ def api_batch_add_supply(b):
     if not numbers:
         raise OzonError("Введите номер заявки или поставки")
     added, errors = [], []
-    for num in numbers:
+    for i, num in enumerate(numbers):
+        PR.report(i, len(numbers), f"ищу {num} у Озона")
         try:
             ships, info = W.fetch_import(pid, b["id"], num, bt)
         except OzonError as e:
@@ -1038,7 +1039,7 @@ def _plan_job(pids, why):
             again = dict(PLAN_AGAIN)
             PLAN_AGAIN.clear()
             if again:
-                PLAN_JOB.update(done=0.0, profiles=list(again), what="", error=None,
+                PLAN_JOB.update(done=0.0, profiles=list(again), what="", error=None, t0=time.time(),
                                 started=_msk_now().strftime("%Y-%m-%d %H:%M"), finished=None)
             else:
                 PLAN_JOB.update(running=False, finished=_msk_now().strftime("%Y-%m-%d %H:%M"))
@@ -1057,7 +1058,7 @@ def start_plan_job(pids, why, queue=True):
             for pid in (pids if queue else []):
                 PLAN_AGAIN.setdefault(pid, why)
             return False
-        PLAN_JOB.update(running=True, done=0.0, profiles=list(pids), what="", error=None,
+        PLAN_JOB.update(running=True, done=0.0, profiles=list(pids), what="", error=None, t0=time.time(),
                         started=_msk_now().strftime("%Y-%m-%d %H:%M"), finished=None)
     threading.Thread(target=_plan_job, args=(list(pids), why), daemon=True, name="plan").start()
     return True
@@ -1095,7 +1096,8 @@ def start_plan_watch(every=60):
 
 
 def _plan_status():
-    return dict(PLAN_JOB, done=round(PLAN_JOB["done"] * 100), times=list(PLAN_TIMES))
+    el = time.time() - PLAN_JOB["t0"] if PLAN_JOB.get("running") and PLAN_JOB.get("t0") else None
+    return dict(PLAN_JOB, done=round(PLAN_JOB["done"] * 100, 1), elapsed=el, times=list(PLAN_TIMES))
 
 
 def api_plan_overview(b):
@@ -1507,7 +1509,9 @@ def db_recent_cards(limit=400):
 JOBABLE = {"/api/demand/plan": "Расчёт по спросу", "/api/demand/newplan": "Расчёт новой партии",
            "/api/demand/recommend": "Рекомендации по спросу", "/api/products/find_new": "Поиск SKU в Озоне",
            "/api/products/latest_kind": "Последние карточки в Озоне", "/api/batch/recommend": "Рекомендация кластера",
-           "/api/demand/groups": "Группы SKU из «Статистики Ozon»"}
+           "/api/demand/groups": "Группы SKU из «Статистики Ozon»", "/api/batch/add_supply": "Поставки из Озона",
+           "/api/batch/check_labels": "Проверка этикеток", "/api/plan/lines": "Линейки из «Статистики Ozon»",
+           "/api/legacy/find": "Поиск старых настроек"}
 
 
 def api_job_status(b):
@@ -1634,7 +1638,9 @@ def api_batch_check_labels(b):
         raise OzonError("Дождитесь окончания создания поставок")
     r = W.Run(pid, b["id"], threading.Event())
     try:
+        PR.report(0, 1, "собираю файлы этикеток")
         r.rebuild_outputs()
+        PR.report(7, 10, "проверяю каждую этикетку")
         chk = L.verify_outputs(r.batch, r.dir)
         r.batch["labels_check"] = chk
         r.log(("Проверка этикеток: " if chk["ok"] else "Проверка этикеток не пройдена: ") + chk["summary"],

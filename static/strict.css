@@ -89,8 +89,8 @@ input[type=checkbox], input[type=radio] { accent-color: var(--ink); }
 .slotday { background: #fafafb; border: 1px solid var(--line); }
 .slot { border: 1px solid var(--line); }
 .slot.sel { background: var(--ink); border-color: var(--ink); box-shadow: none; }
-.progress { height: 6px; }
-.progress i, .pl-prog i { background: var(--accent); }
+
+.pl-prog i { background: var(--accent); }
 .list .it { background: #fafafb; border: 1px solid var(--line); }
 .shop-row { background: #fafafb; border: 1px solid var(--line); }
 .pl-step { background: #f7f7f8; border-radius: 6px; }
