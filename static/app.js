@@ -26,6 +26,34 @@ async function api(path, body) {
   if (!r.ok) throw new Error(js.error || `Ошибка ${r.status}`);
   return js;
 }
+// ===== Единая шкала прогресса — одинаковая во всех программах Ozon (стили .pg в style.css) =====
+// pgHtml({title, text, pct, elapsed, left, note, state, flat, stop}): pct — 0…100 или null (неизвестно: бегущая полоса);
+// elapsed/left — секунды; state — "ok" | "err"; note — строка под полосой вместо «прошло…»; stop — HTML ссылки «Остановить».
+const pgClock = (s) => { s = Math.max(0, Math.round(s || 0)); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, x = s % 60; return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(x).padStart(2, "0"); };
+const pgEsc = (s) => String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+function pgHtml(o) {
+  const known = o.pct != null && o.pct > 0 || o.state === "ok";
+  const pct = o.state === "ok" ? 100 : Math.max(0, Math.min(100, o.pct || 0));
+  const t = o.note != null ? o.note : o.elapsed == null ? "" : o.state === "ok" ? "заняло " + pgClock(o.elapsed)
+    : "прошло " + pgClock(o.elapsed) + (o.state === "err" ? "" : o.left != null && known ? " · осталось ~" + pgClock(o.left) : known && o.elapsed > 3 && pct >= 3 ? " · осталось ~" + pgClock(o.elapsed * (100 - pct) / pct) : "");   // ошибка — без «осталось»
+  return `<div class="pg${o.flat ? " flat" : ""}${o.state ? " " + o.state : ""}" role="progressbar" aria-valuemin="0" aria-valuemax="100"${known ? ` aria-valuenow="${Math.floor(pct)}"` : ""}>
+    <div class="pg-h"><b>${pgEsc(o.title || "Работаю")}</b><span>${pgEsc(o.text || "")}</span>${known ? `<b class="pg-pct">${Math.floor(pct)}%</b>` : ""}${o.stop || ""}</div>
+    <div class="pg-bar${known ? "" : " indet"}"><i style="width:${known ? Math.max(1.5, pct).toFixed(1) : 34}%"></i></div>${t ? `<div class="pg-t">${pgEsc(t)}</div>` : ""}</div>`;
+}
+// pgWait(el, title, promise, text): ожидание одного ответа без счёта. Шкала появляется через 0,4 с (быстрый ответ — без мигания),
+// «прошло» идёт каждую секунду. Возвращает результат promise; содержимое el после — забота вызывающего.
+async function pgWait(el, title, promise, text) {
+  const el0 = typeof el === "string" ? document.querySelector(el) : el;
+  const t0 = Date.now();
+  const draw = () => {
+    if (!el0) return;
+    const h = pgHtml({ title, text, pct: null, elapsed: (Date.now() - t0) / 1000, flat: true });
+    el0.innerHTML = el0.tagName === "TABLE" ? `<tbody><tr><td>${h}</td></tr></tbody>` : h;      // в таблице — строкой
+  };
+  const show = setTimeout(draw, 400), tick = setInterval(() => { if (Date.now() - t0 > 400) draw(); }, 1000);
+  try { return await promise; } finally { clearTimeout(show); clearInterval(tick); }
+}
+// ===== конец единой шкалы =====
 // Долгий расчёт в фоне со шкалой: сервер считает в своём потоке и сообщает ход (товары, образцы, страницы
 // Озона), страница спрашивает раз в 0,7 с. Шкалы всех идущих расчётов — в панели внизу экрана.
 const JOBS = new Map();
@@ -34,9 +62,7 @@ function drawJobs() {
   let box = $("#jobBox");
   if (!box) { box = document.createElement("div"); box.id = "jobBox"; box.className = "job-box"; document.body.appendChild(box); }
   box.classList.toggle("hidden", !JOBS.size);
-  box.innerHTML = [...JOBS.values()].map((j) => `<div class="job"><div class="job-h"><b>${esc(j.title)}</b><span>${esc(j.text || "")}</span><b class="job-pct">${Math.floor(j.pct || 0)}%</b></div>
-    <div class="progress"><i style="width:${Math.max(2, j.pct || 0).toFixed(1)}%"></i></div>
-    <div class="muted small">прошло ${clockS(j.elapsed)}${j.left != null ? " · осталось ~" + clockS(j.left) : j.elapsed > 2 ? " · оцениваю время" : ""}</div></div>`).join("");
+  box.innerHTML = [...JOBS.values()].map((j) => pgHtml({ title: j.title, text: j.text, pct: j.pct || null, elapsed: j.elapsed, left: j.left })).join("");
 }
 async function apiJob(path, body, title) {
   const { job } = await api(path, { ...(body || {}), _job: 1 });
@@ -1043,9 +1069,9 @@ $$("input[name=multi]").forEach((r) => (r.onchange = () => { D.multi = r.value =
 $("#passOn").onchange = (e) => { D.passOn = e.target.checked; saveDraft(); };
 $("#dropoffChange").onclick = () => { $("#dropoffSearch").classList.toggle("hidden"); $("#dropoffQ").focus(); };
 async function searchDropoff(q, resEl, onPick) {
-  resEl.innerHTML = `<div class="muted">Ищу…</div>`;
+  resEl.innerHTML = "";
   try {
-    const r = await api("/api/dropoff", { q });
+    const r = await pgWait(resEl, "Ищу точки отгрузки", api("/api/dropoff", { q }), q);
     resEl.innerHTML = r.items.length ? r.items.map((x, i) => `<div class="it" data-i="${i}">${esc(x.name)}<div class="muted">${esc(x.address || "")} · ${esc((x.warehouse_type || "").replace("WAREHOUSE_TYPE_", ""))}</div></div>`).join("") : `<div class="muted">Ничего не найдено. Пункт выдачи (ПВЗ) Озон находит только по полному названию, как в кабинете, например «МОСКВА_10704». По адресу ПВЗ не ищутся.</div>`;
     $$(".it", resEl).forEach((el) => (el.onclick = () => onPick(r.items[+el.dataset.i])));
   } catch (e) { resEl.innerHTML = `<div class="err-text">${esc(e.message)}</div>`; }
@@ -1234,11 +1260,11 @@ function renderBatch(b) {
       <div class="k"><span>Пропуск</span><b>${b.pass?.enabled ? "оформляется" : "нет"}</b></div>
       <div class="k"><span>${b.phase === "cancelled" ? "Отменено" : "Готово"}</span><b>${b.phase === "cancelled" ? `${ships.length} из ${ships.length}` : `${done} из ${active.length}`}</b></div>
     </div>
-    <div class="progress ${pct === 100 ? "ok" : ""}"><i style="width:${pct}%"></i></div>
+    ${pgHtml({ flat: true, title: b.phase === "cancelled" ? "Отменено" : pct === 100 ? "Все поставки готовы" : b.running ? "Создаю поставки" : "Ход партии", text: b.phase === "cancelled" ? "" : `готово ${done} из ${active.length}`, pct: Math.max(pct, b.running ? 0.5 : 0), state: pct === 100 ? "ok" : "", note: "" })}
     ${b.phase !== "cancelling" && ships.some(canReplace) ? `<div class="banner warn" style="margin:14px 0 0"><b>Озон не принял поставку в: ${ships.filter(canReplace).map((s) => esc(s.name)).join(", ")}.</b> Нажмите «Повторить все», чтобы ещё раз попробовать во всех этих кластерах, ↻ в строке — только в одном, или «Заменить кластер» — можно выбрать любой кластер, в том числе уже выбранный в этой партии.<div class="actions" style="margin-top:8px"><button class="btn primary sm" id="bRetryAll" title="Ещё раз создать заявки во всех кластерах, которые Озон не принял">Повторить все (${ships.filter(canReplace).length})</button></div></div>` : ""}
     ${b.phase !== "cancelling" && ships.some(waiting) ? `<div class="banner" style="margin:14px 0 0"><b>Ждут создания: ${ships.filter(waiting).map((s) => esc(s.name)).join(", ")}.</b> ${b.running ? "Заявки будут созданы по очереди — Озон не даёт создавать их все сразу. Делать ничего не нужно." : "Нажмите «Продолжить», чтобы создать заявки."}</div>` : ""}
-    ${b.filling ? `<div class="banner" style="margin:14px 0 0">Ставлю таймслоты в Озоне: ${b.filling.done} из ${b.filling.total} заявок. Можно не ждать: итог появится в строках поставок и в журнале.<div class="progress" style="margin-top:8px"><i style="width:${Math.max(2, 100 * b.filling.done / Math.max(b.filling.total, 1)).toFixed(0)}%"></i></div></div>` : ""}
-    ${b.phase === "cancelling" ? `<div class="banner" style="margin:14px 0 0">Отменяю заявки в Озоне — это займёт до пары минут. Можно не ждать: итог появится здесь.${(() => { const all = ships.filter((s) => s.order_id && (s.status === "cancelled" || s.status === "cancelling")); const ok = all.filter((s) => s.status === "cancelled").length; return all.length ? `<div class="row" style="margin:8px 0 0;justify-content:space-between"><span class="muted small">отменено ${ok} из ${all.length}</span></div><div class="progress" style="margin-top:4px"><i style="width:${Math.max(2, 100 * ok / all.length).toFixed(0)}%"></i></div>` : ""; })()}</div>` : ""}
+    ${b.filling ? `${pgHtml({ title: "Ставлю таймслоты в Озоне", text: `${b.filling.done} из ${b.filling.total} заявок`, pct: 100 * b.filling.done / Math.max(b.filling.total, 1) || null, note: "Можно не ждать: итог появится в строках поставок и в журнале." })}` : ""}
+    ${b.phase === "cancelling" ? (() => { const all = ships.filter((s) => s.order_id && (s.status === "cancelled" || s.status === "cancelling")); const ok = all.filter((s) => s.status === "cancelled").length; return pgHtml({ title: "Отменяю заявки в Озоне", text: all.length ? `отменено ${ok} из ${all.length}` : "", pct: all.length ? 100 * ok / all.length || null : null, note: "Это займёт до пары минут. Можно не ждать: итог появится здесь." }); })() : ""}
     ${b.phase === "cancelled" ? `<div class="banner" style="margin:14px 0 0">Все заявки этой партии отменены${b.cancel_result?.at ? " " + esc(b.cancel_result.at) : ""}. Чтобы отправить те же товары снова, нажмите «Создать заново».</div>` : ""}
     ${b.error && b.phase !== "cancelled" ? `<div class="banner err" style="margin:14px 0 0">${esc(b.error)}</div>` : ""}
     ${ships.some((s) => s.mismatch && !s.cancelled) ? `<div class="banner err" style="margin:14px 0 0"><b>Есть поставки, которые едут не в тот кластер</b> — они отмечены красным. Отмените их кнопкой «Отменить» в строке и создайте эти города заново новой партией.</div>` : ""}</div>`;
@@ -1258,7 +1284,7 @@ function renderBatch(b) {
   const files = b.files;
   h += `<div class="card"><h2>Этикетки</h2>
     <p class="sub">Перепечатка отдельных грузомест. Для массовой печати используйте «По товарам».</p>
-    <div id="reprint">${busy ? "Дождитесь окончания работы" : files ? "Проверяю номера…" : "Этикетки ещё не готовы"}</div>
+    <div id="reprint">${busy ? "Дождитесь окончания работы" : files ? "" : "Этикетки ещё не готовы"}</div>
     <details id="labelMore"><summary>Ещё</summary><div class="actions">
     ${files?.packing ? `<a class="btn soft" target="_blank" href="${fileUrl(b, files.packing)}">Лист сборки</a>` : ""}
     ${files && !busy ? '<button class="btn ghost" id="bCheckLabels">Проверить этикетки</button><button class="btn ghost" id="bRelabel">Перезапросить у Ozon</button>' : ""}
@@ -1339,9 +1365,8 @@ function renderBatch(b) {
       скачает этикетки, и поставка войдёт в «Этикетки», «По товарам» и лист сборки.</p>`, "Добавить");
     const numbers = (promptBox._v || "").trim(); promptBox._v = "";
     if (!ok || !numbers) return;
-    toast("Ищу у Озона…");
     try {
-      const r = await api("/api/batch/add_supply", { id: b.id, numbers });
+      const r = await apiJob("/api/batch/add_supply", { id: b.id, numbers }, "Ищу поставки у Озона");
       toast(`Добавлено: ${r.added.join(", ")}` + (r.errors.length ? `. Не добавлено: ${r.errors.join("; ")}` : ""), !!r.errors.length);
     } catch (e) { toast(e.message, true); }
     showBatch(b.id);
@@ -1428,7 +1453,7 @@ function renderBatch(b) {
   $("#bAgain") && ($("#bAgain").onclick = () => recreate(b));
   $("#bCheckLabels") && ($("#bCheckLabels").onclick = async () => {
     $("#bCheckLabels").disabled = true; $("#bCheckLabels").textContent = "Проверяю…";
-    try { const r = await api("/api/batch/check_labels", { id: b.id }); toast(r.check.ok ? "Этикетки в порядке" : "Найдены проблемы с этикетками", !r.check.ok); }
+    try { const r = await apiJob("/api/batch/check_labels", { id: b.id }, "Проверяю этикетки"); toast(r.check.ok ? "Этикетки в порядке" : "Найдены проблемы с этикетками", !r.check.ok); }
     catch (e) { toast(e.message, true); }
     showBatch(b.id);
   });
@@ -2358,9 +2383,9 @@ function applyDemand(r, src = "demand", quiet = false) {
 }
 async function renderLogs() {
   const box = $("#sLogs");
-  box.innerHTML = `<div class="muted">Загружаю…</div>`;
+  box.innerHTML = "";
   try {
-    const list = ((await api("/api/batches")).batches || []).filter((b) => b.api_log).slice(0, 30);
+    const list = ((await pgWait(box, "Загружаю журналы", api("/api/batches"))).batches || []).filter((b) => b.api_log).slice(0, 30);
     box.innerHTML = list.length ? list.map((b) => `<div class="shop-row"><div><b>${esc(b.name || b.title || `Партия от ${b.created}`)}</b><div class="muted small">${esc(b.created)}${b.demo ? " · демо" : ""}</div></div><div class="acts"><a class="link" href="/files/${encodeURIComponent(b.id)}/api.log${shopQ()}" download>Скачать api.log</a></div></div>`).join("")
       : `<div class="muted">Журналов пока нет — они появляются после создания партии.</div>`;
   } catch (e) { box.innerHTML = `<div class="err-text">${esc(e.message)}</div>`; }
@@ -2443,9 +2468,9 @@ $("#sProducts").addEventListener("click", async (e) => {
   await saveProfile({ products: prods }); renderSettings();
 });
 async function checkUpdate(force, quiet) {
-  if (!quiet) $("#updRes").innerHTML = '<div class="upd">Проверяю…</div>';
   try {
-    const r = await api("/api/update", { force: !!force });
+    const ask = api("/api/update", { force: !!force });
+    const r = quiet ? await ask : await pgWait("#updRes", "Проверяю обновления", ask);
     const box = r.ok ? (r.newer ? (APP.server
       ? `<div class="upd new"><b>Доступна версия ${esc(r.latest)}</b><span class="muted">обновляется на сервере</span><a class="link" href="${esc(r.page)}" target="_blank" rel="noopener">Что нового</a></div>`
         + (r.busy ? `<div class="upd warn-text">Сейчас создаются поставки — обновляйте после того, как партия закончится</div>` : "")
@@ -2479,9 +2504,9 @@ $("#dFile").onchange = async (e) => {
 };
 $("#dOpen").onclick = () => api("/api/open", { id: "__data__" }).catch((e) => toast(e.message, true));
 $("#dFind").onclick = async () => {
-  $("#dFound").innerHTML = '<div class="muted">Ищу на компьютере… это может занять до 20 секунд</div>';
+  $("#dFound").innerHTML = pgHtml({ flat: true, title: "Ищу на компьютере", text: "обычно до 20 секунд", pct: null });
   try {
-    const r = await api("/api/legacy/find");
+    const r = await apiJob("/api/legacy/find", {}, "Ищу старые настройки на компьютере");
     $("#dFound").innerHTML = r.found.length ? r.found.map((x, i) => `<div class="it" data-i="${i}">${esc(x.path)}<div class="muted">изменено ${esc(x.date)} · нажмите, чтобы перенести</div></div>`).join("")
       : '<div class="muted">Старых настроек с API-ключом не найдено.</div>';
     $$("#dFound .it").forEach((el) => (el.onclick = async () => {
@@ -2669,7 +2694,7 @@ function plProgress(job, have) {
   const auto = `сам считает в ${(job.times || []).join(" и ")} по Москве`;
   $("#plRefresh").disabled = !!job.running;
   $("#plStatus").innerHTML = job.running
-    ? `<div class="pl-run"><div class="row" style="margin:0;justify-content:space-between"><span>Считаю по «Статистике Ozon»${job.what ? ` — ${esc(job.what)}` : ""}…</span><b>${job.done}%</b></div><div class="progress"><i style="width:${Math.max(2, job.done)}%"></i></div>${have ? `<div class="muted small">Пока показан прошлый расчёт. ${when}.</div>` : ""}</div>`
+    ? pgHtml({ title: "Считаю планирование", text: `по «Статистике Ozon»${job.what ? " — " + job.what : ""}`, pct: job.done || null, elapsed: job.elapsed }) + (have ? `<div class="muted small">Пока показан прошлый расчёт. ${when}.</div>` : "")
     : `<span class="muted small">${when}; ${auto}.</span>`;
 }
 $("#plRefresh").onclick = () => loadPlan(true);
@@ -3006,8 +3031,8 @@ async function loadLineSet(r) {
   const box = $("#plLineSet");
   if (!box) return;
   if (!r) {
-    box.innerHTML = '<p class="muted small">Загружаю группы SKU из «Статистики Ozon»…</p>';
-    try { r = await api("/api/plan/lines", {}); } catch (e) { box.innerHTML = `<p class="muted small">${esc(e.message)}</p>`; return; }
+    box.innerHTML = pgHtml({ flat: true, title: "Загружаю группы SKU", text: "из «Статистики Ozon»", pct: null });
+    try { r = await apiJob("/api/plan/lines", {}, "Группы SKU для линеек"); } catch (e) { box.innerHTML = `<p class="muted small">${esc(e.message)}</p>`; return; }
   }
   const rx = r.lines.map((l) => `<label class="fld">${esc(l.title)} <span class="muted small">(${esc(l.what)})</span><input class="pl-rx" data-k="${esc(l.key)}" value="${esc(r.rules[l.key] === r.defaults[l.key] ? "" : r.rules[l.key])}" placeholder="${esc(r.defaults[l.key])}"></label>`).join("");
   const opt = (g) => {
@@ -3148,7 +3173,7 @@ let reprintState;
 async function bindReprint(b, root) {
   const key = [APP.shop, b.id].join("/");
   let data;
-  try { data = await api("/api/batch/reprint", { id: b.id }); }
+  try { data = await pgWait(root, "Проверяю номера грузомест", api("/api/batch/reprint", { id: b.id })); }
   catch (e) { root.textContent = e.message; return; }
   if (!root.isConnected) return;
   const { rows, sources, revision } = data;

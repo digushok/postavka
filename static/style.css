@@ -252,9 +252,6 @@ select.bad { box-shadow: inset 0 0 0 1px var(--err); background: var(--err-soft)
 .meta { display: flex; gap: 28px; flex-wrap: wrap; margin-top: 14px; }
 .meta .k span { display: block; color: var(--muted); font-size: 12px; }
 .meta .k b { font-weight: 500; }
-.progress { height: 8px; background: var(--field); border-radius: 999px; overflow: hidden; margin-top: 16px; }
-.progress i { display: block; height: 100%; background: linear-gradient(90deg, var(--accent), #7c73f0); border-radius: 999px; transition: width .4s; }
-.progress.ok i { background: var(--ok); }
 .slots { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 10px; }
 .slotday { background: var(--field); border-radius: var(--r-md); padding: 10px; }
 .slotday .d { font-weight: 600; margin: 0 0 8px 2px; }
@@ -499,8 +496,6 @@ body.server #bFolder, body.server #bLabelsFolder { display: none !important; }
 #plHidBox summary { cursor: pointer; }
 .pl-tails[open] summary { margin-bottom: 4px; }
 .pl-lset .form2 { margin-bottom: 6px; }
-.pl-run { display: flex; flex-direction: column; gap: 6px; padding: 12px 14px; border-radius: var(--r-md); background: var(--accent-soft); }
-.pl-run .progress { margin: 0; }
 .pl-chart { width: 100%; height: auto; display: block; margin: 4px 0 10px; }
 
 .bc-row.bc-drop, .card.bc-drop { outline: 2px dashed #5b4dfa; outline-offset: 2px; background: rgba(91, 77, 250, .06); }
@@ -687,15 +682,31 @@ body.drop-on .drop-zone { display: flex; }
 .sku-it .nm { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sku-it:hover, .sku-it.on { background: var(--soft, #eef2ff); }
 
-/* шкалы долгих расчётов (По спросу, Новая партия, поиск в Озоне) — панель внизу экрана */
+/* ===== Единая шкала прогресса — одинаковая во всех программах Ozon (Поставки, Статистика, Аналитика, Характеристики) =====
+   .pg — карточка: заголовок «что делаю · подробность · NN%», полоса, «прошло · осталось ~». .pg.flat — без рамки (внутри карточки).
+   Цвет — акцент программы: --pg-accent в :root (нет — синий Озона). Полоса без процентов (.indet) — бегущая: работа идёт, сколько осталось, неизвестно. .ok — готово, .err — ошибка. */
+.pg { --pg: var(--pg-accent, #005bff); background: #fff; border: 1px solid #e3e6ee; border-radius: 12px; padding: 10px 14px; margin: 8px 0; text-align: left; }
+.pg.flat { background: none; border: 0; border-radius: 0; padding: 0; }
+.pg-h { display: flex; gap: 10px; align-items: baseline; font-size: 13.5px; line-height: 1.35; }
+.pg-h > b:first-child { font-weight: 600; color: #1a1d24; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 60%; }
+.pg-h > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #5d6475; }
+.pg-pct { margin-left: auto; font-variant-numeric: tabular-nums; font-weight: 600; color: var(--pg); }
+.pg-bar { position: relative; height: 8px; border-radius: 999px; background: #e8ecf3; overflow: hidden; margin: 7px 0 5px; }
+.pg-bar > i { display: block; height: 100%; border-radius: inherit; background: var(--pg); transition: width .6s linear; }
+.pg-bar.indet > i { position: absolute; left: 0; top: 0; width: 34% !important; animation: pg-run 1.4s ease-in-out infinite; }
+.pg.ok .pg-bar > i { background: #1a9b5b; } .pg.ok .pg-pct { color: #1a9b5b; }
+.pg.err .pg-bar > i { background: #d64545; } .pg.err .pg-pct { color: #d64545; }
+.pg-t { font-size: 12px; color: #7a8191; font-variant-numeric: tabular-nums; }
+.pg-x { margin-left: 8px; font-size: 12px; color: #5d6475; cursor: pointer; text-decoration: underline; }
+@keyframes pg-run { from { transform: translateX(-100%); } to { transform: translateX(300%); } }
+@media (prefers-reduced-motion: reduce) { .pg-bar > i { transition: none; } .pg-bar.indet > i { animation: none; width: 100% !important; opacity: .35; } }
+@media (max-width: 620px) { .pg { padding: 9px 11px; } .pg-h { flex-wrap: wrap; } .pg-h > span { flex-basis: 100%; order: 3; white-space: normal; } }
+/* ===== конец единой шкалы ===== */
+
+/* шкалы долгих расчётов (По спросу, Новая партия, поиск в Озоне) — панель внизу экрана: те же .pg карточками */
 .job-box { position: fixed; left: 50%; bottom: 92px; transform: translateX(-50%); z-index: 60; width: min(560px, calc(100vw - 24px));
   display: flex; flex-direction: column; gap: 8px; }
-.job-box .job { background: var(--card, #fff); border-radius: 14px; padding: 10px 14px; box-shadow: 0 8px 28px rgba(0,0,0,.18); }
-.job-h { display: flex; gap: 10px; align-items: baseline; font-size: 13.5px; }
-.job-h > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted, #667); }
-.job-pct { font-variant-numeric: tabular-nums; }
-.job .progress { margin: 6px 0 4px; }
-.job .progress i { transition: width .6s linear; }
+.job-box .pg { margin: 0; box-shadow: 0 8px 28px rgba(0,0,0,.18); }
 
 /* Удобства интерфейса: закреплённая шапка таблицы и «?» у длинных пояснений */
 thead.stuck { position: relative; z-index: 4; }
