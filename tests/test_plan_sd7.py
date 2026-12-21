@@ -149,3 +149,21 @@ def test_sold_from_accepted():
     assert it2["size_src"] == "orders" and any("акт приёмки" in w for w in it2["warnings"])
     it3 = _plan_acc({v: q * 2 for v, q in RB.SD7_REAL["batch"].items()})     # явно не та заявка — по заказам
     assert it3["size_src"] == "orders" and any("Принято по заявкам" in w for w in it3["warnings"])
+
+
+def test_end_by_sold_pct():
+    """«Кончится» по проценту проданного (plan_end_pct = 99): позже, чем по правилу 40% спроса, и не раньше
+    конца последнего ходового объёма; 99% — та же дата, что «99% —» на шкале."""
+    global PROF
+    base, _r, _ = _plan()
+    old = PROF
+    PROF = dict(old, calc_rules={"plan_end_pct": 99, "plan_next_batch_pct": 99})
+    try:
+        it, _r, _ = _plan()
+    finally:
+        PROF = old
+    assert it["end_how"] == "продано 99%"
+    assert it["runout"] == it["pct_dates"][99] and it["runout"] > base["runout"]
+    left = sum(v["have"] for v in it["volumes"])
+    assert left * 0.01 < 60                                             # 1% партии ≈ 50 шт
+    assert it["order_by"] == PL._add(it["runout"], -(int(-(-it["lead"]["days"] // 1)) + 2))

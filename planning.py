@@ -1303,6 +1303,19 @@ def plan_batch(c, shop, key, skus, names, profile, path, clusters, rules, today,
             continue
         jj = next((i for i, a in enumerate(cum) if sold + a >= tgt), None)
         pct_dates[pc] = _iso(today + timedelta(days=jj)) if jj is not None else None
+    # «кончится» по проценту проданного (plan_end_pct), если задан и ещё не пройден: день и час, когда продано столько %
+    end_pc, end_how = float(rules.get("plan_end_pct") or 0), None
+    if end_pc > 0 and batch_size:
+        tgt = batch_size * end_pc / 100
+        if sold < tgt:
+            jj = next((i for i, a in enumerate(cum) if sold + a >= tgt - 1e-9), None)
+            if jj is not None:
+                prev = cum[jj - 1] if jj else (pre if fresh else 0.0)
+                step = cum[jj] - prev
+                days_left = jj + (max(0.0, min(1.0, (tgt - sold - prev) / step)) if step > 0 else 0.0)
+            else:
+                days_left = None
+            end_how = f"продано {_num(end_pc)}%"
     with_days = [x for x in vol_out if x["days"] is not None]
     first = min(with_days, key=lambda x: x["days"]) if with_days else None
     sinks = [x["variant"] for x in vol_out if x["sinks"]]
@@ -1350,7 +1363,7 @@ def plan_batch(c, shop, key, skus, names, profile, path, clusters, rules, today,
         "kind": "batch", "rf": rf, "group": key, "start": start, "start_how": how, "day": age + 1, "age": age,
         "data_at": {"orders": until.strftime("%Y-%m-%d %H:%M") if until else None,
                     "stock": stock_at.strftime("%Y-%m-%d %H:%M") if stock_at else None},
-        "forecast_how": fhow, "mode": mode, "lag": lag,
+        "forecast_how": fhow, "mode": mode, "lag": lag, "end_how": end_how,
         "runout_at": (datetime(today.year, today.month, today.day) + timedelta(days=max(0.0, days_left))).strftime(
             "%Y-%m-%d %H:%M") if fresh and days_left is not None else None,
         "bulk": round(sum(fresh["bulk"].values()), 1) if fresh else None,
