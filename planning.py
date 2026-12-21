@@ -782,6 +782,28 @@ def last_acceptance(c, shop, today):
     return out
 
 
+def accepted_qty(c, shop, skus):
+    """Сколько штук партии принято на склады Озона по заявкам (hist_supply_order_item.qty_accepted), без отменённых,
+    отклонённых и просроченных заявок. → (штук, сколько заявок ещё без акта) или (None, 0), если данных нет."""
+    if not skus or not NB._has_table(c, "hist_supply_order") or not NB._has_table(c, "hist_supply_order_item"):
+        return None, 0
+    oc, ic = DM._columns(c, "hist_supply_order"), DM._columns(c, "hist_supply_order_item")
+    if "qty_accepted" not in ic or any(x not in oc for x in ("order_id", "supply_id")):
+        return None, 0
+    bad = ",".join("?" * len(NOT_ARRIVED))
+    cond, args = ["o.shop = ?", f"i.sku IN ({','.join('?' * len(skus))})"], [shop, *[int(x) for x in skus]]
+    for col in ("state", "supply_state"):
+        if col in oc:
+            cond.append(f"COALESCE(o.{col}, '') NOT IN ({bad})")
+            args += list(NOT_ARRIVED)
+    row = c.execute("SELECT SUM(i.qty_accepted), SUM(i.qty_accepted IS NULL) FROM hist_supply_order o "
+                    "JOIN hist_supply_order_item i ON i.shop = o.shop AND i.order_id = o.order_id "
+                    f"AND i.supply_id = o.supply_id WHERE {' AND '.join(cond)}", args).fetchone()
+    if not row or not row[0]:
+        return None, int(row[1] or 0) if row else 0
+    return int(row[0]), int(row[1] or 0)
+
+
 def offer_ids(c, shop, prods=None):
     """Артикул продавца по SKU: из заявок, групп «Статистики Ozon», товаров магазина."""
     out = {}
@@ -1259,7 +1281,19 @@ def plan_batch(c, shop, key, skus, names, profile, path, clusters, rules, today,
     if tail:
         warnings.append("После конца партии ещё продаются: " + ", ".join(
             f"{x['variant']} до {_dm(x['runout'])}" for x in tail) + " — хвост без ходовых объёмов")
-    batch_size = sold + total
+    # размер партии: принято по заявкам (все акты есть) → продано = принято − остаток (возвраты в остатке — честно);
+    # иначе — заказы без отмен + остаток
+    batch_size, size_src = sold + total, "orders"
+    acc_q, acc_open = accepted_qty(c, shop, G["skus"])
+    if acc_q and not acc_open and acc_q >= total:
+        by_acc = acc_q - total
+        if abs(by_acc - sold) <= max(50.0, 0.15 * acc_q):
+            sold, batch_size, size_src = float(by_acc), float(acc_q), "accepted"
+        else:
+            warnings.append(f"Принято по заявкам {fmt_int(acc_q)} шт, но заказы без отмен + остаток = "
+                            f"{fmt_int(sold + total)} — «продано» по заказам (проверьте заявки партии)")
+    elif acc_q and acc_open:
+        warnings.append(f"Не по всем заявкам партии есть акт приёмки — «продано» по заказам, не по принятому")
     pct_dates, pct_passed = {}, []
     for pc in (70, 75, 80, 90, int(rules["plan_next_batch_pct"])):
         tgt = batch_size * pc / 100
@@ -1327,7 +1361,7 @@ def plan_batch(c, shop, key, skus, names, profile, path, clusters, rules, today,
                   "calc": round(sum(vrate.values()) if vrate else rate(0), 1)},
         "rate": sum(vrate.values()) if vrate else rate(0), "days_left": days_left, "volumes": vol_out,
         "first": {"what": first["variant"], "days": first["days"], "date": first["runout"]} if first else None,
-        "sold": round(sold), "sold_pct": round(sold / batch_size * 100, 1) if batch_size else None,
+        "size": round(batch_size), "size_src": size_src, "sold": round(sold), "sold_pct": round(sold / batch_size * 100, 1) if batch_size else None,
         "pct_dates": pct_dates, "pct_passed": sorted(set(pct_passed)), "k": round(k, 2) if k else None, "refs": ref_keys, "share_src": share_src,
         "actual": [round(x) for x in act], "curve": ref_curve, "suggest": {"qty": size_next, "days": rules["target_days"]}
         if size_next else None,

@@ -2844,7 +2844,7 @@ function plLineCard(it, s, l) {
     ${step("Приедет", it.slow ? "—" : plD(nxDate), it.gap ? "bad" : it.next ? "ok" : "", it.suggest && it.suggest.qty && !it.next ? `≈ ${fmt(it.suggest.qty)} шт` : it.next && it.next.qty ? `${fmt(it.next.qty)} шт` : "")}</div>`;
   const sp = Math.max(0, Math.min(100, it.sold_pct || 0));
   const prog = `<div class="pl-prog" title="Продано ${plN(it.sold_pct, 0)}% партии; при ${pc}% — запускать следующую"><i style="width:${sp}%"></i><em style="left:${pc}%"></em></div>
-    <div class="pl-prog-l small"><span>продано <b>${plN(it.sold_pct, 0)}%</b> · ${fmt(it.sold)} шт</span><span class="muted">${pc}% — ${it.pct_dates[pc] ? plD(it.pct_dates[pc]) : "пройдено"}</span><span class="muted">осталось ${fmt(it.stock.total)} шт</span></div>`;
+    <div class="pl-prog-l small"><span title="${it.size_src === "accepted" ? `Партия — ${fmt(it.size)} шт принято по заявкам; продано = принято − осталось (остаток с «в пути» и возвратами)` : "Продано — заказы без отмен; партия = продано + осталось (актов приёмки нет)"}">продано <b>${plN(it.sold_pct, 0)}%</b> · ${fmt(it.sold)} шт${it.size_src === "accepted" ? ` <span class="muted">из ${fmt(it.size)} принятых</span>` : ""}</span><span class="muted">${pc}% — ${it.pct_dates[pc] ? plD(it.pct_dates[pc]) : "пройдено"}</span><span class="muted">осталось ${fmt(it.stock.total)} шт</span></div>`;
   const vmax = Math.max(1, ...it.volumes.map((v) => v.days ?? 0));
   // объёмы, что кончаются в один день, — одной строкой; отдельно — тот, что кончится первым, и непохожие
   const isBad = (v) => it.first && v.variant === it.first.what && it.volumes.length > 1;

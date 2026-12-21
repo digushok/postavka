@@ -116,3 +116,36 @@ def test_stable_prices_curve_with_refs():
         r = PL.shop_plan(dict(PROF), RB.CL, today=date(2026, 12, 9), path=path)
     it = {x["key"]: x for x in r["items"]}["g:6сд"]
     assert it["mode"] == "curve" and "кривая образцов" in it["forecast_how"]
+
+
+def _plan_acc(accepted, open_act=False, returns=0):
+    """SD7 + заявка поставки 13.12 с актом приёмки (accepted: {объём: шт}); returns — возвраты в пути у 128 ГБ."""
+    import test_planning as TP
+    with tempfile.TemporaryDirectory() as d:
+        path, _sold = RB.build_sd7(d)
+        c = sqlite3.connect(path)
+        c.executescript(TP.SUPPLY_DDL)
+        skus = dict(c.execute("SELECT offer_id, sku FROM sku_groups"))
+        c.execute("INSERT INTO hist_supply_order (shop, order_id, supply_id, state, accepted_date, is_closed) "
+                  "VALUES ('birshop', 1, 1, 'COMPLETED', '2026-12-13', 1)")
+        for i, (v, q) in enumerate(accepted.items()):
+            c.execute("INSERT INTO hist_supply_order_item (shop, order_id, supply_id, sku, qty_declared, qty_accepted) "
+                      "VALUES ('birshop', 1, 1, ?, ?, ?)", (skus[f"7SD-{v}"], q, None if open_act and i == 0 else q))
+        if returns:
+            c.execute("UPDATE snap_stock_cluster SET returns_in = ? WHERE sku = ?", (returns, skus["7SD-128 ГБ"]))
+        c.commit()
+        c.close()
+        r = PL.shop_plan(PROF, RB.CL, today=T, path=path)
+    return {x["key"]: x for x in r["items"]}["g:7сд"]
+
+
+def test_sold_from_accepted():
+    """Продано = принято по заявкам − остаток (с возвратами в пути × коэффициент); акта нет — по заказам."""
+    it = _plan_acc(RB.SD7_REAL["batch"], returns=100)
+    assert it["size_src"] == "accepted" and it["size"] == 5000
+    assert it["sold"] == round(5000 - it["stock"]["total"])
+    assert it["stock"]["ret"] == 100 and it["sold_pct"] == round(it["sold"] / 5000 * 100, 1)
+    it2 = _plan_acc(RB.SD7_REAL["batch"], open_act=True)
+    assert it2["size_src"] == "orders" and any("акт приёмки" in w for w in it2["warnings"])
+    it3 = _plan_acc({v: q * 2 for v, q in RB.SD7_REAL["batch"].items()})     # явно не та заявка — по заказам
+    assert it3["size_src"] == "orders" and any("Принято по заявкам" in w for w in it3["warnings"])
