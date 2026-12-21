@@ -36,6 +36,7 @@
   Сценарий — `tools/scenarios/fill_slots.py`. Методы на настоящем Озоне не проверены. Состояние партии — `batch.json`, сохраняется после каждого шага.
 - `planner.py` — распределение по долям, коробки (`build_boxes`, раскладка `parse_layout` «10×24+14+10»).
 - `labels.py` — файлы этикеток, «По товарам» (штрихкоды, «Грузоместа» с «N шт», `_cargo_row`/`_stamp_qty`), проверка.
+- Название партии (5.4.0) — `planner.auto_title` «категория + дата» (`batch_category`, `item_category`; при создании `auto_title` в партии), вручную — `title.json` (`renamed`), показ — `app.batch_name`/`name`. Записи новых карточек без поставки — строки списка (`ncRows`/`ncRow`), созданная — обычная партия.
 - `storage.py` — данные: магазины, партии, отметки «Готово» (`labels_done.json`), этикетки товаров.
 - `demand.py` — кнопка «По спросу»: распределение по заказам/остаткам из базы `ozon_data` (SQLite, только чтение,
   `/ozon_data/ozon.db`; репозиторий digushok/ozon_data, таблицы `hist_posting(_item)`, `snap_stock_cluster`).
