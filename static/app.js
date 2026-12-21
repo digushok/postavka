@@ -2839,7 +2839,7 @@ function plLineCard(it, s, l) {
   const plLead = (x) => x.lead ? `<span title="Срок доставки: ${esc(x.lead.src)}${x.lead.shops ? " — " + Object.entries(x.lead.shops).map(([k, v]) => `${esc(k)} ${plN(v)} дн.`).join(", ") : ""}. Считается от «принято на точке отгрузки» до дня, когда в продаже ${x.lead.pct || 80}% штук">срок ${plN(x.lead.days, 0)} дн.</span>` : "";
   const step = (lbl, d, cls, sub) => `<div class="pl-step ${cls || ""}"><span>${lbl}</span><b>${d}</b><i>${sub || ""}</i></div>`;
   const nxDate = it.next ? it.next.date : it.arrive;
-  const steps = `<div class="pl-steps">${step("Кончится", it.slow ? "—" : plD(it.runout), it.gap ? "bad" : "", [it.runout_at && !it.slow ? `≈ ${it.runout_at.slice(11, 13)} ч` : "", it.first && it.first.date !== it.runout ? `первым ${esc(it.first.what)} ${plD(it.first.date)}` : ""].filter(Boolean).join(" · "))}
+  const steps = `<div class="pl-steps">${step("Кончится", it.slow ? "—" : plD(it.runout), it.gap ? "bad" : "", [it.end_how && !it.slow ? esc(it.end_how) : "", it.runout_at && !it.slow ? `≈ ${it.runout_at.slice(11, 13)} ч` : "", it.first && it.first.date !== it.runout ? `первым ${esc(it.first.what)} ${plD(it.first.date)}` : ""].filter(Boolean).join(" · "))}
     ${step(it.next ? "Отправлена" : late ? "Отправить" : "Отправить до", it.next ? "✓" : late ? "сейчас" : plOb(it), it.next ? "ok" : it.status, it.next ? "" : late ? `надо было до ${plD(it.order_by)} · ${plLead(it)}` : it.pct_note ? esc(it.pct_note) : plLead(it))}
     ${step("Приедет", it.slow ? "—" : plD(nxDate), it.gap ? "bad" : it.next ? "ok" : "", it.suggest && it.suggest.qty && !it.next ? `≈ ${fmt(it.suggest.qty)} шт` : it.next && it.next.qty ? `${fmt(it.next.qty)} шт` : "")}</div>`;
   const sp = Math.max(0, Math.min(100, it.sold_pct || 0));
@@ -3031,12 +3031,13 @@ function renderPlanSettings() {
   $("#plL").value = R.plan_low_units ?? 200; $("#plP").value = R.plan_next_batch_pct ?? 75;
   $("#plN").value = R.plan_top_count ?? 10; $("#plND").value = R.plan_top_days ?? 30; $("#plSM").value = R.plan_supply_months ?? 2;
   $("#plAP").value = R.plan_lead_arrive_pct ?? 80;
+  $("#plE").value = R.plan_end_pct ?? 0;
 }
 $("#plSave").onclick = () => {
   if (!DM) return;
   const v = (id) => parseInt($(id).value, 10);
-  const r = { plan_buffer_days: v("#plB"), plan_warn_days: v("#plW"), plan_frozen_days: v("#plF"), plan_low_units: v("#plL"), plan_next_batch_pct: v("#plP"), plan_top_count: v("#plN"), plan_top_days: v("#plND"), plan_supply_months: v("#plSM"), plan_lead_arrive_pct: v("#plAP") };
-  if (Object.values(r).some((x) => !(x >= 0)) || !(r.plan_next_batch_pct >= 1 && r.plan_next_batch_pct <= 100) || !(r.plan_lead_arrive_pct >= 1 && r.plan_lead_arrive_pct <= 100) || !(r.plan_top_days >= 1)) return toast("Нужны целые числа не меньше 0 (процент — от 1 до 100)", true);
+  const r = { plan_buffer_days: v("#plB"), plan_warn_days: v("#plW"), plan_frozen_days: v("#plF"), plan_low_units: v("#plL"), plan_next_batch_pct: v("#plP"), plan_top_count: v("#plN"), plan_top_days: v("#plND"), plan_supply_months: v("#plSM"), plan_lead_arrive_pct: v("#plAP"), plan_end_pct: v("#plE") || 0 };
+  if (Object.values(r).some((x) => !(x >= 0)) || !(r.plan_next_batch_pct >= 1 && r.plan_next_batch_pct <= 100) || !(r.plan_lead_arrive_pct >= 1 && r.plan_lead_arrive_pct <= 100) || !(r.plan_end_pct <= 100) || !(r.plan_top_days >= 1)) return toast("Нужны целые числа не меньше 0 (процент — от 1 до 100)", true);
   PLN = null;
   saveDemand({ rules: { ...DM.rules, ...r }, why: "Настройки → Планирование" }).then(() => api("/api/plan/run", {})).catch(() => {});
 };
