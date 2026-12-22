@@ -149,6 +149,45 @@ class FromBase(unittest.TestCase):
         y = sku(o2, "1 ТБ")
         assert y["pmin"] == 8500 and y["new"] >= 8500           # (5000 + 100) / 0,6
 
+    def fees(self, qty, cost, tax=lambda k: .06):
+        """Начисления: выручка 1000 ₽ за шт, на счёт — 70%, налог — доля выручки по дням; себестоимость всем одна."""
+        o = P.overview(PROF, clock=CLOCK)
+        c = sqlite3.connect(self.base)
+        c.executescript("DROP TABLE IF EXISTS mart_daily_sku; DROP TABLE IF EXISTS dim_cost;"
+                        "CREATE TABLE mart_daily_sku (shop TEXT, sku INTEGER, date_msk TEXT, fin_revenue REAL, fin_qty "
+                        "REAL, fin_payout REAL, vat REAL, tax REAL); CREATE TABLE dim_cost (shop TEXT, sku INTEGER, cost REAL);")
+        for i in o["plan"]["items"]:
+            c.execute("INSERT INTO dim_cost VALUES ('birshop', ?, ?)", (int(i["id"]), cost))
+            for k in (1, 2):
+                r = 1000.0 * qty
+                c.execute("INSERT INTO mart_daily_sku VALUES ('birshop', ?, ?, ?, ?, ?, 0, ?)",
+                          (int(i["id"]), f"2026-12-1{6 + k}", r, qty, .7 * r, tax(k) * r))
+        c.commit()
+        c.close()
+        return o["plan"], P.overview(PROF, clock=CLOCK)["plan"]
+
+    def test_fees_from_accruals(self):
+        before, p = self.fees(10, 100)
+        assert before["g_auto"] is None and before["variants"][0]["profit"] is None
+        assert p["g_auto"] == 64 and p["g"] is None and "партии" in p["g_src"]      # 70% − налог 6% с выручки
+        assert not p["no_cost"] and all(v["profit"] for v in p["variants"])
+        assert [i["new"] for i in p["items"]] == [i["new"] for i in before["items"]]      # предел далеко — совет прежний
+        P.save_set("p1", "7сд", {"g": 50}, CLOCK)
+        assert P.overview(PROF, clock=CLOCK)["plan"]["g"] == 50
+
+    def test_fees_profit_tax_and_few_sales(self):
+        assert self.fees(10, 100, lambda k: .02 * k)[1]["g_auto"] == 70            # налог на прибыль не вычитается
+        assert self.fees(1, 100)[1]["g_auto"] is None                              # 14 шт — мало
+
+    def test_under_cost_not_lowered_not_raised(self):
+        _b, p = self.fees(10, 50000)
+        assert all(i["new"] >= i["price"] for i in p["items"])
+        assert all(i["new"] <= i["price"] * 1.12 for i in p["items"])
+        assert any("ниже себестоимости" in w for w in p["warnings"])
+        x = p["items"][0]
+        P.save_set("p1", "7сд", {"items": {x["id"]: {"pmin": 100}}}, CLOCK)         # своя минимальная цена важнее
+        assert P.overview(PROF, clock=CLOCK)["plan"]["items"][0]["pmin"] == 100
+
     def test_action_limit(self):
         o = P.overview(PROF, clock=CLOCK)
         x = sku(o, "64 ГБ")
