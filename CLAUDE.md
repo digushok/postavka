@@ -14,6 +14,7 @@
      манифесту ghcr (`/v2/digushok/postavka/manifests/X.Y.Z` → 200).
   4. Пользователю сказать: OMV → Compose → Files → `postavka` → **Pull**, затем **Up**.
 - Перед выпуском: `python -m pytest -q tests` и `python tools/scenarios/run_all.py` (демо-Озон, все сценарии).
+  В сборке GitHub нет pytest: `python -m unittest discover -s tests` — новые тесты писать на unittest, `import pytest` нельзя.
 - Параллельные задачи (несколько чатов в одном репозитории): номер версии брать только прямо перед PR —
   `git fetch origin main`, rebase на свежий main, следующий свободный номер; в `version.py` и `CHANGELOG.md` сохранить
   записи обеих задач (своя — сверху). Перед merge ещё раз `git fetch`: main сдвинулся — снова rebase, перенумеровать
