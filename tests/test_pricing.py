@@ -1,0 +1,212 @@
+"""Вкладка «Цены» (6.0.0): контрольный пример ТЗ (7сд, 22.12.2026 13:48), ограничения, сдвиг дат, данные из базы."""
+import os
+import sqlite3
+import sys
+import tempfile
+from datetime import datetime, timedelta
+
+import pytest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import demand as DM                    # noqa: E402
+import pricing as P                    # noqa: E402
+import real_batches as RB              # noqa: E402
+import storage as ST                   # noqa: E402
+
+NOW, START, END = datetime(2026, 12, 22, 13, 48), datetime(2026, 12, 14, 13), datetime(2026, 12, 25, 8)
+V = [d[0] for d in P.DEMO]
+
+
+def rows(**over):
+    out = []
+    for v, stock, price, n, prior in P.DEMO:
+        out.append(dict(id=v, stock=stock, price=price, rate=P.estimate_rate(n, .2082, prior), **over.get(v, {})))
+    return out
+
+
+def run(end=END, **over):
+    return P.plan(rows(**{k.replace("_", " "): x for k, x in over.items()}), NOW, START, end, leftover=200)
+
+
+def hour(t):
+    return t.strftime("%d.%m %H")
+
+
+def test_profile_sums_to_one():
+    assert abs(sum(P.PROFILE) - 1) < 1e-9
+    assert abs(P.effective_days(NOW, NOW + timedelta(days=1), datetime(2026, 12, 1)) - 1) < 1e-9
+
+
+@pytest.mark.parametrize("end,over,new,need,fc,fin", [
+    (END, {}, [1699, 2599, 3299, 4249, 2799, 2799, 2449], [47, 65, 121, 66, 51, 37, 39], [49, 64, 123, 67, 44, 28, 38],
+     ["25.12 00", "25.12 10", "25.12 06", "25.12 06", "25.12 16", "26.12 00", "25.12 10"]),
+    (END + timedelta(days=1), {}, [1899, 2749, 3449, 4299, 3049, 2899, 2749], [35, 48, 88, 48, 37, 27, 29],
+     [38, 59, 118, 72, 36, 28, 28],
+     ["25.12 20", "25.12 14", "25.12 10", "24.12 21", "26.12 10", "26.12 01", "26.12 09"]),
+    (END, {"512_ГБ": {"end": datetime(2026, 12, 28, 8)}, "1_ТБ": {"offset_h": 72}},
+     [1749, 2649, 3399, 4299, 3399, 3299, 2549], [47, 65, 121, 66, 24, 18, 39], [49, 65, 121, 70, 24, 17, 36],
+     ["25.12 00", "25.12 08", "25.12 07", "24.12 22", "28.12 03", "28.12 11", "25.12 12"])])
+def test_reference_tables(end, over, new, need, fc, fin):
+    """Раздел 12 ТЗ: три таблицы — цены, нужный темп, прогноз и час окончания."""
+    it = run(end, **over)
+    assert [i["new"] for i in it] == new
+    assert [round(i["need"]) for i in it] == need
+    assert [round(i["forecast"]) for i in it] == fc
+    assert [hour(i["finish"]) for i in it] == fin
+
+
+def test_equal_rates_keep_prices():
+    r = [dict(id=v, stock=1000, price=2499, rate=0) for v in V]
+    t = P.effective_days(NOW, END, START)
+    for x in r:
+        x["rate"] = 1000 / t
+    assert all(i["new"] == 2499 for i in P.plan(r, NOW, START, END))
+
+
+def test_unlimited_solution_hits_need():
+    it = [dict(id=v, rate=10 + 7 * k, need=60 - 5 * k, lo=1e-3, hi=1e3) for k, v in enumerate(V)]
+    f = P.forecast(it, P.solve(it))
+    assert all(abs(f[i["id"]] - i["need"]) < 1e-4 for i in it)
+
+
+def test_later_end_not_cheaper():
+    sums = [sum(i["new"] for i in run(END + timedelta(days=d))) for d in range(4)]
+    assert sums == sorted(sums)
+
+
+def test_fixed_min_max_and_day_caps():
+    it = {i["id"]: i for i in run(**{"512_ГБ": {"fixed": True}, "1_ТБ": {"pmin": 3200}, "256_ГБ": {"pmax": 4000},
+                                     "2_ТБ": {"price24": 2549 / .76}})}
+    assert it["512 ГБ"]["new"] == 3299
+    assert it["1 ТБ"]["new"] >= 3200
+    assert it["256 ГБ"]["new"] <= 4000
+    assert it["2 ТБ"]["new"] >= 2499                      # за сутки уже −24% — ещё не больше 1%
+
+
+# ---------------------------------------------------------------- из базы «Статистики Ozon»
+PROF = {"id": "p1", "name": "birshop", "client_id": "123", "ozon_data_shop": "birshop", "calc_rules": {}, "products": {}}
+CLOCK = datetime(2026, 12, 19, 16, 45)
+
+
+@pytest.fixture()
+def base(tmp_path, monkeypatch):
+    monkeypatch.setattr(ST, "DATA", str(tmp_path / "app"))
+    path, _ = RB.build_sd7(str(tmp_path / "db"))
+    monkeypatch.setenv("OZON_DATA_DB", path)
+    return path
+
+
+def sku(o, v):
+    return next(i for i in o["plan"]["items"] if i["variant"] == v)
+
+
+def test_overview_from_base(base):
+    o = P.overview(PROF, clock=CLOCK)
+    p = o["plan"]
+    assert o["key"] == "7сд" and "error" not in p
+    assert [i["variant"] for i in p["items"]] == RB.V7
+    assert p["orders_at"] == "2026-12-19 16:38" and p["day"] == 6
+    left = sum(RB.SD7_REAL["left"].values())
+    assert abs(p["total"]["stock"] - left) <= .03 * left
+    # фактический темп последних суток ~500 шт/сутки
+    assert 380 <= p["total"]["rate"] <= 620
+    assert sku(o, "1 ТБ")["rate"] < sku(o, "128 ГБ")["rate"]
+    assert p["check"]                                      # есть с чем сравнить прогноз
+
+
+def test_cancelled_bulk_and_one_ruble_not_demand(base):
+    before = P.overview(PROF, clock=CLOCK)
+    c = sqlite3.connect(base)
+    s, pr = int(sku(before, "2 ТБ")["id"]), sku(before, "2 ТБ")["price"]
+    for k in range(12):
+        ts = f"2026-12-19T12:{k:02d}:00Z"
+        for no, qty, price, st in ((f"77-{k:04d}-1", 1, pr, "cancelled"), (f"88-{k:04d}-1", 1, 1, "delivered"),
+                                   (f"99-{k // 3:04d}-{k}", 1, pr, "delivered")):      # 99-…: по 3 шт в заказе
+            c.execute("INSERT INTO hist_posting_item (shop, scheme, posting_number, sku, date_msk, status, quantity, "
+                      "price, name, created_at) VALUES ('birshop','FBO',?,?,'2026-12-19',?,?,?,'x',?)",
+                      (no, s, st, qty, price, ts))
+    c.commit()
+    c.close()
+    after = P.overview(PROF, clock=CLOCK)
+    a, b = sku(before, "2 ТБ"), sku(after, "2 ТБ")
+    assert abs(a["rate"] - b["rate"]) < 1
+    assert b["opt"] > a["opt"] + 1.5
+
+
+def test_same_data_same_result(base):
+    assert P.overview(PROF, clock=CLOCK) == P.overview(PROF, clock=CLOCK)
+
+
+def test_settings_change_plan(base):
+    o = P.overview(PROF, clock=CLOCK)
+    s = sku(o, "128 ГБ")["id"]
+    P.save_set("p1", "7сд", {"end": "2026-12-27T08:00", "leftover": 0, "g": 60, "min_profit": 100,
+                             "items": {s: {"mode": "fixed"}, sku(o, "1 ТБ")["id"]: {"cost": 5000}}}, CLOCK)
+    o2 = P.overview(PROF, clock=CLOCK)
+    assert o2["plan"]["end"] == "2026-12-27 08:00" and not o2["plan"]["end_default"]
+    x = sku(o2, "128 ГБ")
+    assert x["new"] == x["price"] and "закреплена" in x["why"]
+    y = sku(o2, "1 ТБ")
+    assert y["pmin"] == 8500 and y["new"] >= 8500           # (5000 + 100) / 0,6
+
+
+def test_action_limit(base):
+    o = P.overview(PROF, clock=CLOCK)
+    x = sku(o, "64 ГБ")
+    c = sqlite3.connect(base)
+    c.executescript("CREATE TABLE snap_action (shop TEXT, date_msk TEXT, action_id INTEGER, title TEXT);"
+                    "CREATE TABLE snap_action_product (shop TEXT, date_msk TEXT, action_id INTEGER, sku INTEGER, "
+                    "max_action_price REAL);")
+    c.execute("INSERT INTO snap_action VALUES ('birshop','2026-12-19',5,'Эластичный бустинг')")
+    c.execute("INSERT INTO snap_action_product VALUES ('birshop','2026-12-19',5,?,?)", (int(x["id"]), x["price"]))
+    c.commit()
+    c.close()
+    P.save_set("p1", "7сд", {"end": "2027-01-10T08:00"}, CLOCK)       # времени много — цены хочется поднять
+    y = sku(P.overview(PROF, clock=CLOCK), "64 ГБ")
+    assert y["new"] <= x["price"] and "Эластичный бустинг" in y["why"]
+
+
+def test_bad_settings_rejected_and_not_saved(base):
+    for bad in ({"end": "2026-12-19T18:00"}, {"end": "чепуха"}, {"g": 0}, {"g": 140}, {"leftover": -1},
+                {"items": {"1": {"mode": "own"}}}, {"items": {"1": {"mode": "x"}}},
+                {"items": {"1": {"pmin": 10, "pmax": 5}}}):
+        with pytest.raises(DM.DemandError):
+            P.save_set("p1", "7сд", bad, CLOCK)
+    assert P.load_set("p1", "7сд") == {}
+
+
+def test_stale_data_warns(base):
+    p = P.overview(PROF, clock=CLOCK + timedelta(hours=5))["plan"]
+    assert any("больше часа назад" in w for w in p["warnings"])
+    assert p["orders_at"] == "2026-12-19 16:38"
+
+
+def test_price_change_found_once():
+    t = datetime(2026, 12, 20)
+    o = [dict(sku="1", t=t + timedelta(hours=h), price=p) for h, p in
+         ((1, 1000), (2, 1000), (3, 950), (4, 1000), (6, 1200), (7, 1200))]       # 950 — одиночный, не изменение
+    s = {"1": [(t + timedelta(hours=h), p) for h, p in ((0, 1010), (3, 1010), (6.5, 1210), (9, 1210))]}
+    ch = P.price_changes(o, s, ["1"])["1"]
+    assert len(ch) == 1 and ch[0][0] == t + timedelta(hours=6)
+
+
+def test_ask_fresh(monkeypatch):
+    calls = []
+    answers = iter([{"ready": False, "pct": 0}, {"ready": False, "pct": 66}, {"ready": True, "errors": []}])
+    monkeypatch.setattr(P, "_stat", lambda path, body, timeout=15: calls.append((path, body)) or next(answers))
+    assert P.ask_fresh(PROF, pause=0) is None
+    assert [c[0] for c in calls] == ["/api/fresh", "/api/fresh/status", "/api/fresh/status"]
+    monkeypatch.setattr(P, "_stat", lambda *a, **k: {"ready": True, "errors": [{"what": "stocks_cluster", "error": "429"}]})
+    assert "остатки" in P.ask_fresh(PROF, pause=0)
+
+
+def test_no_connection_is_explained(monkeypatch):
+    monkeypatch.setenv("OZON_STAT_URL", "http://127.0.0.1:9")
+    assert "нет связи" in P.ask_fresh(PROF)
+
+
+def test_demo(tmp_path, monkeypatch):
+    monkeypatch.setattr(ST, "DATA", str(tmp_path))
+    o = P.overview({"id": "d", "demo": True})
+    assert [i["new"] for i in o["plan"]["items"]] == [1699, 2599, 3299, 4249, 2799, 2799, 2449]

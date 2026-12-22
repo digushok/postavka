@@ -115,6 +115,11 @@ DEFAULT_RULES = {
     "plan_bulk_units": 3,
     "plan_price_change_pct": 3,
     "plan_lag_days": 3,
+    "price_b": 3.5,
+    "price_eps": 1.5,
+    "price_leftover": 200,
+    "price_step_down": 15,
+    "price_step_up": 10,
 }
 
 RULES_HELP = {
@@ -155,6 +160,11 @@ RULES_HELP = {
     "plan_bulk_units": "Планирование: опт — столько и больше штук одного артикула в одном заказе; опт уменьшает остаток, но не входит в доли спроса",
     "plan_price_change_pct": "Планирование: цена продавца или покупателя за последние часы окна менялась больше чем на столько % — прогноз ровно по этому темпу, без кривой затухания",
     "plan_lag_days": "Планирование: объём кончается на столько дней позже (раньше) остальных — подсказка снизить (поднять) цену",
+    "price_b": "Цены: насколько легко покупатели переходят между объёмами партии (от 2 до 5; больше — цены двигаются мягче)",
+    "price_eps": "Цены: насколько общий спрос партии зависит от цен (от 0.8 до 1.9 и меньше price_b)",
+    "price_leftover": "Цены: сколько штук партии можно оставить непроданными к дате окончания, если для партии не вписано своё",
+    "price_step_down": "Цены: на сколько % самое большее снижать цену за один раз",
+    "price_step_up": "Цены: на сколько % самое большее поднимать цену за один раз",
     "plan_supply_months": "Планирование: только товары, принятые на склад Озона за столько последних календарных месяцев (от последней подтверждённой приёмки SKU)",
     "returns_factor": "Какую долю товаров «возвращаются от покупателей» считать запасом к приезду поставки (0.45 = 45%): возврат идёт до склада 1–3 недели, часть не годится к продаже",
     "cancel_warn_pp": "Предупреждать, если отмен в кластере больше, чем в среднем по товару, на столько процентных пунктов",
@@ -239,7 +249,7 @@ def check_rules(rules):
               "price_band_pct", "price_off_weight", "sale_day_weight", "low_own_uplift",
               "plan_buffer_days", "plan_warn_days", "plan_frozen_days", "plan_low_units", "plan_next_batch_pct",
               "plan_top_count", "plan_top_days", "plan_supply_months", "plan_lead_arrive_pct", "plan_recent_hours", "plan_recent_min_units", "plan_bulk_units",
-              "plan_price_change_pct", "plan_lag_days", "cancel_warn_pp", "cancel_warn_min_orders", "uplift_window_days", "variant_out_pct",
+              "plan_price_change_pct", "plan_lag_days", "price_b", "price_eps", "price_leftover", "price_step_down", "price_step_up", "cancel_warn_pp", "cancel_warn_min_orders", "uplift_window_days", "variant_out_pct",
               "share_price_pct", "tail_sale_pct", "tail_left_pct", "share_min_days", "soldout_stock_pct",
               "soldout_sold_pct", "soldout_out_share", "auto_ref_days", "auto_ref_max", "auto_size_min_days",
               "auto_size_peak_pct", "share_gap_rub", "filled_curve_weight", "soldout_decay", "variant_low_units",
@@ -275,6 +285,10 @@ def check_rules(rules):
         raise DemandError("small_cluster: round, zero или box")
     if not isinstance(r["no_uplift"], list) or not isinstance(r["exclusions"], list):
         raise DemandError("no_uplift и exclusions — списки […]")
+    if not 2 <= r["price_b"] <= 5 or not .8 <= r["price_eps"] <= 1.9:
+        raise DemandError("price_b — от 2 до 5, price_eps — от 0.8 до 1.9")
+    if r["price_step_down"] > 25 or r["price_step_up"] > 20:
+        raise DemandError("price_step_down — не больше 25, price_step_up — не больше 20")
     if not 1 <= r["plan_lead_arrive_pct"] <= 100:
         raise DemandError("plan_lead_arrive_pct: процент от 1 до 100")
     if not isinstance(r["plan_lead_skip"], list) or any(

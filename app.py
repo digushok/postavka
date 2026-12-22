@@ -1153,6 +1153,35 @@ def api_plan_lines_save(b):
     return api_plan_lines({})
 
 
+def api_prices_overview(b):
+    """Вкладка «Цены»: партии и расчёт выбранной (key). fresh — сначала попросить у «Статистики Ozon» свежие заказы,
+    остатки и цены (не старше 10 минут — не просим). Цены в Озоне не меняются."""
+    import demand as DM
+    import pricing as PC
+    p = ST.get_profile()
+    try:
+        err = PC.ask_fresh(p) if b.get("fresh") and not p.get("demo") else None
+        return dict(PC.overview(p, b.get("key") or None), fresh_error=err, profile_id=p["id"])
+    except DM.DemandError as e:
+        raise OzonError(str(e))
+
+
+def api_prices_set(b):
+    """Дата окончания, допустимый остаток, себестоимость, режимы объёмов — сохранить и сразу пересчитать."""
+    import demand as DM
+    import pricing as PC
+    p = ST.get_profile()
+    key = str(b.get("key") or "")
+    if not key:
+        raise OzonError("Не выбрана партия")
+    try:
+        PC.save_set(p["id"], key, b.get("set") or {}, PC.clock_of(p),
+                    PC._dt(b["end_now"]) if b.get("end_now") else None)
+        return dict(PC.overview(p, key), profile_id=p["id"])
+    except DM.DemandError as e:
+        raise OzonError(str(e))
+
+
 def api_plan_status(b):
     return {"job": _plan_status()}
 
@@ -1511,7 +1540,7 @@ JOBABLE = {"/api/demand/plan": "Расчёт по спросу", "/api/demand/ne
            "/api/products/latest_kind": "Последние карточки в Озоне", "/api/batch/recommend": "Рекомендация кластера",
            "/api/demand/groups": "Группы SKU из «Статистики Ozon»", "/api/batch/add_supply": "Поставки из Озона",
            "/api/batch/check_labels": "Проверка этикеток", "/api/plan/lines": "Линейки из «Статистики Ozon»",
-           "/api/legacy/find": "Поиск старых настроек"}
+           "/api/legacy/find": "Поиск старых настроек", "/api/prices/overview": "Свежие данные и расчёт цен"}
 
 
 def api_job_status(b):
@@ -1898,7 +1927,7 @@ ROUTES = {
     "/api/batch/stop": api_batch_stop, "/api/batch/cancel": api_batch_cancel,
     "/api/batch/rebuild": api_batch_rebuild,
     "/api/batch/ack": api_batch_ack, "/api/matrix/import": api_matrix_import, "/api/batch/rename": api_batch_rename, "/api/product_label/upload": api_product_label_upload, "/api/batch/label_done": api_batch_label_done, "/api/batch/check_labels": api_batch_check_labels,
-    "/api/batch/relabel": api_batch_relabel, "/api/batch/replace": api_batch_replace, "/api/batch/recommend": api_batch_recommend, "/api/batch/retry": api_batch_retry, "/api/batch/retry_all": api_batch_retry_all, "/api/batch/limit": api_batch_limit, "/api/demand/status": api_demand_status, "/api/demand/settings": api_demand_settings, "/api/demand/plan": api_demand_plan, "/api/demand/groups": api_demand_groups, "/api/demand/bind": api_demand_bind, "/api/demand/top": api_demand_top, "/api/plan/overview": api_plan_overview, "/api/plan/run": api_plan_run, "/api/plan/lines": api_plan_lines, "/api/plan/lines/save": api_plan_lines_save, "/api/plan/status": api_plan_status, "/api/plan/hide": api_plan_hide, "/api/plan/manual": api_plan_manual, "/api/demand/newplan": api_demand_newplan, "/api/drafts": api_drafts, "/api/draft/save": api_draft_save, "/api/draft/load": api_draft_load, "/api/draft/delete": api_draft_delete, "/api/products/find_new": api_find_new, "/api/products/search": api_product_search, "/api/products/latest_kind": api_latest_kind, "/api/demand/recommend": api_demand_recommend, "/api/job/status": api_job_status, "/api/demand/categories": api_demand_categories, "/api/batch/delete": api_batch_delete,
+    "/api/batch/relabel": api_batch_relabel, "/api/batch/replace": api_batch_replace, "/api/batch/recommend": api_batch_recommend, "/api/batch/retry": api_batch_retry, "/api/batch/retry_all": api_batch_retry_all, "/api/batch/limit": api_batch_limit, "/api/demand/status": api_demand_status, "/api/demand/settings": api_demand_settings, "/api/demand/plan": api_demand_plan, "/api/demand/groups": api_demand_groups, "/api/demand/bind": api_demand_bind, "/api/demand/top": api_demand_top, "/api/plan/overview": api_plan_overview, "/api/plan/run": api_plan_run, "/api/plan/lines": api_plan_lines, "/api/plan/lines/save": api_plan_lines_save, "/api/plan/status": api_plan_status, "/api/prices/overview": api_prices_overview, "/api/prices/set": api_prices_set, "/api/plan/hide": api_plan_hide, "/api/plan/manual": api_plan_manual, "/api/demand/newplan": api_demand_newplan, "/api/drafts": api_drafts, "/api/draft/save": api_draft_save, "/api/draft/load": api_draft_load, "/api/draft/delete": api_draft_delete, "/api/products/find_new": api_find_new, "/api/products/search": api_product_search, "/api/products/latest_kind": api_latest_kind, "/api/demand/recommend": api_demand_recommend, "/api/job/status": api_job_status, "/api/demand/categories": api_demand_categories, "/api/batch/delete": api_batch_delete,
     "/api/newcards/start": api_newcards_start, "/api/newcards/list": api_newcards_list, "/api/newcards/action": api_newcards_action,
     "/api/export": api_export, "/api/import": api_import,
     "/api/legacy/find": api_legacy_find, "/api/legacy/import": api_legacy_import, "/api/batch/sync": api_batch_sync, "/api/open": api_open_folder,
