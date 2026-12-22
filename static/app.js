@@ -1826,7 +1826,7 @@ function renderSettings() {
     : `<tr class="empty"><td>Товары появятся здесь после первого ввода SKU.</td></tr>`;
   $("#spFind").classList.toggle("hidden", prods.length < 8);
   spFilter();
-  renderLogs();
+  renderLogs(); loadTg();
   renderDemandSettings();
   $("#sShops").innerHTML = APP.profiles.map((p) => `<div class="shop-row"><b>${esc(p.name)}</b>${p.demo ? ' <span class="chip plain">демо</span>' : ""}${p.id === P.id ? ' <span class="chip ok">текущий</span>' : ""}<div class="acts">${p.id !== P.id ? `<a class="link" data-sel="${p.id}">Выбрать</a><a class="link" style="color:var(--err)" data-del="${p.id}">Удалить</a>` : ""}</div></div>`).join("");
   $$("#sShops [data-sel]").forEach((a) => (a.onclick = async () => { await api("/api/profile/select", { id: a.dataset.sel }); APP.shop = a.dataset.sel; APP.clusters = null; await init(); showTab("settings"); }));
@@ -2382,6 +2382,46 @@ function applyDemand(r, src = "demand", quiet = false) {
   bindRows(); saveDraft(); renderNew();
   if (!quiet) toast(src === "newbatch" ? "Новая партия посчитана — проверьте количество и таблицу" : "Распределение заполнено по спросу — проверьте таблицу");
 }
+/* ---- Telegram-бот (tgbot.py): один на все магазины, работает только на сервере ---- */
+let TG_WAIT = null;
+async function loadTg() {
+  $("#tgCard").classList.toggle("hidden", !APP.server);
+  if (!APP.server) return;
+  try { renderTg(await api("/api/telegram/get")); } catch (e) { $("#tgState").textContent = e.message; }
+}
+function renderTg(t, form = true) {
+  if (form) {
+    $("#tgToken").value = ""; $("#tgToken").placeholder = t.token_set ? "сохранён — введите новый, чтобы заменить" : "";
+    $("#tgTime").value = t.time; $("#tgAds").checked = t.ads; $("#tgSum").checked = t.summary;
+    $("#tgProxy").value = t.proxy; $("#tgApi").value = t.api_url;
+    $("#tgNet").open = !!(t.proxy || t.api_url || t.status.error); $("#tgHelp").open = !t.token_set;
+  }
+  const bot = t.bot ? `<a href="https://t.me/${esc(t.bot)}" target="_blank" rel="noopener">@${esc(t.bot)}</a>` : "Бот";
+  $("#tgState").innerHTML = (t.linked ? `<span class="chip ok">работает</span> ${bot} пишет: ${esc(t.chat_name || "вам")}`
+    : t.bot ? `${bot} готов, осталось привязать ваш Telegram` : t.token_set ? "Токен сохранён" : "Не подключён")
+    + (t.token_set && t.status.error ? `<div class="err-text">${esc(t.status.error)}</div>` : "");
+  $("#tgLink").classList.toggle("hidden", !t.bot || t.linked);
+  $("#tgTest").classList.toggle("hidden", !t.linked); $("#tgUnlink").classList.toggle("hidden", !t.linked);
+  clearInterval(TG_WAIT);
+  if (t.link && !t.linked) {
+    $("#tgMsg").innerHTML = `<p>Откройте на телефоне или компьютере с Telegram: <a href="${esc(t.link)}" target="_blank" rel="noopener">${esc(t.link)}</a> и нажмите «Запустить». Ссылка действует 30 минут.</p>`;
+    TG_WAIT = setInterval(async () => {
+      if ($("#tab-settings").classList.contains("hidden")) return clearInterval(TG_WAIT);
+      try { const n = await api("/api/telegram/get"); if (n.linked || !n.link) { $("#tgMsg").textContent = ""; renderTg(n, false); } } catch (e) { /* спросим ещё раз */ }
+    }, 4000);
+  }
+}
+async function tgDo(btn, path, body, ok, form = false) {
+  const b = $(btn); b.disabled = true; $("#tgMsg").textContent = "Подождите…";
+  try { const t = await api(path, body); $("#tgMsg").innerHTML = ok ? `<span class="muted">${esc(ok)}</span>` : ""; renderTg(t, form); }
+  catch (e) { $("#tgMsg").innerHTML = `<span class="err-text">${esc(e.message)}</span>`; }
+  finally { b.disabled = false; }
+}
+$("#tgSave").onclick = () => tgDo("#tgSave", "/api/telegram/save", { token: $("#tgToken").value.trim(), time: $("#tgTime").value, ads: $("#tgAds").checked, summary: $("#tgSum").checked, proxy: $("#tgProxy").value.trim(), api_url: $("#tgApi").value.trim() }, "Сохранено", true);
+$("#tgCheck").onclick = () => tgDo("#tgCheck", "/api/telegram/check", { proxy: $("#tgProxy").value.trim(), api_url: $("#tgApi").value.trim() }, "Сервер видит Telegram");
+$("#tgLink").onclick = () => tgDo("#tgLink", "/api/telegram/link", {}, "");
+$("#tgTest").onclick = () => tgDo("#tgTest", "/api/telegram/test", {}, "Отправлено");
+$("#tgUnlink").onclick = () => tgDo("#tgUnlink", "/api/telegram/unlink", {}, "Отвязан");
 async function renderLogs() {
   const box = $("#sLogs");
   box.innerHTML = "";
