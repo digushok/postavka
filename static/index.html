@@ -249,6 +249,34 @@
         <div class="row" style="margin-top:10px"><input id="spPlanSku" placeholder="SKU товара" style="max-width:200px" inputmode="numeric"><button class="btn soft" id="spPlanAdd" title="Добавить товар в список и отметить «В планировании»">+ В планирование</button></div>
       </div>
 
+      <div class="card hidden" id="tgCard">
+        <div class="card-h"><div><h2>Telegram-бот</h2><p class="sub">Присылает рост расхода на рекламу и утреннюю сводку по всем магазинам: что сделать, когда кончатся партии и каждый объём, основные товары</p></div></div>
+        <div id="tgState" class="muted" style="margin-bottom:10px"></div>
+        <div class="form2">
+          <label class="fld">Токен бота<input id="tgToken" type="password" autocomplete="new-password"></label>
+          <label class="fld">Сводка каждый день в (МСК)<input id="tgTime" type="time"></label>
+          <label class="switch"><input type="checkbox" id="tgAds"><span class="sw"></span>Рост расхода на рекламу</label>
+          <label class="switch"><input type="checkbox" id="tgSum"><span class="sw"></span>Утренняя сводка</label>
+        </div>
+        <details class="changes" id="tgNet"><summary>Если сервер не видит Telegram</summary>
+          <p class="muted small">Заполните что-то одно. Посредник видит токен и сообщения, поэтому берите только свой.</p>
+          <div class="form2">
+            <label class="fld">HTTP-прокси<input id="tgProxy" placeholder="http://логин:пароль@адрес:порт" autocomplete="off"></label>
+            <label class="fld">Адрес посредника вместо api.telegram.org<input id="tgApi" placeholder="https://…" autocomplete="off"></label>
+          </div>
+        </details>
+        <div class="row"><button class="btn primary" id="tgSave">Сохранить</button><button class="btn soft" id="tgCheck">Проверить связь</button><button class="btn soft hidden" id="tgLink">Привязать мой Telegram</button><button class="btn soft hidden" id="tgTest">Прислать сводку сейчас</button><button class="btn ghost hidden" id="tgUnlink">Отвязать</button></div>
+        <div id="tgMsg"></div>
+        <details class="changes keyhelp" id="tgHelp"><summary>Как подключить</summary>
+          <ol>
+            <li>Нажмите «Проверить связь»: видит ли сервер Telegram.</li>
+            <li>В Telegram откройте <a href="https://t.me/BotFather" target="_blank" rel="noopener">@BotFather</a>, отправьте <b>/newbot</b>, придумайте имя. Он пришлёт токен.</li>
+            <li>Вставьте токен сюда и нажмите «Сохранить». Никому его не пересылайте.</li>
+            <li>Нажмите «Привязать мой Telegram», откройте ссылку и нажмите «Запустить». Отвечать бот будет только вам.</li>
+          </ol>
+        </details>
+      </div>
+
       <div class="card">
         <div class="card-h"><div><h2>О программе</h2><p class="sub" id="aboutSub"></p></div>
           <div class="actions"><button class="btn soft" id="updCheck">Проверить обновления</button></div></div>

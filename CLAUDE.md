@@ -126,6 +126,12 @@
 - Шкала долгих расчётов (3.15.0): `progress.py` — `PR.start` (фон), `PR.report(сделано, всего, подпись)` из любого места
   расчёта (репортёр привязан к потоку), `PR.part(a, b)` — вложенный расчёт; `{"_job": 1}` в теле запроса к маршруту из
   `JOBABLE` → `{job}`, ход — `/api/job/status`; в `app.js` — `apiJob(путь, тело, заголовок)`, панель `#jobBox`.
+- Telegram-бот (6.2.0): `tgbot.py`, один на все магазины, запускается только на сервере (`serve_server_mode`). Сам ничего не
+  считает: реклама — `alerts.json` «Статистики» (`ads_tick`, повтор при росте × 1,5; «скрыть везде» — `pricing._stat`), сводка,
+  партии и товары — сохранённый расчёт «Планирования» (`TG.PLAN`/`PLAN_SLOT` задаёт app.py), `discount_note` — `discount_curve`.
+  Данные — `DATA/telegram.json` (токен: не отдавать в интерфейс и `/export`) и `telegram_state.json` (очередь `outbox`,
+  что показано). Привязка — одноразовый код в ссылке. `/api/telegram/*`, `loadTg` в app.js. В РФ api.telegram.org бывает
+  закрыт — `proxy` (только HTTP) или `api_url`. С настоящим Telegram не проверено. Тесты — `tests/test_tgbot.py`.
 - `xlsx.py` — импорт/шаблон Excel без зависимостей. `ozon_api.py` — клиент Озона. `mock_ozon.py` — демо-Озон.
 - `static/` — интерфейс (один `app.js`). `fonts/DejaVuSans-Bold.ttf` — кириллица в PDF.
 
