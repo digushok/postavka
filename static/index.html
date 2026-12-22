@@ -20,9 +20,10 @@
   <div class="top-in">
     <div class="brand"><img src="icon.svg" alt="" class="logo"><div><b>Поставки Ozon</b><span>FBO · кросс-докинг</span></div></div>
     <nav class="tabs">
-      <button data-tab="new" class="on">Новая поставка</button>
+      <button data-tab="new" class="on"><span class="tab-long">Новая поставка</span><span class="tab-short">Поставка</span></button>
       <button data-tab="batches">Партии</button>
-      <button data-tab="plan">Планирование</button>
+      <button data-tab="plan"><span class="tab-long">Планирование</span><span class="tab-short">План</span></button>
+      <button data-tab="prices">Цены</button>
       <button data-tab="settings">Настройки</button>
     </nav>
     <div class="shop">
@@ -165,6 +166,21 @@
     <div class="card">
       <details id="plTableBox"><summary><b>Подробно таблицей</b> <span class="muted small">— все цифры по каждой строке</span></summary><div id="plTable"></div></details>
     </div>
+  </section>
+
+  <!-- ======================= ЦЕНЫ ======================= -->
+  <section id="tab-prices" class="tab hidden">
+    <div class="card">
+      <div class="card-h"><div><h2>Цены</h2><p class="sub">Какие цены поставить, чтобы партия продалась к нужной дате. Это совет: в Ozon программа цены не меняет</p></div>
+        <div class="actions"><select id="prSel" class="pill-select" title="Партия"></select><button class="btn soft" id="prFresh" title="«Статистика Ozon» соберёт свежие заказы, остатки и цены, затем расчёт">↻ Обновить данные</button></div></div>
+      <div id="prInfo"></div>
+      <div id="prHead"></div>
+    </div>
+    <div class="card hidden" id="prCard">
+      <div class="card-h"><div><h2>Было → станет</h2><p class="sub">Нажмите ⚙ у объёма, чтобы закрепить цену, сдвинуть его дату или вписать себестоимость</p></div></div>
+      <div id="prTable"></div>
+    </div>
+    <div class="card hidden" id="prMore"></div>
   </section>
 
   <!-- ======================= НАСТРОЙКИ ======================= -->
