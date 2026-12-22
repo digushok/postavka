@@ -327,6 +327,37 @@ def load_costs(c, shop, skus):
     return out
 
 
+FEE_DAYS, FEE_MIN_QTY = 30, 50       # начисления за сколько дней и от скольких проданных штук им можно верить
+
+
+def load_fees(c, shop, profile, key, today):
+    """Сколько % цены остаётся после удержаний Озона, НДС и налога с выручки — по начислениям из витрины «Статистики»
+    за FEE_DAYS дней: эта партия, мало продаж — все партии её линейки. Реклама не вычтена. → {g, src} или None."""
+    need = ("sku", "date_msk", "fin_revenue", "fin_qty", "fin_payout", "vat", "tax")
+    if not _table(c, "mart_daily_sku", need):
+        return None
+    groups = PL.sku_groups(c, shop)
+    rules, manual = PL.line_rules(profile), profile.get("plan_lines") or {}
+    line = PL.group_line(key, rules, manual)
+    rows = [(groups.get(str(r[0])), *[float(x or 0) for x in r[1:]]) for r in c.execute(
+        "SELECT sku, fin_revenue, fin_qty, fin_payout, vat, tax FROM mart_daily_sku WHERE shop = ? AND date_msk >= ? "
+        "AND date_msk <= ? AND fin_payout IS NOT NULL", (shop, PL._iso(today - timedelta(days=FEE_DAYS)), PL._iso(today)))]
+    for src, ok in ((f"по начислениям партии за {FEE_DAYS} дней", lambda k: k == key),
+                    (f"по начислениям таких же партий за {FEE_DAYS} дней",
+                     lambda k: line and k and PL.group_line(k, rules, manual) == line)):
+        xs = [r[1:] for r in rows if ok(r[0])]
+        rev, qty, pay, vat, tax = (sum(x[i] for x in xs) for i in range(5))
+        if qty < FEE_MIN_QTY or rev <= 0:
+            continue
+        # налог с выручки — одна и та же доля каждый день; с прибыли — разная, при цене «в ноль» его нет: не вычитаем
+        shares = [x[4] / (x[0] - x[3]) for x in xs if x[0] - x[3] > 500]
+        flat = bool(shares) and max(shares) - min(shares) < .005
+        g = (pay - vat - (tax if flat else 0)) / rev * 100
+        if 10 <= g <= 100:
+            return {"g": round(g, 1), "src": src + ("" if flat or not tax else ", налог на прибыль не вычтен")}
+    return None
+
+
 CHANGE = .02            # цена «изменилась», если больше чем на столько
 
 
@@ -589,10 +620,11 @@ def batch_plan(c, shop, profile, info, rules, clock):
         else:
             end, dflt = e, False
     leftover = st["leftover"] if st.get("leftover") is not None else float(rules["price_leftover"])
-    g = (st.get("g") or 0) / 100
+    fees = load_fees(c, shop, profile, key, now.date())
+    g = (st.get("g") or (fees or {}).get("g") or 0) / 100
     limits, costs = load_limits(c, shop, live), load_costs(c, shop, live)
     d7 = max(1.0, min(7.0, (now - start).total_seconds() / 86400))
-    rows = []
+    rows, under = [], []
     for s in sorted(live, key=(lambda x: var[x]) if info["line"] == "pb" else (lambda x: NB.vol_key(var[x]))):
         x = (st.get("items") or {}).get(s) or {}
         mode = x.get("mode") or "batch"
@@ -617,8 +649,13 @@ def batch_plan(c, shop, profile, info, rules, clock):
         r["pmin"], r["pmin_why"] = x.get("pmin"), "ваш предел"
         if cst and g:
             low = (cst + (st.get("min_profit") or 0)) / g
-            if low > (r["pmin"] or 0):
-                r["pmin"], r["pmin_why"] = math.ceil(low), "себестоимость и удержания Ozon"
+            if st.get("g"):
+                if low > (r["pmin"] or 0):
+                    r["pmin"], r["pmin_why"] = math.ceil(low), "себестоимость и удержания Ozon"
+            elif r["pmin"] is None:             # удержания посчитаны сами: не даём снижать, но и цену вверх не тянем
+                r["pmin"], r["pmin_why"] = min(math.ceil(low), price[s]), "себестоимость и удержания Ozon"
+                if low > price[s]:
+                    under.append(f"{var[s]} (нужно от {PL.fmt_int(math.ceil(low))} ₽)")
         r["pmax"], r["pmax_why"] = x.get("pmax"), "ваш предел"
         lim = limits.get(s)
         r["limit"] = lim
@@ -629,6 +666,9 @@ def batch_plan(c, shop, profile, info, rules, clock):
                         f"({r['pmax_why']}) — цена не меняется, решите сами")
             r["fixed"], r["pmin"], r["pmax"] = True, None, None
         rows.append(r)
+    if under:
+        warn.append("Цена уже ниже себестоимости с удержаниями Ozon: " + ", ".join(under) + ". Ниже не советуем; чтобы "
+                    "распродавать дешевле, впишите объёму свою минимальную цену (⚙)")
     out = compute(rows, now, start, end, rules, leftover, g, cards)
     # ---- можно ли уже менять, что насторожило
     if lastch:
@@ -651,7 +691,8 @@ def batch_plan(c, shop, profile, info, rules, clock):
         warn.append("Чувствительность к цене измерена на картах памяти (7сд) — для этой партии совет грубее")
     out.update(key=key, line=info["line"], start=PL._iso(start.date()), day=(now.date() - start.date()).days + 1,
                end=_f(end), end_default=dflt, leftover=leftover, leftover_default=st.get("leftover") is None,
-               g=st.get("g"), min_profit=st.get("min_profit"), orders_at=_f(now), stock_at=_f(stock_at),
+               g=st.get("g"), g_auto=(fees or {}).get("g"), g_src=(fees or {}).get("src"),
+               no_cost=[r["variant"] for r in rows if not r["cost"]], min_profit=st.get("min_profit"), orders_at=_f(now), stock_at=_f(stock_at),
                buyer=round(known[-1][1] * 100) if known else None, buyer_at=_f(known[-1][0]) if known else None,
                last_change=_f(lastch), warnings=warn,
                check=[{"from": _f(x["from"]), "to": _f(x["to"]), "exp": round(x["exp"]), "fact": round(x["fact"]),
