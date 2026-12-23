@@ -1161,7 +1161,7 @@ def api_prices_overview(b):
     import pricing as PC
     p = ST.get_profile()
     try:
-        err = PC.ask_fresh(p) if b.get("fresh") and not p.get("demo") else None
+        err = PC.ask_fresh(p, skus=PC.batch_skus(p, b.get("key") or None)) if b.get("fresh") and not p.get("demo") else None
         return dict(PC.overview(p, b.get("key") or None), fresh_error=err, profile_id=p["id"])
     except DM.DemandError as e:
         raise OzonError(str(e))

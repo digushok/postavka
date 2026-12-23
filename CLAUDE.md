@@ -120,7 +120,7 @@
   «продано» без отмен. Тесты — `tests/test_planning.py`.
 - `pricing.py` — вкладка «Цены» (6.0.0): совет по ценам партии к дате окончания, в Озон ничего не пишет. `plan`/`solve`/`forecast` —
   формулы ТЗ (контрольные таблицы — `tests/test_pricing.py`), `chain` — темп по окнам между изменениями цен и скидки, `batch_plan` —
-  данные из ozon_data, `load_fees` — доля цены после удержаний по начислениям (6.1.0), `overview`; настройки партий — `DATA/prices/<id>.json` (`save_set`). Свежие данные — `ask_fresh` → «Статистика
+  данные из ozon_data, `load_fees` — доля цены после удержаний по начислениям (6.1.0), `limits_of`/`reach_date`/`compare` — пределы и недостижимый срок (6.3.0), `stock_now` — одно число остатка, `overview`; настройки партий — `DATA/prices/<id>.json` (`save_set`). Свежие данные — `ask_fresh` → «Статистика
   Ozon» 2.3.0+ `/api/fresh` (`stat_url`: `OZON_STAT_URL`, на сервере `http://ozon_data:8765`, сеть Docker `ozon`). `/api/prices/overview|set`,
   в `app.js` — `loadPrices`/`renderPrices`/`prEdit`. Дальше: проверка на одном товаре → кнопка «Применить». Демо — пример 7сд.
 - Шкала долгих расчётов (3.15.0): `progress.py` — `PR.start` (фон), `PR.report(сделано, всего, подпись)` из любого места

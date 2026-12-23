@@ -21,7 +21,7 @@ V = [d[0] for d in P.DEMO]
 def rows(**over):
     out = []
     for v, stock, price, n, prior in P.DEMO:
-        out.append(dict(id=v, stock=stock, price=price, rate=P.estimate_rate(n, .2082, prior), **over.get(v, {})))
+        out.append({**dict(id=v, stock=stock, price=price, rate=P.estimate_rate(n, .2082, prior)), **over.get(v, {})})
     return out
 
 
@@ -83,6 +83,29 @@ class Calc(unittest.TestCase):
         assert it["256 ГБ"]["new"] <= 4000
         assert it["2 ТБ"]["new"] >= 2499                      # за сутки уже −24% — ещё не больше 1%
 
+
+    def test_unreachable_date_offers_nearest_and_options(self):
+        rows_ = [dict(r, end=None) for r in rows()]
+        rules = DM.merged_rules(None)
+        o = P.compute(rows_, NOW, START, NOW + timedelta(hours=8), rules, 200, 0, True)
+        m = o["missed"]
+        assert m and m["reach"] and m["reach"] > m["end"] and m["left"] > 200
+        fast = o["options"][-1]
+        assert [v["key"] for v in o["options"]] == ["keep", "reach", "fast"]
+        assert sum(i["new"] for i in o["items"]) > sum(fast["prices"].values())     # не самые низкие
+        assert fast["cost"] > 0 and fast["faster_h"] > 0
+        far = P.compute(rows_, NOW, START, NOW + timedelta(days=6), rules, 200, 0, True)
+        assert far["missed"] is None and far["options"][1]["key"] == "plan"
+
+    def test_day_limit_wait_and_reason(self):
+        day = {"1_ТБ": {"price24": 3549, "price": 2799}}
+        it = {i["id"]: i for i in run(**day)}
+        x = it["1 ТБ"]
+        assert x["lo_why"] == "day" and x["new"] >= 2649 and "суточный предел" in P._reason(x)
+        it = {i["id"]: i for i in run(**{"1_ТБ": dict(day["1_ТБ"], noday=True)})}
+        assert it["1 ТБ"]["lo_why"] == "step" and it["1 ТБ"]["new"] < 2649
+        it = {i["id"]: i for i in run(**{"1_ТБ": {"wait": {"h": 1, "n": 12}}})}
+        assert it["1 ТБ"]["new"] >= it["1 ТБ"]["price"] and "второй раз" in P._reason(it["1 ТБ"])
 
 # ---------------------------------------------------------------- из базы «Статистики Ozon»
 PROF = {"id": "p1", "name": "birshop", "client_id": "123", "ozon_data_shop": "birshop", "calc_rules": {}, "products": {}}
@@ -187,6 +210,12 @@ class FromBase(unittest.TestCase):
         x = p["items"][0]
         P.save_set("p1", "7сд", {"items": {x["id"]: {"pmin": 100}}}, CLOCK)         # своя минимальная цена важнее
         assert P.overview(PROF, clock=CLOCK)["plan"]["items"][0]["pmin"] == 100
+
+    def test_stock_one_number_and_preliminary(self):
+        o = P.overview(PROF, clock=CLOCK)
+        assert o["batches"][0]["stock"] == o["plan"]["total"]["stock"] and not o["plan"]["stale"]
+        late = P.overview(PROF, clock=CLOCK + timedelta(hours=5))["plan"]
+        assert late["stale"] and any("предварительный" in w for w in late["warnings"])
 
     def test_action_limit(self):
         o = P.overview(PROF, clock=CLOCK)
