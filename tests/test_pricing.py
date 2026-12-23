@@ -263,6 +263,19 @@ class FromBase(unittest.TestCase):
         with mock.patch.object(P, "_stat", lambda *a, **k: bad):
             assert "остатки" in P.ask_fresh(PROF, pause=0)
 
+    def test_report_is_not_awaited(self):
+        """Отчёт с оплатой покупателя ещё готовится: расчёт идёт, а страница узнаёт, что его надо дождаться."""
+        info, sent = {}, []
+        st = {"ready": True, "errors": [], "report": {"at": "2026-12-19T03:31:00Z", "running": True, "error": None}}
+        with mock.patch.object(P, "_stat", lambda path, body, timeout=15: sent.append(body) or st):
+            assert P.ask_fresh(PROF, info=info) is None
+            assert P.report_state(PROF)["running"]
+        assert sent[0]["report"] == 1
+        assert info["report"] == {"at": "2026-12-19 06:31", "running": True, "error": None}
+        with mock.patch.object(P, "_stat", lambda *a, **k: {"ready": True}):       # «Статистика» до 2.5.0
+            P.ask_fresh(PROF, info=info)
+            assert info["report"] is None
+
     def test_no_connection_is_explained(self):
         with mock.patch.dict(os.environ, {"OZON_STAT_URL": "http://127.0.0.1:9"}):
             assert "нет связи" in P.ask_fresh(PROF)

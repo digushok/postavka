@@ -145,7 +145,7 @@ function showTab(name) {
   if (name === "batches") { if (openBatch) showBatch(openBatch); else loadBatches(); }
   if (name === "settings") renderSettings();
   if (name === "plan") loadPlan();
-  if (name === "prices") loadPrices(true);
+  if (name === "prices") loadPrices();
 }
 $$(".tabs button").forEach((b) => (b.onclick = () => { if (b.dataset.tab === "batches") closeBatch(); showTab(b.dataset.tab); }));
 
@@ -2701,49 +2701,71 @@ window.addEventListener("resize", skuPopHide);
 
 /* ---------------- Цены ---------------- */
 // совет по ценам партии: расчёт — pricing.py; в Озон ничего не отправляется
-let PRC = null, PR_BUSY = false;
+let PRC = null, PR_BUSY = false, PR_SEQ = 0;
 const prT = (t) => (t ? `${dmy(t.slice(0, 10)).slice(0, 5)} ${t.slice(11, 16)}` : "—");
 const prKey = () => "prKey:" + (APP.shop || "");
-async function loadPrices(fresh, key) {
-  if (PR_BUSY) return;
-  PR_BUSY = true;
-  const shop = APP.shop;
+// сначала сбор, потом расчёт: пока данные собираются, прошлые цены не показываем. Выбрали другую партию или магазин
+// посреди сбора — прежняя загрузка больше не нужна (PR_SEQ), остатки новой партии «Статистика» соберёт следом
+async function loadPrices(key) {
+  const seq = ++PR_SEQ, shop = APP.shop, mine = () => seq === PR_SEQ && APP.shop === shop;
   key = key || lsGet(prKey()) || null;
+  PR_BUSY = true;
   $("#prFresh").disabled = true;
+  if (PRC && PRC.profile_id !== shop) { PRC = null; $("#prSel").innerHTML = ""; $("#prSel").classList.add("hidden"); }
+  prClear();
+  $("#prInfo").innerHTML = '<p class="muted" id="prWait">Собираю свежие заказы, остатки и цены. Расчёт появится сразу после сбора.</p>';
   try {
-    if (!PRC || PRC.profile_id !== shop || (key && PRC.key !== key)) {       // сначала — то, что уже есть в базе
-      PRC = await api("/api/prices/overview", { key });
-      if (APP.shop === shop) renderPrices();
-    }
-    if (fresh && !PRC.demo && APP.shop === shop) {
-      $("#prInfo").insertAdjacentHTML("afterbegin", '<p class="muted small" id="prWait">Собираю свежие данные. Пока показан расчёт по тому, что уже загружено.</p>');
-      const r = await apiJob("/api/prices/overview", { key: PRC.key, fresh: 1 }, "Свежие данные и расчёт цен");
-      if (APP.shop === shop) { PRC = r; renderPrices(); }
-    }
+    const r = await apiJob("/api/prices/overview", { key, fresh: 1 }, "Свежие данные и расчёт цен");
+    if (mine()) { PRC = r; renderPrices(); prReport(seq); }
   } catch (e) {
-    if (APP.shop === shop) { $("#prInfo").innerHTML = `<div class="banner warn">${esc(e.message)}</div>`; if (!PRC || PRC.profile_id !== shop) { PRC = null; prClear(); } }
+    if (mine()) { PRC = null; $("#prInfo").innerHTML = `<div class="banner warn">${esc(e.message)}</div>`; }
   } finally {
-    PR_BUSY = false; $("#prFresh").disabled = false;
-    if (APP.shop !== shop && !$("#tab-prices").classList.contains("hidden")) loadPrices(true);
+    if (seq === PR_SEQ) {
+      PR_BUSY = false; $("#prFresh").disabled = false;
+      if (APP.shop !== shop && !$("#tab-prices").classList.contains("hidden")) loadPrices();
+    }
   }
 }
-function prClear() { $("#prHead").innerHTML = $("#prTable").innerHTML = $("#prMore").innerHTML = ""; $("#prSel").innerHTML = ""; $("#prCard").classList.add("hidden"); $("#prMore").classList.add("hidden"); }
+// отчёт Озона «Оплачено покупателем» готовится дольше остального: ждём его отдельно и пересчитываем
+async function prReport(seq) {
+  const shop = APP.shop, mine = () => seq === PR_SEQ && APP.shop === shop && PRC;
+  if (!PRC.report || !PRC.report.running) return;
+  try {
+    for (let n = 0; n < 75 && mine(); n++) {
+      await new Promise((r) => setTimeout(r, 4000));
+      if (!mine()) return;
+      const { report } = await api("/api/prices/report", {});
+      if (report && report.running) continue;
+      // человек вписывает число или идёт сохранение — не перерисовываем под рукой
+      while (mine() && (PR_BUSY || document.activeElement?.closest("#tab-prices input"))) await new Promise((r) => setTimeout(r, 1000));
+      if (!mine()) return;
+      const r = await api("/api/prices/overview", { key: PRC.key });
+      if (mine() && !PR_BUSY) { PRC = { ...r, fresh_error: PRC.fresh_error, report }; renderPrices(); }
+      return;
+    }
+    if (mine()) { PRC.report = { ...PRC.report, running: false, error: "Озон готовит его слишком долго" }; renderPrices(); }
+  } catch (e) { /* нет связи — остаётся расчёт без отчёта */ }
+}
+function prClear() { $("#prHead").innerHTML = $("#prTable").innerHTML = $("#prMore").innerHTML = ""; $("#prCard").classList.add("hidden"); $("#prMore").classList.add("hidden"); }
 async function prSet(set) {
   if (PR_BUSY) { toast("Подождите: идёт расчёт", true); renderPrices(); return false; }
   PR_BUSY = true;
-  const shop = APP.shop;
-  try { const r = await api("/api/prices/set", { key: PRC.key, set, end_now: PRC.plan.end }); if (APP.shop === shop) { PRC = { ...PRC, ...r }; renderPrices(); } return true; }
-  catch (e) { toast(e.message, true); if (APP.shop === shop) renderPrices(); return false; }
-  finally { PR_BUSY = false; }
+  const shop = APP.shop, seq = PR_SEQ, mine = () => APP.shop === shop && seq === PR_SEQ;
+  try { const r = await api("/api/prices/set", { key: PRC.key, set, end_now: PRC.plan.end }); if (mine()) { PRC = { ...PRC, ...r }; renderPrices(); } return true; }
+  catch (e) { toast(e.message, true); if (mine()) renderPrices(); return false; }
+  finally { if (seq === PR_SEQ) PR_BUSY = false; }
 }
-$("#prFresh").onclick = () => loadPrices(true);
-$("#prSel").onchange = (e) => { lsSet(prKey(), e.target.value); loadPrices(false, e.target.value); };
+$("#prFresh").onclick = () => loadPrices();
+$("#prSel").onchange = (e) => { lsSet(prKey(), e.target.value); loadPrices(e.target.value); };
 function renderPrices() {
   const o = PRC, p = o.plan;
   $("#prSel").innerHTML = o.batches.map((b) => `<option value="${esc(b.key)}" ${b.key === o.key ? "selected" : ""}>${esc(b.key)} · ${fmt(b.stock)} шт</option>`).join("");
   $("#prSel").classList.toggle("hidden", !o.batches.length);
   const w = [];
   if (o.fresh_error) w.push(`<div class="banner warn">Свежие данные не получены: ${esc(o.fresh_error)}. Расчёт — по тому, что уже есть в базе.</div>`);
+  const rp = o.report;
+  if (rp && rp.running) w.push('<p class="muted small">Ozon готовит отчёт, сколько платит покупатель. Когда он придёт, расчёт обновится сам.</p>');
+  else if (rp && rp.error) w.push(`<div class="banner warn">Сколько платит покупатель — ${rp.at ? "по отчёту от " + prT(rp.at) : "неизвестно"}: новый отчёт не получен (${esc(rp.error)}).</div>`);
   if (!p) { prClear(); $("#prInfo").innerHTML = w.join("") + '<p class="muted">Нет партий с остатком. Партии — это группы карт, флешек и повербанков из «Статистики Ozon» (Настройки → Планирование → «Линейки»).</p>'; return; }
   if (p.error) { $("#prHead").innerHTML = $("#prTable").innerHTML = $("#prMore").innerHTML = ""; $("#prCard").classList.add("hidden"); $("#prMore").classList.add("hidden"); $("#prInfo").innerHTML = w.join("") + `<div class="banner warn">${esc(p.error)}</div>`; return; }
   if (p.warnings.length) w.push(`<div class="banner warn pr-warn">${p.warnings.map((x) => `<div>${esc(x)}</div>`).join("")}</div>`);
