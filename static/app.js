@@ -2747,8 +2747,9 @@ function renderPrices() {
   if (!p) { prClear(); $("#prInfo").innerHTML = w.join("") + '<p class="muted">Нет партий с остатком. Партии — это группы карт, флешек и повербанков из «Статистики Ozon» (Настройки → Планирование → «Линейки»).</p>'; return; }
   if (p.error) { $("#prHead").innerHTML = $("#prTable").innerHTML = $("#prMore").innerHTML = ""; $("#prCard").classList.add("hidden"); $("#prMore").classList.add("hidden"); $("#prInfo").innerHTML = w.join("") + `<div class="banner warn">${esc(p.error)}</div>`; return; }
   if (p.warnings.length) w.push(`<div class="banner warn pr-warn">${p.warnings.map((x) => `<div>${esc(x)}</div>`).join("")}</div>`);
+  const m = p.missed, t = p.total, last = t.finish;
+  if (m) w.push(`<div class="banner warn pr-missed"><div><b>Партия не успевает к ${prT(m.end)}.</b> ${m.reach ? `Ближайшая достижимая дата — ${prT(m.reach)}: новые цены в таблице посчитаны к ней, самые низкие не ставим.` : "Даже по самым низким ценам за один шаг не успеть."} К ${prT(m.end)} останется около ${fmt(m.left)} шт. Расчёт — с пределами этого шага, после следующих может получиться раньше.</div>${m.reach ? '<button class="btn sm" id="prReach">Поставить эту дату</button>' : ""}</div>`);
   $("#prInfo").innerHTML = w.join("");
-  const t = p.total, last = t.finish;
   $("#prHead").innerHTML = `<div class="pr-set">
       <label class="fld">Партия закончится<span class="row tight"><input type="datetime-local" id="prEnd" value="${esc(p.end.replace(" ", "T"))}">
         ${[[-24, "−1 день"], [-12, "−12 ч"], [12, "+12 ч"], [24, "+1 день"]].map(([h, l]) => `<button class="btn ghost sm" data-prh="${h}">${l}</button>`).join("")}</span></label>
@@ -2756,24 +2757,34 @@ function renderPrices() {
       <label class="fld">Остаётся от цены после удержаний Ozon, %<input type="number" min="1" max="100" step="0.1" id="prG" class="w90" placeholder="${p.g_auto ? plN(p.g_auto, 1) : "не задано"}" value="${esc(p.g ?? "")}"></label>
       <label class="fld">Прибыль с штуки не меньше, ₽<input type="number" min="0" id="prMin" class="w90" placeholder="0" value="${esc(p.min_profit ?? "")}"></label>
     </div>
-    <p class="muted small">${p.end_default ? "Дата окончания — предположение (11 дней от старта), поставьте свою. " : ""}${p.leftover_default ? "Сколько можно оставить — пока общее число из правил. " : ""}Партия с ${dmy(p.start)}, день ${p.day}. Заказы по ${prT(p.orders_at)}, остатки на ${prT(p.stock_at)}.${p.buyer ? ` Покупатель платит ${p.buyer}% цены${p.buyer_at ? ` (с ${prT(p.buyer_at)})` : ""}.` : ""}${p.last_change ? ` Цены менялись ${prT(p.last_change)}.` : ""}${p.g ? "" : p.g_auto ? ` После удержаний Ozon остаётся ${plN(p.g_auto, 1)}% цены — ${esc(p.g_src)}, без рекламы.` : ""}${p.no_cost?.length ? ` Нет себестоимости: ${esc(p.no_cost.join(", "))} — впишите её в «Статистике Ozon».` : ""}</p>
-    <div class="pl-kpi pr-kpi">${[[fmt(t.stock), "осталось, шт"], [fmt(t.rate), "продаётся в сутки"], [fmt(t.need), "нужно в сутки"], [fmt(t.forecast), "будет по новым ценам"], [last ? prT(last) : "дольше 60 дн.", "закончится последний объём"]].map(([v, l]) => `<div class="pl-k"><b>${v}</b><span>${l}</span></div>`).join("")}</div>`;
+    <p class="muted small">${p.end_default ? "Дата окончания — предположение (11 дней от старта), поставьте свою. " : ""}${p.leftover_default ? "Сколько можно оставить — пока общее число из правил. " : ""}Партия с ${dmy(p.start)}, день ${p.day}. Заказы по ${prT(p.orders_at)}, остатки на ${prT(p.stock_at)}${p.sold_after ? ` минус ${fmt(p.sold_after)} шт заказов после` : ""}.${p.valid || p.way ? ` Не в расчёте: ${[p.valid ? `${fmt(p.valid)} шт готовится к продаже` : "", p.way ? `${fmt(p.way)} шт в пути` : ""].filter(Boolean).join(", ")}.` : ""}${p.buyer ? ` Покупатель платит ${p.buyer}% цены${p.buyer_at ? ` (с ${prT(p.buyer_at)})` : ""}.` : ""}${p.last_change ? ` Цены менялись ${prT(p.last_change)}.` : ""}${p.g ? "" : p.g_auto ? ` После удержаний Ozon остаётся ${plN(p.g_auto, 1)}% цены — ${esc(p.g_src)}, без рекламы.` : ""}${p.no_cost?.length ? ` Нет себестоимости: ${esc(p.no_cost.join(", "))} — впишите её в «Статистике Ozon».` : ""}</p>
+    <div class="pl-kpi pr-kpi">${[[fmt(t.stock), "осталось, шт"], [fmt(t.rate), "продаётся в сутки"], [fmt(t.need), "нужно в сутки"], [fmt(t.forecast), "будет по новым ценам"], [t.keep_at ? prT(t.keep_at) : "дольше 60 дн.", `останется ${fmt(t.keep)} шт${t.keep_late_h ? ` · позже срока на ${t.keep_late_h} ч` : ""}`], [last ? prT(last) : "дольше 60 дн.", "закончится последний объём"]].map(([v, l]) => `<div class="pl-k"><b>${v}</b><span>${l}</span></div>`).join("")}</div>`;
   $("#prCard").classList.remove("hidden");
   const mode = (i) => ({ offset: `${i.offset_h > 0 ? "+" : "−"}${plN(Math.abs(i.offset_h))} ч к партии`, own: "своя дата", fixed: "цена закреплена" })[i.mode] || "";
   $("#prTable").innerHTML = `<div class="scroll"><table class="grid pr-grid"><thead><tr><th>Объём</th><th class="r">Остаток</th><th class="r" title="Штук в сутки сейчас → сколько нужно, чтобы успеть">Темп → нужно</th><th class="r">Цена сейчас</th><th class="r">Новая цена</th><th class="r" title="Штук в сутки по новой цене">Будет в сутки</th><th>Закончится</th><th>Почему</th><th></th></tr></thead><tbody>${p.items.map((i) => `<tr class="${i.late ? "pr-late" : ""}">
-      <td class="full ttl"><b>${esc(i.variant)}</b>${mode(i) ? ` <span class="chip plain">${esc(mode(i))}</span>` : ""}${i.wide ? ' <span class="chip plain">большой шаг</span>' : ""}<div class="muted small">${esc(i.offer_id || i.id)}</div></td>
+      <td class="full ttl"><b>${esc(i.variant)}</b>${mode(i) ? ` <span class="chip plain">${esc(mode(i))}</span>` : ""}${i.wide ? ' <span class="chip plain">большой шаг</span>' : ""}${i.noday ? ' <span class="chip plain">без суточного предела</span>' : ""}<div class="muted small">${esc(i.offer_id || i.id)}</div></td>
       <td class="r" data-l="Остаток">${fmt(i.stock)}</td>
       <td class="r" data-l="Темп → нужно">${plN(i.rate, 0)} → <b>${plN(i.need, 0)}</b></td>
       <td class="r" data-l="Цена сейчас">${fmt(i.price)} ₽</td>
       <td class="r pr-new" data-l="Новая цена"><b>${fmt(i.new)} ₽</b> <span class="pr-pct ${i.pct > 0 ? "up" : i.pct < 0 ? "down" : ""}">${i.pct ? `${i.pct > 0 ? "+" : "−"}${plN(Math.abs(i.pct), 0)}%` : "без изменений"}</span></td>
       <td class="r" data-l="Будет в сутки">${plN(i.forecast, 0)}</td>
-      <td data-l="Закончится">${i.finish ? prT(i.finish) : "дольше 60 дн."}<div class="muted small">срок ${prT(i.end)}</div></td>
-      <td class="full small" data-l="Почему">${esc(i.why)}${i.late ? `<div class="warn-text">К сроку не успевает${i.finish ? `: при этой цене закончится около ${prT(i.finish)}` : ""}. ${i.finish ? `<button class="btn ghost sm" data-prmove="${esc(i.id)}">Перенести срок</button>` : ""}${i.wide || i.fixed ? "" : `<button class="btn ghost sm" data-prwide="${esc(i.id)}">Разрешить шаг до −25%</button>`}</div>` : ""}</td>
+      <td data-l="Закончится">${i.finish ? prT(i.finish) : "дольше 60 дн."}<div class="muted small">срок ${prT(i.end)}</div>${i.behind ? `<div class="small ${i.late ? "warn-text" : "muted"}">позже на ${i.late_h ? `${i.late_h} ч` : "60+ дн."}</div>` : ""}</td>
+      <td class="full small" data-l="Почему">${esc(i.why)}${i.late ? `<div class="warn-text">К сроку не успевает${i.finish ? `: при этой цене закончится около ${prT(i.finish)}` : ""}. ${i.finish ? `<button class="btn ghost sm" data-prmove="${esc(i.id)}">Перенести срок</button>` : ""}${i.lim === "step" && !i.wide ? `<button class="btn ghost sm" data-prwide="${esc(i.id)}">Разрешить шаг до −25%</button>` : ""}${i.lim === "day" ? `<button class="btn ghost sm" data-prnoday="${esc(i.id)}">Снять суточный предел</button>` : ""}</div>` : ""}</td>
       <td class="r"><button class="btn ghost sm icon-sm" data-predit="${esc(i.id)}" title="Настроить объём" aria-label="Настроить ${esc(i.variant)}">⚙</button></td></tr>`).join("")}</tbody></table></div>
-    <div class="row"><button class="btn soft sm" id="prCopy">Скопировать новые цены</button><span class="muted small">Поставить их можно в кабинете Ozon. Кнопка «Применить» появится после проверки на одном товаре.</span></div>`;
+    <div class="row"><button class="btn soft sm" id="prCopy" ${p.stale ? 'disabled title="Остатки старше часа — расчёт предварительный"' : ""}>Скопировать новые цены</button><span class="muted small">Поставить их можно в кабинете Ozon. Кнопка «Применить» появится после проверки на одном товаре.</span></div>`;
   const vs = p.variants, prof = vs.length && vs.every((v) => v.profit != null);
   $("#prMore").classList.remove("hidden");
-  $("#prMore").innerHTML = `<div class="card-h"><div><h2>Если сдвинуть дату</h2><p class="sub">Сколько принесёт остаток партии при каждой дате${prof ? "" : `. ${p.no_cost?.length ? "Чтобы увидеть прибыль, впишите себестоимость в «Статистике Ozon»" : "Прибыль появится, когда будет известно, сколько остаётся от цены"}`}</p></div></div>
+  const o3 = p.options || [];
+  const optRow = (label, fn) => `<tr><td class="full">${label}</td>${o3.map((v) => `<td class="r" data-l="${esc(v.title)}">${fn(v)}</td>`).join("")}</tr>`;
+  $("#prMore").innerHTML = `<div class="card-h"><div><h2>Варианты рядом</h2><p class="sub">Выручка — к моменту, когда останется ${fmt(t.keep)} шт. «Стоит ускорение» — насколько она меньше, чем без изменения цен</p></div></div>
+    <div class="scroll"><table class="grid pr-opt"><thead><tr><th></th>${o3.map((v) => `<th class="r">${esc(v.title)}</th>`).join("")}</tr></thead><tbody>
+    ${p.items.map((i) => optRow(`<b>${esc(i.variant)}</b>`, (v) => `${fmt(v.prices[i.id])} ₽`)).join("")}
+    ${optRow("Останется " + fmt(t.keep) + " шт", (v) => v.at ? prT(v.at) : "дольше 60 дн.")}
+    ${optRow("Выручка к этому моменту", (v) => `${fmt(v.revenue)} ₽`)}
+    ${optRow(`Остаток на ${prT(p.end)}`, (v) => `${fmt(v.left_at_end)} шт`)}
+    ${optRow("Стоит ускорение", (v) => v.cost == null ? "—" : v.cost >= 0 ? `${fmt(v.cost)} ₽ ради ${v.faster_h} ч` : `нет: выручка больше на ${fmt(-v.cost)} ₽`)}
+    </tbody></table></div>
+    <div class="card-h"><div><h2>Если сдвинуть дату</h2><p class="sub">Сколько принесёт остаток партии при каждой дате${prof ? "" : `. ${p.no_cost?.length ? "Чтобы увидеть прибыль, впишите себестоимость в «Статистике Ozon»" : "Прибыль появится, когда будет известно, сколько остаётся от цены"}`}</p></div></div>
     <table class="grid"><thead><tr><th>Дата окончания</th><th class="r">Выручка</th>${prof ? '<th class="r">Прибыль</th>' : ""}<th class="r">Не успеет продаться</th></tr></thead><tbody>${vs.map((v) => `<tr><td class="full" data-l="Дата">${v.days ? (v.days < 0 ? "На день раньше" : "На день позже") : "<b>Как сейчас</b>"} <span class="muted">${prT(v.end)}</span></td><td class="r" data-l="Выручка">${fmt(v.revenue)} ₽</td>${prof ? `<td class="r" data-l="Прибыль">${fmt(v.profit)} ₽</td>` : ""}<td class="r" data-l="Не успеет">${fmt(v.left)} шт</td></tr>`).join("")}</tbody></table>
     ${p.check.length ? `<details class="changes"><summary>Насколько точен прогноз: ожидали и вышло на самом деле</summary><p class="muted small">Каждая строка — время между изменениями цен или скидки Ozon. Прогноз посчитан по данным до этого времени.</p>
       <table class="grid small"><thead><tr><th>Когда</th><th class="r">Прогноз, шт</th><th class="r">Заказали</th><th class="r">Разница</th><th>Потом изменились</th></tr></thead><tbody>${p.check.slice().reverse().map((c) => `<tr><td class="full" data-l="Когда">${prT(c.from)} – ${prT(c.to)}</td><td class="r" data-l="Прогноз">${fmt(c.exp)}</td><td class="r" data-l="Заказали">${fmt(c.fact)}</td><td class="r" data-l="Разница">${c.fact >= c.exp ? "+" : "−"}${Math.abs(Math.round((c.fact / c.exp - 1) * 100))}%</td><td data-l="Потом">${esc(c.then || "—")}</td></tr>`).join("")}</tbody></table></details>` : ""}`;
@@ -2784,6 +2795,8 @@ function renderPrices() {
   $$("[data-prh]").forEach((b) => (b.onclick = (e) => { e.preventDefault(); prSet({ end: prShift(p.end, +b.dataset.prh) }); }));
   $$("[data-prmove]").forEach((b) => (b.onclick = () => { const i = p.items.find((x) => x.id === b.dataset.prmove); prSet({ items: { [i.id]: { mode: "own", end: i.finish } } }); }));
   $$("[data-prwide]").forEach((b) => (b.onclick = () => prSet({ items: { [b.dataset.prwide]: { wide: true } } })));
+  $$("[data-prnoday]").forEach((b) => (b.onclick = () => prSet({ items: { [b.dataset.prnoday]: { noday: true } } })));
+  if ($("#prReach")) $("#prReach").onclick = () => prSet({ end: m.reach.replace(" ", "T") });
   $$("[data-predit]").forEach((b) => (b.onclick = () => prEdit(p.items.find((x) => x.id === b.dataset.predit))));
   $("#prCopy").onclick = async () => {
     const txt = p.items.map((i) => `${i.offer_id || i.id}\t${i.new}`).join("\n");
@@ -2805,11 +2818,12 @@ async function prEdit(i) {
     <label class="fld">Цена не ниже, ₽<input id="peMin" type="number" min="0" value="${v(s.pmin)}"></label>
     <label class="fld">Цена не выше, ₽<input id="peMax" type="number" min="0" placeholder="${i.limit ? "предел акции " + fmt(i.limit.max) : ""}" value="${v(s.pmax)}"></label>
     <label class="fld">Себестоимость, ₽<input id="peCost" type="number" min="0" placeholder="${i.cost && !s.cost ? `${fmt(i.cost)} — ${esc(i.cost_src)}` : ""}" value="${v(s.cost)}"></label>
-    <label class="switch self-end"><input type="checkbox" id="peWide" ${i.wide ? "checked" : ""}><span class="sw"></span>Разрешить шаг до −25% / +20%</label></div>`, "Сохранить");
+    <label class="switch self-end"><input type="checkbox" id="peWide" ${i.wide ? "checked" : ""}><span class="sw"></span>Разрешить шаг до −25% / +20%</label>
+    <label class="switch self-end"><input type="checkbox" id="peNoDay" ${i.noday ? "checked" : ""}><span class="sw"></span>Без суточного предела цены</label></div>`, "Сохранить");
   const sync = () => $$("[data-pe]").forEach((x) => x.classList.toggle("hidden", x.dataset.pe !== $("#peMode").value));
   $("#peMode").onchange = sync; sync();
   if (!await box) return;
-  const m = $("#peMode").value, set = { mode: m, leftover: $("#peLeft").value, pmin: $("#peMin").value, pmax: $("#peMax").value, cost: $("#peCost").value, wide: $("#peWide").checked };
+  const m = $("#peMode").value, set = { mode: m, leftover: $("#peLeft").value, pmin: $("#peMin").value, pmax: $("#peMax").value, cost: $("#peCost").value, wide: $("#peWide").checked, noday: $("#peNoDay").checked };
   if (m === "offset") set.offset_h = $("#peOff").value;
   if (m === "own") set.end = $("#peEnd").value;
   prSet({ items: { [i.id]: set } });

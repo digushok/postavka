@@ -481,10 +481,11 @@ def _hm(dt):
     return dt.strftime("%d.%m %H:%M") if dt else ""
 
 
-def data_times(c, shop):
+def data_times(c, shop, skus=None):
     """По какое время загружены заказы и остатки (время МСК): заказы — последний успешный сбор «postings»
     (runs/run_methods «Статистики Ozon»), а если его нет или он раньше — последний заказ; остатки — snapshot_at
-    последнего снимка. → (заказы, остатки), None — неизвестно."""
+    последнего снимка: берётся самый старый из товаров skus (после обновления части товаров остальные не свежее).
+    → (заказы, остатки), None — неизвестно."""
     orders = stock = None
     if "created_at" in DM._columns(c, "hist_posting_item"):
         row = c.execute("SELECT MAX(created_at) FROM hist_posting_item WHERE shop = ? AND scheme = 'FBO'",
@@ -497,7 +498,11 @@ def data_times(c, shop):
         if run and (orders is None or run > orders):
             orders = run
     if "snapshot_at" in DM._columns(c, "snap_stock_cluster"):
-        row = c.execute("SELECT MAX(snapshot_at) FROM snap_stock_cluster WHERE shop = ?", (shop,)).fetchone()
+        ids = [int(x) for x in skus or []]
+        cond = f"AND sku IN ({','.join('?' * len(ids))})" if ids else ""
+        row = c.execute(f"SELECT MIN(t) FROM (SELECT MAX(snapshot_at) t FROM snap_stock_cluster WHERE shop = ? AND "
+                        f"date_msk = (SELECT MAX(date_msk) FROM snap_stock_cluster WHERE shop = ?) {cond} GROUP BY sku)",
+                        (shop, shop, *ids)).fetchone()
         stock = _msk_dt(row[0]) if row else None
     return orders, stock
 
@@ -1156,6 +1161,8 @@ def plan_batch(c, shop, key, skus, names, profile, path, clusters, rules, today,
     low = float(rules["plan_low_units"])
     # партия в продаже: темп по последним часам (если заказов с временем достаточно)
     until, stock_at = data or (None, None)
+    if stock_at:
+        stock_at = data_times(c, shop, G["skus"])[1] or stock_at
     fresh = recent_rates(c, shop, G["skus"], var, s0, until, rules, None if stale else stock_at) \
         if until and not light and age > 0 else None
     if nb_err and not light and data and data[0]:
