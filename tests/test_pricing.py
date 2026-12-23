@@ -286,6 +286,48 @@ class FromBase(unittest.TestCase):
         assert [i["new"] for i in o["plan"]["items"]] == [1699, 2599, 3299, 4249, 2799, 2799, 2449]
 
 
+class Guessed(unittest.TestCase):
+    """Группа с именем не по шаблону («Карта памяти 14.12.2026») — партия по категории или названию товаров."""
+    setUp = FromBase.setUp
+
+    def base_sql(self, *qs):
+        c = sqlite3.connect(self.base)
+        for q in qs:
+            c.execute(q)
+        c.commit()
+        c.close()
+
+    def rename(self, name="Карта памяти 14.12.2026"):
+        self.base_sql(*[f"UPDATE {t} SET group_key = '{name}'" for t in ("sku_groups", "batch_start")])
+
+    def cat(self, name):
+        self.base_sql("CREATE TABLE dim_product (shop TEXT, sku INTEGER, name TEXT, type_id INTEGER)",
+                      "CREATE TABLE dim_category (type_id INTEGER, type_name TEXT)",
+                      "INSERT INTO dim_product SELECT shop, sku, 'x', 7 FROM sku_groups",
+                      f"INSERT INTO dim_category VALUES (7, '{name}')")
+
+    def test_by_category_same_result(self):
+        a = P.overview(PROF, clock=CLOCK)["plan"]
+        self.rename()
+        self.cat("Карта памяти")
+        o = P.overview(PROF, clock=CLOCK)
+        assert o["batches"][0]["guessed"] and o["batches"][0]["line"] == "micro"
+        assert [i["new"] for i in o["plan"]["items"]] == [i["new"] for i in a["items"]]
+        assert P.overview(dict(PROF, plan_lines={o["key"]: ""}), clock=CLOCK)["batches"] == []
+
+    def test_other_category_is_not_batch(self):
+        self.rename("Геймпад 14.12.2026")
+        self.cat("Геймпад")
+        assert P.overview(PROF, clock=CLOCK)["batches"] == []
+
+    def test_by_name_and_mixed(self):
+        self.rename()
+        self.base_sql("UPDATE hist_posting_item SET name = 'Карта памяти 64 ГБ'")
+        assert P.overview(PROF, clock=CLOCK)["batches"]
+        self.base_sql("UPDATE hist_posting_item SET name = 'Кабель' WHERE sku = (SELECT MIN(sku) FROM sku_groups)")
+        assert P.overview(PROF, clock=CLOCK)["batches"] == []
+
+
 class LastPrice(unittest.TestCase):
     """Цены новых карточек («Планирование», «Новая партия») — из последнего снимка каждого товара."""
 

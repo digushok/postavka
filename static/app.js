@@ -2706,7 +2706,7 @@ const prT = (t) => (t ? `${dmy(t.slice(0, 10)).slice(0, 5)} ${t.slice(11, 16)}` 
 const prKey = () => "prKey:" + (APP.shop || "");
 // сначала сбор, потом расчёт: пока данные собираются, прошлые цены не показываем. Выбрали другую партию или магазин
 // посреди сбора — прежняя загрузка больше не нужна (PR_SEQ), остатки новой партии «Статистика» соберёт следом
-async function loadPrices(key) {
+async function loadPrices(key, changed) {
   const seq = ++PR_SEQ, shop = APP.shop, mine = () => seq === PR_SEQ && APP.shop === shop;
   key = key || lsGet(prKey()) || null;
   PR_BUSY = true;
@@ -2715,7 +2715,7 @@ async function loadPrices(key) {
   prClear();
   $("#prInfo").innerHTML = '<p class="muted" id="prWait">Собираю свежие заказы, остатки и цены. Расчёт появится сразу после сбора.</p>';
   try {
-    const r = await apiJob("/api/prices/overview", { key, fresh: 1 }, "Свежие данные и расчёт цен");
+    const r = await apiJob("/api/prices/overview", { key, fresh: 1, changed: changed ? 1 : 0 }, "Свежие данные и расчёт цен");
     if (mine()) { PRC = r; renderPrices(); prReport(seq); }
   } catch (e) {
     if (mine()) { PRC = null; $("#prInfo").innerHTML = `<div class="banner warn">${esc(e.message)}</div>`; }
@@ -2759,14 +2759,14 @@ $("#prFresh").onclick = () => loadPrices();
 $("#prSel").onchange = (e) => { lsSet(prKey(), e.target.value); loadPrices(e.target.value); };
 function renderPrices() {
   const o = PRC, p = o.plan;
-  $("#prSel").innerHTML = o.batches.map((b) => `<option value="${esc(b.key)}" ${b.key === o.key ? "selected" : ""}>${esc(b.key)} · ${fmt(b.stock)} шт</option>`).join("");
+  $("#prSel").innerHTML = o.batches.map((b) => `<option value="${esc(b.key)}" ${b.key === o.key ? "selected" : ""}>${esc(b.name || b.key)} · ${fmt(b.stock)} шт</option>`).join("");
   $("#prSel").classList.toggle("hidden", !o.batches.length);
   const w = [];
   if (o.fresh_error) w.push(`<div class="banner warn">Свежие данные не получены: ${esc(o.fresh_error)}. Расчёт — по тому, что уже есть в базе.</div>`);
   const rp = o.report;
   if (rp && rp.running) w.push('<p class="muted small">Ozon готовит отчёт, сколько платит покупатель. Когда он придёт, расчёт обновится сам.</p>');
   else if (rp && rp.error) w.push(`<div class="banner warn">Сколько платит покупатель — ${rp.at ? "по отчёту от " + prT(rp.at) : "неизвестно"}: новый отчёт не получен (${esc(rp.error)}).</div>`);
-  if (!p) { prClear(); $("#prInfo").innerHTML = w.join("") + '<p class="muted">Нет партий с остатком. Партии — это группы карт, флешек и повербанков из «Статистики Ozon» (Настройки → Планирование → «Линейки»).</p>'; return; }
+  if (!p) { prClear(); $("#prInfo").innerHTML = w.join("") + '<p class="muted">Нет партий с остатком. Партии — это группы карт памяти, флешек и повербанков из «Статистики Ozon». Группа с пометкой «нет» в Настройки → Планирование → «Линейки» не показывается.</p>'; return; }
   if (p.error) { $("#prHead").innerHTML = $("#prTable").innerHTML = $("#prMore").innerHTML = ""; $("#prCard").classList.add("hidden"); $("#prMore").classList.add("hidden"); $("#prInfo").innerHTML = w.join("") + `<div class="banner warn">${esc(p.error)}</div>`; return; }
   if (p.warnings.length) w.push(`<div class="banner warn pr-warn">${p.warnings.map((x) => `<div>${esc(x)}</div>`).join("")}</div>`);
   const m = p.missed, t = p.total, last = t.finish;
@@ -2793,7 +2793,7 @@ function renderPrices() {
       <td data-l="Закончится">${i.finish ? prT(i.finish) : "дольше 60 дн."}<div class="muted small">срок ${prT(i.end)}</div>${i.behind ? `<div class="small ${i.late ? "warn-text" : "muted"}">позже на ${i.late_h ? `${i.late_h} ч` : "60+ дн."}</div>` : ""}</td>
       <td class="full small" data-l="Почему">${esc(i.why)}${i.late ? `<div class="warn-text">К сроку не успевает${i.finish ? `: при этой цене закончится около ${prT(i.finish)}` : ""}. ${i.finish ? `<button class="btn ghost sm" data-prmove="${esc(i.id)}">Перенести срок</button>` : ""}${i.lim === "step" && !i.wide ? `<button class="btn ghost sm" data-prwide="${esc(i.id)}">Разрешить шаг до −25%</button>` : ""}${i.lim === "day" ? `<button class="btn ghost sm" data-prnoday="${esc(i.id)}">Снять суточный предел</button>` : ""}</div>` : ""}</td>
       <td class="r"><button class="btn ghost sm icon-sm" data-predit="${esc(i.id)}" title="Настроить объём" aria-label="Настроить ${esc(i.variant)}">⚙</button></td></tr>`).join("")}</tbody></table></div>
-    <div class="row"><button class="btn soft sm" id="prCopy" ${p.stale ? 'disabled title="Остатки старше часа — расчёт предварительный"' : ""}>Скопировать новые цены</button><span class="muted small">Поставить их можно в кабинете Ozon. Кнопка «Применить» появится после проверки на одном товаре.</span></div>`;
+    <div class="row"><button class="btn primary sm" id="prApply" ${p.old ? 'disabled title="Данные старше часа — сначала обновите"' : p.items.some((i) => i.new !== i.price) ? "" : 'disabled title="Менять нечего"'}>Применить цены…</button><button class="btn soft sm" id="prCopy" ${p.stale ? 'disabled title="Остатки старше часа — расчёт предварительный"' : ""}>Скопировать новые цены</button><span class="muted small">Перед отправкой в Ozon покажем список «было → станет». Цены ставит программа «Характеристики Ozon», там же их можно откатить.</span></div>`;
   const vs = p.variants, prof = vs.length && vs.every((v) => v.profit != null);
   $("#prMore").classList.remove("hidden");
   const o3 = p.options || [];
@@ -2820,10 +2820,37 @@ function renderPrices() {
   $$("[data-prnoday]").forEach((b) => (b.onclick = () => prSet({ items: { [b.dataset.prnoday]: { noday: true } } })));
   if ($("#prReach")) $("#prReach").onclick = () => prSet({ end: m.reach.replace(" ", "T") });
   $$("[data-predit]").forEach((b) => (b.onclick = () => prEdit(p.items.find((x) => x.id === b.dataset.predit))));
+  $("#prApply").onclick = prApply;
   $("#prCopy").onclick = async () => {
     const txt = p.items.map((i) => `${i.offer_id || i.id}\t${i.new}`).join("\n");
     try { await navigator.clipboard.writeText(txt); toast("Скопировано: артикул и новая цена"); } catch (e) { confirmBox(`<h3>Новые цены</h3><textarea rows="8" style="width:100%">${esc(txt)}</textarea>`, "Закрыть", true); }
   };
+}
+// «Применить»: сначала список «было → станет» с галочками, потом отправка через «Характеристики» и итог по каждому
+async function prApply() {
+  if (PR_BUSY) return toast("Подождите: идёт расчёт", true);
+  const shop = APP.shop, seq = PR_SEQ, key = PRC.key, demo = PRC.demo, list = PRC.plan.items.filter((i) => i.new !== i.price);
+  const box = confirmBox(`<h3>Изменить цены в Ozon?</h3>
+    <table class="grid small pr-ap"><thead><tr><th>Объём</th><th class="r">Было</th><th class="r">Станет</th></tr></thead><tbody>${list.map((i) => `<tr>
+      <td class="full"><label class="pr-apl"><input type="checkbox" data-prap="${esc(i.id)}" checked><span><b>${esc(i.variant)}</b> <span class="muted small">${esc(i.offer_id || i.id)}</span></span></label></td><td class="r" data-l="Было">${fmt(i.price)} ₽</td>
+      <td class="r" data-l="Станет"><b>${fmt(i.new)} ₽</b> <span class="pr-pct ${i.pct > 0 ? "up" : "down"}">${i.pct > 0 ? "+" : "−"}${plN(Math.abs(i.pct), 0)}%</span></td></tr>`).join("")}</tbody></table>
+    ${PRC.plan.warnings.length ? `<div class="banner warn">${PRC.plan.warnings.map((x) => `<div>${esc(x)}</div>`).join("")}</div>` : ""}
+    <p class="muted small">${demo ? "Демо-магазин: в Ozon ничего не отправляется." : "Меняются только отмеченные. Если цена в Ozon уже другая, этот товар не изменится."}</p>`, "Изменить цены");
+  if (!await box) return;
+  const items = $$("[data-prap]").filter((x) => x.checked).map((x) => list.find((i) => i.id === x.dataset.prap)).map((i) => ({ id: i.id, from: i.price, to: i.new }));
+  if (!items.length) return toast("Ничего не отмечено", true);
+  if (APP.shop !== shop || PR_SEQ !== seq || PR_BUSY) return toast("Страница обновилась — проверьте цены и нажмите ещё раз", true);
+  PR_BUSY = true; $("#prApply").disabled = $("#prFresh").disabled = true;
+  const name = (sku) => list.find((i) => i.id === sku)?.variant || sku;
+  const ST_T = { ok: "изменена", failed: "не изменена", skipped: "пропущена", pending: "ещё не видна" };
+  let html;
+  try {
+    const r = await apiJob("/api/prices/apply", { key, items }, "Меняю цены в Озоне");
+    html = `<h3>${r.demo ? "Демо: в Ozon ничего не отправлено" : `Цена изменена у ${r.ok} из ${r.total}`}</h3><table class="grid small"><thead><tr><th>Объём</th><th class="r">Цена</th><th>Итог</th></tr></thead><tbody>${r.items.map((x) => `<tr>
+      <td class="full"><b>${esc(name(x.sku))}</b></td><td class="r" data-l="Цена">${fmt(x.from)} → ${fmt(x.to)} ₽</td><td data-l="Итог"><span class="${x.status === "ok" && !x.error ? "" : "warn-text"}">${ST_T[x.status] || esc(x.status)}${x.error ? ": " + esc(x.error) : ""}</span></td></tr>`).join("")}</tbody></table>`;
+  } catch (e) { html = `<h3>Цены не применены до конца</h3><p>${esc(e.message)}</p>`; }
+  if (seq === PR_SEQ) { PR_BUSY = false; $("#prFresh").disabled = false; if (APP.shop === shop) loadPrices(key, true); }
+  confirmBox(html, "Понятно", true);
 }
 function prShift(t, h) {
   const d = new Date(t.replace(" ", "T") + ":00Z"); d.setUTCHours(d.getUTCHours() + h);     // время — московское, без пояса браузера
