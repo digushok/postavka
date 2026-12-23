@@ -10,6 +10,7 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import demand as DM                    # noqa: E402
+import newbatch as NB                  # noqa: E402
 import pricing as P                    # noqa: E402
 import real_batches as RB              # noqa: E402
 import storage as ST                   # noqa: E402
@@ -263,6 +264,19 @@ class FromBase(unittest.TestCase):
         with mock.patch.object(P, "_stat", lambda *a, **k: bad):
             assert "остатки" in P.ask_fresh(PROF, pause=0)
 
+    def test_report_is_not_awaited(self):
+        """Отчёт с оплатой покупателя ещё готовится: расчёт идёт, а страница узнаёт, что его надо дождаться."""
+        info, sent = {}, []
+        st = {"ready": True, "errors": [], "report": {"at": "2026-12-19T03:31:00Z", "running": True, "error": None}}
+        with mock.patch.object(P, "_stat", lambda path, body, timeout=15: sent.append(body) or st):
+            assert P.ask_fresh(PROF, info=info) is None
+            assert P.report_state(PROF)["running"]
+        assert sent[0]["report"] == 1
+        assert info["report"] == {"at": "2026-12-19 06:31", "running": True, "error": None}
+        with mock.patch.object(P, "_stat", lambda *a, **k: {"ready": True}):       # «Статистика» до 2.5.0
+            P.ask_fresh(PROF, info=info)
+            assert info["report"] is None
+
     def test_no_connection_is_explained(self):
         with mock.patch.dict(os.environ, {"OZON_STAT_URL": "http://127.0.0.1:9"}):
             assert "нет связи" in P.ask_fresh(PROF)
@@ -270,6 +284,24 @@ class FromBase(unittest.TestCase):
     def test_demo(self):
         o = P.overview({"id": "d", "demo": True})
         assert [i["new"] for i in o["plan"]["items"]] == [1699, 2599, 3299, 4249, 2799, 2799, 2449]
+
+
+class LastPrice(unittest.TestCase):
+    """Цены новых карточек («Планирование», «Новая партия») — из последнего снимка каждого товара."""
+
+    def test_latest_snapshot_of_each_sku(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "ozon.db")
+            c = sqlite3.connect(path)
+            c.execute("CREATE TABLE snap_price (shop, sku, snapshot_at, marketing_seller_price, price)")
+            c.executemany("INSERT INTO snap_price VALUES (?,?,?,?,?)", [
+                ("A", 1, "2026-12-02T00:00:00Z", 900, 1000), ("A", 1, "2026-12-01T00:00:00Z", 700, 1000),
+                ("A", 2, "2026-12-01T00:00:00Z", 500, 600), ("A", 2, "2026-12-03T00:00:00Z", None, 650),
+                ("B", 1, "2026-12-05T00:00:00Z", 100, 100)])
+            c.commit()
+            c.close()
+            products = [{"sku": "1", "variant": "32 ГБ", "name": "Карта 32 ГБ"}, {"sku": "2", "variant": "64 ГБ", "name": "Карта 64 ГБ"}]
+            assert NB.price_check(products, [], {}, path, "A", []) == {"32 ГБ": 900.0, "64 ГБ": 650.0}
 
 
 if __name__ == "__main__":

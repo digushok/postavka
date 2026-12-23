@@ -393,17 +393,18 @@ def pick_shop(path, profile):
 
 def load_sku(c, shop, sku, since, until, asof=None):
     """Заказы по дням и кластерам и остатки SKU из базы ozon_data. asof — дата расчёта: снимки позже неё не берутся
-    (расчёт «на прошлую дату» видит только то, что было известно тогда)."""
+    (расчёт «на прошлую дату» видит только то, что было известно тогда).
+    «+date_msk» — чтобы SQLite искал по товару, а не перебирал все строки магазина за период."""
     orders = c.execute(
         "SELECT i.date_msk, COALESCE(p.cluster_to, ''), COALESCE(p.cluster_from, ''), "
         "       (i.status = 'cancelled' OR p.status = 'cancelled'), SUM(i.quantity) "
         "FROM hist_posting_item i LEFT JOIN hist_posting p ON p.shop = i.shop AND p.posting_number = i.posting_number "
-        "WHERE i.shop = ? AND i.sku = ? AND i.scheme = 'FBO' AND i.date_msk >= ? AND i.date_msk <= ? "
+        "WHERE i.shop = ? AND i.sku = ? AND i.scheme = 'FBO' AND +i.date_msk >= ? AND +i.date_msk <= ? "
         "GROUP BY 1, 2, 3, 4", (shop, int(sku), since, until)).fetchall()
     top = asof or "9999-12-31"
     by_cluster = c.execute(
         "SELECT date_msk, cluster_name, SUM(available) FROM snap_stock_cluster WHERE shop = ? AND sku = ? "
-        "AND date_msk >= ? AND date_msk <= ? GROUP BY 1, 2", (shop, int(sku), since, top)).fetchall()
+        "AND +date_msk >= ? AND +date_msk <= ? GROUP BY +date_msk, cluster_name", (shop, int(sku), since, top)).fetchall()
     daily_stock = {}
     for d, _, v in by_cluster:
         daily_stock[d] = daily_stock.get(d, 0) + (v or 0)

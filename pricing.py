@@ -997,20 +997,41 @@ def _stat(path, body, timeout=15):
                              "(server/compose.yml программы ozon_data)")
 
 
-def ask_fresh(profile, max_age=10, timeout=300, pause=1.5, skus=None):
-    """Просит «Статистику» собрать свежие заказы, остатки и цены и ждёт. → None или почему не вышло (расчёт тогда —
-    по тому, что уже есть в базе)."""
+def _stat_shop(profile):
+    if profile.get("ozon_data_shop"):
+        return {"shop": profile["ozon_data_shop"]}
+    return {"client_id": str(profile.get("client_id") or "")}
+
+
+def _report(st):
+    """Отчёт Озона «Оплачено покупателем» из ответа «Статистики» (2.5.0+): {at (МСК), running, error}; старая — None."""
+    r = st.get("report")
+    return {"at": _f(PL._msk_dt(r["at"])) if r.get("at") else None, "running": bool(r.get("running")),
+            "error": r.get("error")} if r else None
+
+
+def report_state(profile):
+    """Готов ли отчёт с оплатой покупателя — вкладка спрашивает, пока он собирается. Нет связи — None."""
     try:
-        body = {"client_id": str(profile.get("client_id") or "")}
-        if profile.get("ozon_data_shop"):
-            body = {"shop": profile["ozon_data_shop"]}
-        st, t0 = _stat("/api/fresh", dict(body, max_age=max_age, **({"skus": skus} if skus else {}))), time.time()
+        return _report(_stat("/api/fresh/status", _stat_shop(profile)))
+    except DM.DemandError:
+        return None
+
+
+def ask_fresh(profile, max_age=10, timeout=300, pause=1.5, skus=None, info=None):
+    """Просит «Статистику» собрать свежие заказы, остатки и цены и ждёт. → None или почему не вышло (расчёт тогда —
+    по тому, что уже есть в базе). Отчёт с оплатой покупателя Озон готовит дольше — его не ждём: info["report"]."""
+    info = {} if info is None else info
+    try:
+        body = _stat_shop(profile)
+        st, t0 = _stat("/api/fresh", dict(body, max_age=max_age, report=1, **({"skus": skus} if skus else {}))), time.time()
         while not st.get("ready"):
             if time.time() - t0 > timeout:
                 return "«Статистика Ozon» собирает данные дольше 5 минут — показан расчёт по тому, что уже загружено"
             PR.report(st.get("pct") or 0, 100, "«Статистика» собирает: " + (st.get("text") or "заказы, остатки, цены"))
             time.sleep(pause)
             st = _stat("/api/fresh/status", body)
+        info["report"] = _report(st)
         if st.get("errors"):
             ru = {"postings": "заказы", "stocks_cluster": "остатки", "prices": "цены", "all": "сбор"}
             return "Не всё обновилось: " + "; ".join(f"{ru.get(e['what'], e['what'])} — {e['error']}" for e in st["errors"])
