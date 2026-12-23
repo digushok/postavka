@@ -759,6 +759,14 @@ def _words(name):
     return {w for w in re.findall(r"[a-zа-яё]+", VOL.sub("", str(name or "")).lower()) if len(w) > 2}
 
 
+def _first_days(c, shop):
+    """[(группа, первый день заказов)] всех групп магазина — в memo() читается один раз на расчёт."""
+    return _memo_get(("first_days", shop), lambda: c.execute(
+        "SELECT g.group_key, MIN(i.date_msk) FROM sku_groups g JOIN hist_posting_item i ON i.shop = g.shop "
+        "AND i.sku = g.sku AND i.scheme = 'FBO' WHERE g.shop = ? AND g.group_key IS NOT NULL GROUP BY 1",
+        (shop,)).fetchall(), list)
+
+
 def next_batch(c, shop, G, key, start, rules, D):
     """Следующая партия того же товара (названия совпадают ≥ 60% слов), стартовавшая в дни образца: (дата, ключ)."""
     end = (date.fromisoformat(start) + timedelta(days=D)).isoformat()
@@ -768,11 +776,10 @@ def next_batch(c, shop, G, key, start, rules, D):
     if not mine:
         return None
     best = None
-    for k2, first in c.execute(
-            "SELECT g.group_key, MIN(i.date_msk) FROM sku_groups g JOIN hist_posting_item i ON i.shop = g.shop "
-            "AND i.sku = g.sku AND i.scheme = 'FBO' WHERE g.shop = ? AND g.group_key IS NOT NULL AND g.group_key <> ? "
-            "GROUP BY 1 HAVING MIN(i.date_msk) < ? AND MIN(i.date_msk) > ?",
-            (shop, key, end, (date.fromisoformat(start) - timedelta(days=14)).isoformat())):
+    since = (date.fromisoformat(start) - timedelta(days=14)).isoformat()
+    for k2, first in _first_days(c, shop):
+        if k2 == key or not first or not since < first < end:
+            continue
         G2 = _load_group(c, shop, k2)
         if not G2 or not G2["orders"]:
             continue
@@ -990,10 +997,12 @@ def price_check(products, profs, w, path, shop, warnings):
             c = DM.connect(path)
             try:
                 if _has_table(c, "snap_price"):
-                    for sku, price in c.execute(
-                            f"SELECT sku, COALESCE(marketing_seller_price, price) FROM snap_price s WHERE shop = ? "
-                            f"AND sku IN ({','.join('?' * len(skus))}) AND snapshot_at = (SELECT MAX(snapshot_at) "
-                            f"FROM snap_price x WHERE x.shop = s.shop AND x.sku = s.sku)", (shop, *map(int, skus))):
+                    # последний снимок каждого товара: у GROUP BY с одним MAX SQLite берёт остальные колонки из той же
+                    # строки. Подзапрос на каждую строку читал все снимки магазина заново — минута на базе за год.
+                    for sku, price, _at in c.execute(
+                            f"SELECT sku, COALESCE(marketing_seller_price, price), MAX(snapshot_at) FROM snap_price "
+                            f"WHERE shop = ? AND sku IN ({','.join('?' * len(skus))}) GROUP BY sku",
+                            (shop, *map(int, skus))):
                         if price:
                             new[str(sku)] = float(price)
             finally:

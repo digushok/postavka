@@ -10,6 +10,7 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import demand as DM                    # noqa: E402
+import newbatch as NB                  # noqa: E402
 import pricing as P                    # noqa: E402
 import real_batches as RB              # noqa: E402
 import storage as ST                   # noqa: E402
@@ -283,6 +284,24 @@ class FromBase(unittest.TestCase):
     def test_demo(self):
         o = P.overview({"id": "d", "demo": True})
         assert [i["new"] for i in o["plan"]["items"]] == [1699, 2599, 3299, 4249, 2799, 2799, 2449]
+
+
+class LastPrice(unittest.TestCase):
+    """Цены новых карточек («Планирование», «Новая партия») — из последнего снимка каждого товара."""
+
+    def test_latest_snapshot_of_each_sku(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "ozon.db")
+            c = sqlite3.connect(path)
+            c.execute("CREATE TABLE snap_price (shop, sku, snapshot_at, marketing_seller_price, price)")
+            c.executemany("INSERT INTO snap_price VALUES (?,?,?,?,?)", [
+                ("A", 1, "2026-12-02T00:00:00Z", 900, 1000), ("A", 1, "2026-12-01T00:00:00Z", 700, 1000),
+                ("A", 2, "2026-12-01T00:00:00Z", 500, 600), ("A", 2, "2026-12-03T00:00:00Z", None, 650),
+                ("B", 1, "2026-12-05T00:00:00Z", 100, 100)])
+            c.commit()
+            c.close()
+            products = [{"sku": "1", "variant": "32 ГБ", "name": "Карта 32 ГБ"}, {"sku": "2", "variant": "64 ГБ", "name": "Карта 64 ГБ"}]
+            assert NB.price_check(products, [], {}, path, "A", []) == {"32 ГБ": 900.0, "64 ГБ": 650.0}
 
 
 if __name__ == "__main__":

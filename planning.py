@@ -488,8 +488,8 @@ def data_times(c, shop, skus=None):
     → (заказы, остатки), None — неизвестно."""
     orders = stock = None
     if "created_at" in DM._columns(c, "hist_posting_item"):
-        row = c.execute("SELECT MAX(created_at) FROM hist_posting_item WHERE shop = ? AND scheme = 'FBO'",
-                        (shop,)).fetchone()
+        row = NB._memo_get(("last_order", shop), lambda: c.execute(
+            "SELECT MAX(created_at) FROM hist_posting_item WHERE shop = ? AND scheme = 'FBO'", (shop,)).fetchone(), tuple)
         orders = _msk_dt(row[0]) if row else None
     if NB._has_table(c, "run_methods") and {"collector", "started_at", "status"} <= DM._columns(c, "run_methods"):
         row = c.execute("SELECT MAX(started_at) FROM run_methods WHERE shop = ? AND collector = 'postings' "
