@@ -21,6 +21,7 @@ import newbatch as NB
 import planning as PL
 import progress as PR
 import storage as ST
+from ozon_api import OzonError
 
 # Доля суточных заказов по часам МСК, 0..23 (7сд, 20–21.12.2026, сглажено). Сумма = 1.
 PROFILE = [.025, .014, .008, .006, .004, .007, .016, .026, .035, .044, .050, .053,
@@ -332,20 +333,58 @@ def batch_skus(profile, key=None, clock=None):
         c.close()
 
 
-def batches(c, shop, profile, last, today):
-    """Партии с остатком: [{key, line, stock, way, sold3}] — сначала та, что больше продаётся."""
+def _names(c, shop):
+    """{sku: название}: карточка, иначе последний заказ."""
+    out = {}
+    if NB._has_table(c, "hist_posting_item"):
+        out = {str(s): n for s, n in c.execute("SELECT sku, MAX(name) FROM hist_posting_item WHERE shop = ? GROUP BY sku", (shop,))}
+    if {"sku", "name"} <= DM._columns(c, "dim_product"):
+        out.update({str(s): n for s, n in c.execute(
+            "SELECT sku, MAX(name) FROM dim_product WHERE shop = ? AND sku IS NOT NULL GROUP BY sku", (shop,)) if n})
+    return out
+
+
+def group_lines(c, shop, profile):
+    """Линейка каждой группы для «Цен» (6.5.0): {группа: (линейка, угадана ли)}. Как в «Планировании» — выбор вручную
+    («нет» — тоже выбор) и шаблон имени; остальные — по категории Озона, без неё — по названию: все товары группы —
+    карты памяти, флешки или повербанки («Карта памяти 20.11.2026»). Товары других категорий пополняются, это не партии."""
     groups = {}
     for s, k in PL.sku_groups(c, shop).items():
         groups.setdefault(k, []).append(s)
-    rules, manual = PL.line_rules(profile), profile.get("plan_lines") or {}
+    rules, manual, out = PL.line_rules(profile), profile.get("plan_lines") or {}, {}
+    cats = names = None
+    for k, skus in groups.items():
+        line, guessed = PL.group_line(k, rules, manual), False
+        if not line and k not in manual:
+            if cats is None:
+                cats, names = DM._cat_rows(c, shop), _names(c, shop)
+            known = [PL.guess_line([cats[s]]) if s in cats else PL.guess_line([names[s]]) for s in skus
+                     if s in cats or names.get(s)]
+            line = known[0] if known and len(set(known)) == 1 else None
+            guessed = bool(line)
+        out[k] = (line, guessed)
+    return out
+
+
+def batches(c, shop, profile, last, today):
+    """Партии с остатком: [{key, name, line, guessed, stock, way, sold3}] — сначала та, что больше продаётся."""
+    groups = {}
+    for s, k in PL.sku_groups(c, shop).items():
+        groups.setdefault(k, []).append(s)
+    lines = group_lines(c, shop, profile)
+    title = {}
+    if "group_name" in DM._columns(c, "sku_groups"):       # у ранних групп ключ — дата, имя — «Карта памяти 26.10.2026»
+        title = {k: n for k, n in c.execute("SELECT group_key, MAX(group_name) FROM sku_groups WHERE shop = ? GROUP BY 1",
+                                            (shop,)) if n}
     since, out = PL._iso(today - timedelta(days=3)), []
     for k, skus in groups.items():
-        line = PL.group_line(k, rules, manual)
+        line, guessed = lines[k]
         if not line or len(skus) < 2:
             continue
         now_, way = PL.group_stock(c, shop, skus, last)
         if now_ > 0:
-            out.append({"key": k, "line": line, "stock": round(sum(stock_now(c, shop, skus, last)[0].values())), "way": way,
+            out.append({"key": k, "name": title.get(k) or k, "line": line, "guessed": guessed,
+                        "stock": round(sum(stock_now(c, shop, skus, last)[0].values())), "way": way,
                         "sold3": round(sum(PL.top_sales(c, shop, skus, since).values()))})
     return sorted(out, key=lambda x: (-x["sold3"], -x["stock"]))
 
@@ -449,14 +488,14 @@ def load_fees(c, shop, profile, key, today):
     if not _table(c, "mart_daily_sku", need):
         return None
     groups = PL.sku_groups(c, shop)
-    rules, manual = PL.line_rules(profile), profile.get("plan_lines") or {}
-    line = PL.group_line(key, rules, manual)
+    lines = group_lines(c, shop, profile)
+    line = (lines.get(key) or (None,))[0]
     rows = [(groups.get(str(r[0])), *[float(x or 0) for x in r[1:]]) for r in c.execute(
         "SELECT sku, fin_revenue, fin_qty, fin_payout, vat, tax FROM mart_daily_sku WHERE shop = ? AND date_msk >= ? "
         "AND date_msk <= ? AND fin_payout IS NOT NULL", (shop, PL._iso(today - timedelta(days=FEE_DAYS)), PL._iso(today)))]
     for src, ok in ((f"по начислениям партии за {FEE_DAYS} дней", lambda k: k == key),
                     (f"по начислениям таких же партий за {FEE_DAYS} дней",
-                     lambda k: line and k and PL.group_line(k, rules, manual) == line)):
+                     lambda k: line and k and lines[k][0] == line)):
         xs = [r[1:] for r in rows if ok(r[0])]
         rev, qty, pay, vat, tax = (sum(x[i] for x in xs) for i in range(5))
         if qty < FEE_MIN_QTY or rev <= 0:
@@ -743,7 +782,8 @@ def batch_plan(c, shop, profile, info, rules, clock):
     if not orders_at:
         raise DM.DemandError("В «Статистике Ozon» нет заказов с временем")
     now = min(orders_at, clock)
-    day, _how = PL.group_start(G, key, PL.batch_starts(c, shop), rules, pb=info["line"] == "pb")
+    day, _how = PL.group_start(G, key, PL.batch_starts(c, shop), rules,
+                              pb=info["line"] == "pb" or info.get("guessed"))
     if not day:
         raise DM.DemandError(f"{key}: не найден старт партии")
     start = datetime.fromisoformat(str(day)[:10])
@@ -891,7 +931,8 @@ def batch_plan(c, shop, profile, info, rules, clock):
                g=st.get("g"), g_auto=(fees or {}).get("g"), g_src=(fees or {}).get("src"),
                no_cost=nocost, min_profit=st.get("min_profit"), orders_at=_f(now), stock_at=_f(stock_at),
                buyer=round(known[-1][1] * 100) if known else None, buyer_at=_f(known[-1][0]) if known else None,
-               last_change=_f(lastch), warnings=warn, stale=stale, sold_after=round(sold_after), valid=round(valid),
+               last_change=_f(lastch), warnings=warn, stale=stale,
+               old=stale or (clock - now).total_seconds() > STALE_H * 3600, sold_after=round(sold_after), valid=round(valid),
                way=round(way),
                check=[{"from": _f(x["from"]), "to": _f(x["to"]), "exp": round(x["exp"]), "fact": round(x["fact"]),
                        "then": x.get("then")} for x in segs if not x["first"] and x["exp"] >= 10][-12:])
@@ -924,7 +965,7 @@ def demo_plan(profile, rules):
                      "pmax": x.get("pmax")})
     out = compute(rows, DEMO_NOW, datetime(2026, 12, 14, 13), end, rules, left, g, True)
     out.update(key="7сд", line="micro", start="2026-12-14", day=9, end=_f(end), end_default=not st.get("end"),
-               leftover=left, leftover_default=st.get("leftover") is None, g=st.get("g"), stale=False, sold_after=0,
+               leftover=left, leftover_default=st.get("leftover") is None, g=st.get("g"), stale=False, old=False, sold_after=0,
                valid=0, way=0,
                min_profit=st.get("min_profit"), orders_at=_f(DEMO_NOW), stock_at=_f(DEMO_NOW), buyer=45, buyer_at=None,
                last_change="2026-12-22 10:00", warnings=["Демо: пример партии 7сд на 22.12.2026 13:48, это не ваши данные"],
@@ -1016,6 +1057,69 @@ def report_state(profile):
         return _report(_stat("/api/fresh/status", _stat_shop(profile)))
     except DM.DemandError:
         return None
+
+
+# ------------------------------------------------------------------ «Применить»: цены через «Характеристики Ozon»
+_applying = set()
+APPLY_WAIT = 900                                 # с: дольше не ждём, итог — в журнале «Характеристик»
+
+
+def apply_check(profile, key, items, clock=None):
+    """Отправляем только то, что сейчас советует расчёт и что человек видел на странице. → [{sku, from, to}]"""
+    p = overview(profile, key, clock).get("plan") or {}
+    if p.get("key") != key or p.get("error"):
+        raise DM.DemandError(p.get("error") or "Партии больше нет среди партий с остатком — обновите данные")
+    if p.get("old"):
+        raise DM.DemandError("Данные старше часа — сначала нажмите «Обновить данные»")
+    by, out = {i["id"]: i for i in p["items"]}, []
+    for x in items or []:
+        i = by.get(str(x.get("id")))
+        if not i or abs(i["price"] - float(x.get("from") or 0)) > .005 or i["new"] != x.get("to"):
+            raise DM.DemandError("Расчёт с тех пор изменился — посмотрите новые цены и нажмите ещё раз")
+        if i["new"] != i["price"]:
+            out.append({"sku": i["id"], "from": i["price"], "to": i["new"]})
+    if not out:
+        raise DM.DemandError("Нет цен, которые нужно менять")
+    return out
+
+
+def apply_prices(profile, key, items, pause=1.5, clock=None):
+    """Поставить цены: «Характеристики» сверяют каждую с Озоном, пишут, читают обратно и ведут журнал (откат там же).
+    → {items: [{sku, from, to, status, error, now}], ok, total}. Демо — ничего не отправляется."""
+    import newcards as NC
+    pid = profile["id"]
+    with _lock:
+        if pid in _applying:
+            raise DM.DemandError("Цены этого магазина уже отправляются — дождитесь итога")
+        _applying.add(pid)
+    try:
+        want = apply_check(profile, key, items, clock)
+        if profile.get("demo"):
+            return {"demo": True, "ok": len(want), "total": len(want),
+                    "items": [dict(x, status="ok", error="", now=x["to"]) for x in want]}
+        job = NC.chars_call("/api/ext/prices", {"client_id": str(profile.get("client_id") or ""), "items": want})["job"]
+        t0, miss = time.time(), 0
+        while True:
+            try:
+                j = NC.chars_call("/api/ext/job", {"id": job})
+                miss = 0
+            except OzonError:                    # задача там идёт дальше: короткий обрыв связи — не отказ
+                miss += 1
+                if miss > 5:
+                    raise DM.DemandError("Связь с «Характеристиками» пропала во время отправки. Часть цен могла измениться — "
+                                         "проверьте журнал «Характеристик» и нажмите «Обновить данные»")
+                j = {"state": "run"}
+            if j["state"] == "done":
+                return j["result"]
+            if j["state"] == "error":
+                raise DM.DemandError(f"«Характеристики Ozon»: {j.get('error')}")
+            if time.time() - t0 > APPLY_WAIT:
+                raise DM.DemandError("Отправка идёт дольше 15 минут. Итог смотрите в журнале «Характеристик»")
+            PR.report(j.get("pct") or 0, 100, "«Характеристики» ставят цены в Озоне")
+            time.sleep(pause)
+    finally:
+        with _lock:
+            _applying.discard(pid)
 
 
 def ask_fresh(profile, max_age=10, timeout=300, pause=1.5, skus=None, info=None):

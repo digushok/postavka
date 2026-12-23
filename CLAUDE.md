@@ -118,12 +118,13 @@
   хвосты линеек — `plan_batch(light=True)`; не изменилось ничего (`_plan_sig`) — прошлый результат (`same`). Схема в тестах — `SUPPLY_DDL` (копия `ozondata/db.py`). Товар кончается, когда кластеры без товара
   дают ≥ `soldout_out_share` спроса (`days_all` — весь остаток); партия: «отправить до» от даты `plan_next_batch_pct` %,
   «продано» без отмен. Тесты — `tests/test_planning.py`.
-- `pricing.py` — вкладка «Цены» (6.0.0): совет по ценам партии к дате окончания, в Озон ничего не пишет. `plan`/`solve`/`forecast` —
+- `pricing.py` — вкладка «Цены» (6.0.0): совет по ценам партии к дате окончания; в Озон — только по кнопке, через «Характеристики». `plan`/`solve`/`forecast` —
   формулы ТЗ (контрольные таблицы — `tests/test_pricing.py`), `chain` — темп по окнам между изменениями цен и скидки, `batch_plan` —
   данные из ozon_data, `load_fees` — доля цены после удержаний по начислениям (6.1.0), `limits_of`/`reach_date`/`compare` — пределы и недостижимый срок (6.3.0), `stock_now` — одно число остатка, `overview`; настройки партий — `DATA/prices/<id>.json` (`save_set`). Свежие данные — `ask_fresh` → «Статистика
   Ozon» 2.3.0+ `/api/fresh` (`stat_url`: `OZON_STAT_URL`, на сервере `http://ozon_data:8765`, сеть Docker `ozon`). `/api/prices/overview|set|report`,
   в `app.js` — `loadPrices` (сначала сбор, потом расчёт; `PR_SEQ` — чья загрузка последняя)/`prReport` (ждёт отчёт с оплатой
-  покупателя и пересчитывает, 6.4.0)/`renderPrices`/`prEdit`. Дальше: проверка на одном товаре → кнопка «Применить». Демо — пример 7сд.
+  покупателя и пересчитывает, 6.4.0)/`renderPrices`/`prEdit`. «Применить цены» (6.5.0) — `prApply` → `/api/prices/apply` → `apply_prices` →
+  «Характеристики» `/api/ext/prices`; тесты — `tests/test_prices_apply.py`. Демо — пример 7сд.
 - Шкала долгих расчётов (3.15.0): `progress.py` — `PR.start` (фон), `PR.report(сделано, всего, подпись)` из любого места
   расчёта (репортёр привязан к потоку), `PR.part(a, b)` — вложенный расчёт; `{"_job": 1}` в теле запроса к маршруту из
   `JOBABLE` → `{job}`, ход — `/api/job/status`; в `app.js` — `apiJob(путь, тело, заголовок)`, панель `#jobBox`.

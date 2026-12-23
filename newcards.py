@@ -55,6 +55,8 @@ def chars_call(path, body, timeout=30):
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.loads(r.read().decode("utf-8") or "{}")
     except urllib.error.HTTPError as e:
+        if e.code == 404:
+            raise OzonError("Обновите «Характеристики Ozon»: эта версия такой команды ещё не знает")
         try:
             msg = json.loads(e.read().decode("utf-8")).get("error")
         except Exception:
