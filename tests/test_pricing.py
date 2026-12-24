@@ -106,7 +106,7 @@ class Calc(unittest.TestCase):
         it = {i["id"]: i for i in run(**{"1_ТБ": dict(day["1_ТБ"], noday=True)})}
         assert it["1 ТБ"]["lo_why"] == "step" and it["1 ТБ"]["new"] < 2649
         it = {i["id"]: i for i in run(**{"1_ТБ": {"wait": {"h": 1, "n": 12}}})}
-        assert it["1 ТБ"]["new"] >= it["1 ТБ"]["price"] and "второй раз" in P._reason(it["1 ТБ"])
+        assert it["1 ТБ"]["new"] >= it["1 ТБ"]["price"] and "ждём результата" in P._reason(it["1 ТБ"])
 
 # ---------------------------------------------------------------- из базы «Статистики Ozon»
 PROF = {"id": "p1", "name": "birshop", "client_id": "123", "ozon_data_shop": "birshop", "calc_rules": {}, "products": {}}
@@ -326,6 +326,74 @@ class Guessed(unittest.TestCase):
         assert P.overview(PROF, clock=CLOCK)["batches"]
         self.base_sql("UPDATE hist_posting_item SET name = 'Кабель' WHERE sku = (SELECT MIN(sku) FROM sku_groups)")
         assert P.overview(PROF, clock=CLOCK)["batches"] == []
+
+
+
+class JustChanged(unittest.TestCase):
+    """Цены только что поменяли: те же цены ещё раз не советуем, пока не увидим продажи."""
+    setUp, base_sql = FromBase.setUp, Guessed.base_sql
+
+    def plan(self, clock=CLOCK):
+        return P.overview(PROF, clock=clock)["plan"]
+
+    def snap(self, at_utc, prices):
+        c = sqlite3.connect(self.base)
+        c.execute("CREATE TABLE IF NOT EXISTS snap_price (shop, sku, date_msk, snapshot_at, price, marketing_seller_price)")
+        c.executemany("INSERT INTO snap_price VALUES ('birshop',?,?,?,?,?)",
+                      [(int(s), at_utc[:10], at_utc, p, p) for s, p in prices.items()])
+        c.commit()
+        c.close()
+
+    def test_applied_known_without_snapshot(self):
+        a = self.plan()
+        assert a["hold"] is None and any(i["new"] != i["price"] for i in a["items"])
+        P.save_applied(PROF["id"], "7сд", [{"sku": i["id"], "from": i["price"], "to": i["new"], "status": "ok"}
+                                           for i in a["items"]], CLOCK)
+        b = self.plan()
+        assert b["hold"] and not b["options"] and b["missed"] is None
+        for x, y in zip(a["items"], b["items"]):
+            assert y["price"] == y["new"] == x["new"]               # новая цена — уже нынешняя, менять нечего
+            assert abs(y["rate"] - x["forecast"]) <= .12 * x["forecast"] + 1      # темп — прогноз по новой цене
+
+    def test_failed_not_remembered(self):
+        i = self.plan()["items"][0]
+        P.save_applied(PROF["id"], "7сд", [{"sku": i["id"], "from": i["price"], "to": 1, "status": "failed"}], CLOCK)
+        assert self.plan()["hold"] is None
+
+    def test_changed_in_cabinet_seen_by_snapshot_of_same_moment(self):
+        """Снимок цен того же сбора, что и заказы: изменение не теряется, темп пересчитан на новую цену."""
+        a = self.plan()
+        old = {i["id"]: i["price"] for i in a["items"]}
+        self.snap("2026-12-19T10:00:00Z", old)
+        i = max(a["items"], key=lambda x: x["rate"])
+        self.snap("2026-12-19T13:38:00Z", {**old, i["id"]: round(i["price"] * .85)})
+        b = next(x for x in self.plan()["items"] if x["id"] == i["id"])
+        assert b["price"] == b["new"] == round(i["price"] * .85)
+        assert b["rate"] > 1.2 * i["rate"]
+
+    def test_released_by_time_and_orders_or_by_hand(self):
+        now = datetime(2026, 12, 19, 16, 38)
+        ch = lambda h: {"1": [(now - timedelta(hours=h), 100, 90)]}         # noqa: E731
+        many = [{"t": now - timedelta(minutes=5), "qty": 50, "bulk": False, "cancelled": False}]
+        assert P.hold_of(ch(2), {}, many, now, None)["h"] == 2
+        assert P.hold_of(ch(4), {}, [], now, None)["n"] == 0
+        assert P.hold_of(ch(4), {}, many, now, None) is None
+        assert P.hold_of(ch(2), {}, [], now, "2026-12-19 16:00") is None    # «Посчитать сейчас» после изменения
+        assert P.hold_of(ch(2), {}, [], now, "2026-12-19 12:00")            # до изменения — не считается
+
+    def test_button_and_new_date_lift_hold(self):
+        a = self.plan()
+        done = [{"sku": i["id"], "from": i["price"], "to": i["new"], "status": "ok"} for i in a["items"]]
+        P.save_applied(PROF["id"], "7сд", done, CLOCK - timedelta(minutes=20))
+        assert self.plan()["hold"]
+        P.save_set(PROF["id"], "7сд", {"nowait": True}, CLOCK)
+        assert self.plan()["hold"] is None
+        P.save_applied(PROF["id"], "7сд", done, CLOCK + timedelta(minutes=1))
+        assert self.plan()["hold"]
+        P.save_set(PROF["id"], "7сд", {"leftover": 100}, CLOCK + timedelta(minutes=2))
+        assert self.plan()["hold"]
+        P.save_set(PROF["id"], "7сд", {"end": "2026-12-26T08:00"}, CLOCK + timedelta(minutes=2))
+        assert self.plan()["hold"] is None
 
 
 class LastPrice(unittest.TestCase):

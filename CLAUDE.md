@@ -124,7 +124,7 @@
   Ozon» 2.3.0+ `/api/fresh` (`stat_url`: `OZON_STAT_URL`, на сервере `http://ozon_data:8765`, сеть Docker `ozon`). `/api/prices/overview|set|report`,
   в `app.js` — `loadPrices` (сначала сбор, потом расчёт; `PR_SEQ` — чья загрузка последняя)/`prReport` (ждёт отчёт с оплатой
   покупателя и пересчитывает, 6.4.0)/`renderPrices`/`prEdit`. «Применить цены» (6.5.0) — `prApply` → `/api/prices/apply` → `apply_prices` →
-  «Характеристики» `/api/ext/prices`; тесты — `tests/test_prices_apply.py`. Демо — пример 7сд.
+  «Характеристики» `/api/ext/prices`; тесты — `tests/test_prices_apply.py`; после изменения цен советов нет — `hold_of`/`with_applied` (6.5.1). Демо — пример 7сд.
 - Шкала долгих расчётов (3.15.0): `progress.py` — `PR.start` (фон), `PR.report(сделано, всего, подпись)` из любого места
   расчёта (репортёр привязан к потоку), `PR.part(a, b)` — вложенный расчёт; `{"_job": 1}` в теле запроса к маршруту из
   `JOBABLE` → `{job}`, ход — `/api/job/status`; в `app.js` — `apiJob(путь, тело, заголовок)`, панель `#jobBox`.
