@@ -35,7 +35,7 @@ DAY_DOWN, DAY_UP = .75, 1.20  # за сутки суммарно
 EPS, B = 1.5, 3.5             # чувствительность: общий спрос партии, переход между объёмами
 MIN_AHEAD_H = 6               # дату ближе не принимаем
 LATE_H = 6                    # «не успевает» (жёлтым): закончится позже срока больше чем на столько часов
-WAIT_H, WAIT_ORDERS = 3, 40   # после снижения второй раз не опускаем: столько дневных часов и розничных заказов
+WAIT_H, WAIT_ORDERS = 3, 40   # после изменения цен новые не советуем: столько дневных часов и розничных заказов
 STALE_H = 1                   # остатки старше — расчёт предварительный
 CHAIN_DAYS = 7
 
@@ -105,7 +105,7 @@ def finish_date(now, start, stock, rate, eps=EPS):
 
 def limits_of(r, down=MAX_DOWN, up=MAX_UP):
     """Наименьший и наибольший множитель цены объёма и какой предел их задаёт: step — шаг за раз, day — за сутки,
-    wait — после недавнего снижения, pmin/pmax — ваш предел, себестоимость или акция."""
+    wait — цены партии недавно меняли, pmin/pmax — ваш предел, себестоимость или акция."""
     lo, hi = (DAY_DOWN, DAY_UP) if r.get("wide") else (down, up)
     lo_why = hi_why = "step"
     if r.get("price24") and not r.get("noday"):      # за сутки суммарно не больше −25% / +20%
@@ -114,12 +114,12 @@ def limits_of(r, down=MAX_DOWN, up=MAX_UP):
             lo, lo_why = min(1.0, d_lo), "day"
         if d_hi < hi + 1e-9:
             hi, hi_why = max(1.0, d_hi), "day"
-    if r.get("wait") and lo < 1:
-        lo, lo_why = 1.0, "wait"
     if (r.get("pmin") or 0) / r["price"] > lo:
         lo, lo_why = r["pmin"] / r["price"], "pmin"
     if (r.get("pmax") or 1e9) / r["price"] < hi:
         hi, hi_why = r["pmax"] / r["price"], "pmax"
+    if r.get("wait"):
+        return 1.0, 1.0, "wait", "wait"
     if r.get("fixed"):
         lo = hi = 1.0
     return lo, max(hi, lo), lo_why, hi_why
@@ -130,11 +130,11 @@ def priced(items, m, eps=EPS, b=B):
     real = {}
     for i in items:
         new = round_price(i["price"] * m[i["id"]])
-        if i.get("fixed") or (abs(new / i["price"] - 1) < DEADBAND and i["lo"] <= 1):
+        if i.get("fixed") or i.get("wait") or (abs(new / i["price"] - 1) < DEADBAND and i["lo"] <= 1):
             new = i["price"]
-        while new < (i.get("pmin") or 0) and not i.get("fixed"):
+        while new < (i.get("pmin") or 0) and not (i.get("fixed") or i.get("wait")):
             new += 50
-        while new > (i.get("pmax") or 1e9) and not i.get("fixed"):
+        while new > (i.get("pmax") or 1e9) and not (i.get("fixed") or i.get("wait")):
             new -= 50
         i["m"], i["new"], real[i["id"]] = m[i["id"]], new, new / i["price"]
     f = forecast(items, real, eps, b)
@@ -257,6 +257,8 @@ def save_set(pid, key, patch, now, batch_end=None):
                 s[k] = _numf(patch[k], what, 0, hi)
         if s.get("g") == 0:
             raise DM.DemandError("Доля цены после удержаний: больше 0")
+        if patch.get("nowait") or ("end" in patch and (patch["end"] or "")[:16].replace("T", " ") != (s.get("end") or "")):
+            s["nowait_at"] = _f(now)             # новая дата или «Посчитать сейчас» — недавнее изменение цен не ждём
         if "end" in patch:
             s["end"] = _ahead(_dt(patch["end"], "Конец партии"), now, "Конец партии") if patch["end"] else None
         end = _dt(s["end"]) if s.get("end") else batch_end
@@ -286,6 +288,17 @@ def save_set(pid, key, patch, now, batch_end=None):
         allp[key] = s
         ST._write(_file(pid), allp)
         return s
+
+
+def save_applied(pid, key, items, at):
+    """Запомнить цены, поставленные кнопкой: расчёт учитывает их, не дожидаясь нового снимка."""
+    done = {str(x["sku"]): {"from": float(x["from"]), "to": float(x["to"]), "at": _f(at), "seen": x["status"] == "ok"}
+            for x in items if x.get("status") in ("ok", "pending") and x.get("from") and x["from"] != x["to"]}
+    if done:
+        with _lock:
+            allp = ST._read(_file(pid), {}) or {}
+            allp.setdefault(key, {}).setdefault("applied", {}).update(done)
+            ST._write(_file(pid), allp)
 
 
 # ------------------------------------------------------------------ данные из «Статистики Ozon»
@@ -543,6 +556,36 @@ def price_changes(orders, snaps, skus):
     return out
 
 
+def with_applied(changes, applied, now):
+    """Дополнить изменения цен теми, что поставлены кнопкой «Применить цены» ({sku: {from, to, at}}): они известны сразу и
+    с точным временем, а снимок и заказы показывают новую цену позже. Изменение позже последних заказов — на их конец,
+    иначе темп остался бы посчитанным по старой цене и программа советовала бы менять ту же цену ещё раз."""
+    last = now - timedelta(seconds=1)
+    out = {s: list(x) for s, x in changes.items()}
+    for s, a in applied.items():
+        if s in out:
+            at = _dt(a["at"])
+            seen = [x for x in out[s] if at - timedelta(minutes=5) <= x[0] <= at + timedelta(hours=4)
+                    and abs(x[2] / a["to"] - 1) <= CHANGE]
+            out[s] = sorted([x for x in out[s] if x not in seen] + [(at, a["from"], a["to"])])
+    return {s: [(min(t, last), o, n) for t, o, n in x] for s, x in out.items()}
+
+
+def hold_of(changes, applied, recent, now, nowait_at):
+    """Ждём ли после последнего изменения цен партии: {at, h, n} или None. nowait_at — человек после него попросил
+    считать сразу или сдвинул дату конца."""
+    ts = [x[-1][0] for x in changes.values() if x] + [_dt(a["at"]) for a in applied.values()]
+    if not ts:
+        return None
+    t = max(ts)
+    n = sum(o["qty"] for o in recent if o["t"] >= t and not o["bulk"] and not o["cancelled"])
+    h = sum(1 for k in range(max(0, int((now - t).total_seconds() / 3600)))
+            if 9 <= (now - timedelta(hours=k + 1)).hour < 23)
+    if (h >= WAIT_H and n >= WAIT_ORDERS) or (nowait_at and _dt(nowait_at) >= t.replace(second=0, microsecond=0)):
+        return None
+    return {"at": PL._hm(t), "h": h, "n": round(n)}
+
+
 def _median(xs):
     return PL._med(xs)
 
@@ -640,8 +683,7 @@ def _limit_text(i, side, why):
                f"{PL.fmt_int(k * p24)} ₽ (сутки назад было {PL.fmt_int(p24)} ₽)"
     if why == "wait":
         w = i.get("wait") or {}
-        return f"после прошлого снижения прошло {w.get('h', 0)} дневных ч и {PL.fmt_int(w.get('n', 0))} заказов " \
-               f"из {WAIT_H} ч и {WAIT_ORDERS} — второй раз пока не опускаем"
+        return f"цены меняли {w.get('at', 'недавно')}, ждём результата"
     if why == "pmin":
         return f"ниже {PL.fmt_int(i['pmin'])} ₽ нельзя — {i.get('pmin_why') or 'ваш предел'}"
     return f"выше {PL.fmt_int(i['pmax'])} ₽ нельзя — {i.get('pmax_why') or 'ваш предел'}"
@@ -732,7 +774,8 @@ def compute(rows, now, start, end, rules, leftover, g, cards):
     fast = priced([dict(i) for i in items], {i["id"]: i["lo"] for i in items}, eps, b)
     fast_at = sell(fast, now, sg, target, eps)[0]
     at = sell(items, now, sg, target, eps)[0]
-    missed = at is None or at > end + timedelta(hours=LATE_H)
+    hold = any(r.get("wait") for r in rows)       # цены только что меняли: советов нет, сравнивать нечего
+    missed = not hold and (at is None or at > end + timedelta(hours=LATE_H))
     reach = reach_date(rows, now, sg, fast_at, kw) if missed and fast_at else None
     shown = items
     if reach and reach > end:          # срок недостижим: советуем цены к ближайшей достижимой дате, не самые низкие
@@ -745,6 +788,8 @@ def compute(rows, now, start, end, rules, leftover, g, cards):
     options = [("keep", "Без изменений", keep)]
     options.append(("reach", "К достижимой дате", shown) if reach else ("plan", "Совет к сроку", items))
     options.append(("fast", "Максимально быстро", fast))
+    if hold:
+        options = []
     variants = []
     for d in (-1, 0, 1):
         e = end + timedelta(days=d)
@@ -757,7 +802,7 @@ def compute(rows, now, start, end, rules, leftover, g, cards):
     left_at = sell(shown, now, sg, target, eps)[0]
     late_h = None if not left_at or left_at <= end else max(1, round((left_at - end).total_seconds() / 3600))
     return {"items": _view(shown), "variants": variants,
-            "options": compare(options, now, sg, end, target, eps),
+            "options": compare(options, now, sg, end, target, eps) if options else [],
             "missed": {"reach": _f(reach), "end": _f(end), "left": round(sell(shown, now, sg, -1, eps, until=end)[2])}
             if missed else None,
             "total": {"stock": round(sum(i["stock"] for i in shown)), "rate": round(sum(i["rate"] for i in shown)),
@@ -808,7 +853,9 @@ def batch_plan(c, shop, profile, info, rules, clock):
     if not live:
         raise DM.DemandError(f"{key}: остатка нет")
     snaps = load_prices(c, shop, skus, t0, now)
-    changes = price_changes(recent, snaps, live)
+    st = load_set(profile["id"], key)
+    applied = {s: a for s, a in (st.get("applied") or {}).items() if s in live and _dt(a["at"]) >= t0}
+    changes = with_applied(price_changes(recent, snaps, live), applied, now)
     price = {}
     for s in live:
         own = [(o["t"], o["price"]) for o in orders if o["sku"] == s][-3:]
@@ -817,6 +864,10 @@ def batch_plan(c, shop, profile, info, rules, clock):
             price[s] = sn[0][1]
         elif own:
             price[s] = changes[s][-1][2] if changes[s] else _median([p for _, p in own])
+        a, seen = applied.get(s), (sn[0][0] if sn else None)
+        # снимок до «Применить» показывает старую цену; «ещё не видна» — Озону даём час
+        if a and (not seen or seen < _dt(a["at"]) + timedelta(minutes=0 if a.get("seen") else 60)):
+            price[s] = a["to"]
     nop = [s for s in live if not price.get(s)]
     names = {str(o[0]): o[5] for o in G["orders"] if o[5]}
     offers = G.get("offers") or {}
@@ -833,8 +884,8 @@ def batch_plan(c, shop, profile, info, rules, clock):
     eps, b = float(rules["price_eps"]), float(rules["price_b"])
     rate, segs = chain([o for o in recent if o["sku"] in live], changes, sig, live, stock, t0, now, cards, eps, b)
     lastch = max([x[-1][0] for x in changes.values() if x], default=None)
+    hold = hold_of(changes, applied, recent, now, st.get("nowait_at"))
     # ---- настройки партии
-    st = load_set(profile["id"], key)
     end, dflt = default_end(start, now), True
     if st.get("end"):
         e = _dt(st["end"])
@@ -864,13 +915,7 @@ def batch_plan(c, shop, profile, info, rules, clock):
             else:
                 r["mode"] = "batch"
                 warn.append(f"{var[s]}: своя дата прошла — считается как у партии")
-        down = changes[s][-1] if changes[s] and changes[s][-1][2] < changes[s][-1][1] else None
-        if down:
-            n = sum(o["qty"] for o in recent if o["t"] >= down[0] and not o["bulk"] and not o["cancelled"])
-            hrs = sum(1 for k in range(int((now - down[0]).total_seconds() / 3600))
-                      if 9 <= (now - timedelta(hours=k + 1)).hour < 23)
-            if hrs < WAIT_H or n < WAIT_ORDERS:
-                r["wait"] = {"h": hrs, "n": round(n)}
+        r["wait"] = hold
         r["noday"] = x.get("noday")
         old = [p for t, p in snaps.get(s) or [] if t <= now - timedelta(hours=24)] or \
               [o["price"] for o in orders if o["sku"] == s and o["t"] <= now - timedelta(hours=24)]
@@ -908,7 +953,7 @@ def batch_plan(c, shop, profile, info, rules, clock):
         warn.append("Неизвестно, сколько остаётся от цены после удержаний Ozon — защита от продажи в убыток не работает")
     out = compute(rows, now, start, end, rules, leftover, g, cards)
     # ---- можно ли уже менять, что насторожило
-    if lastch:
+    if lastch and not hold:
         n = sum(o["qty"] for o in recent if o["t"] >= lastch and not o["bulk"] and not o["cancelled"])
         h = (now - lastch).total_seconds() / 3600
         dayh = sum(1 for k in range(int(h)) if 9 <= (now - timedelta(hours=k + 1)).hour < 23)
@@ -931,7 +976,7 @@ def batch_plan(c, shop, profile, info, rules, clock):
                g=st.get("g"), g_auto=(fees or {}).get("g"), g_src=(fees or {}).get("src"),
                no_cost=nocost, min_profit=st.get("min_profit"), orders_at=_f(now), stock_at=_f(stock_at),
                buyer=round(known[-1][1] * 100) if known else None, buyer_at=_f(known[-1][0]) if known else None,
-               last_change=_f(lastch), warnings=warn, stale=stale,
+               last_change=_f(lastch), warnings=warn, stale=stale, hold=hold and dict(hold, need_h=WAIT_H, need_n=WAIT_ORDERS),
                old=stale or (clock - now).total_seconds() > STALE_H * 3600, sold_after=round(sold_after), valid=round(valid),
                way=round(way),
                check=[{"from": _f(x["from"]), "to": _f(x["to"]), "exp": round(x["exp"]), "fact": round(x["fact"]),
@@ -965,7 +1010,7 @@ def demo_plan(profile, rules):
                      "pmax": x.get("pmax")})
     out = compute(rows, DEMO_NOW, datetime(2026, 12, 14, 13), end, rules, left, g, True)
     out.update(key="7сд", line="micro", start="2026-12-14", day=9, end=_f(end), end_default=not st.get("end"),
-               leftover=left, leftover_default=st.get("leftover") is None, g=st.get("g"), stale=False, old=False, sold_after=0,
+               leftover=left, leftover_default=st.get("leftover") is None, g=st.get("g"), stale=False, old=False, hold=None, sold_after=0,
                valid=0, way=0,
                min_profit=st.get("min_profit"), orders_at=_f(DEMO_NOW), stock_at=_f(DEMO_NOW), buyer=45, buyer_at=None,
                last_change="2026-12-22 10:00", warnings=["Демо: пример партии 7сд на 22.12.2026 13:48, это не ваши данные"],
@@ -1093,7 +1138,7 @@ def apply_prices(profile, key, items, pause=1.5, clock=None):
             raise DM.DemandError("Цены этого магазина уже отправляются — дождитесь итога")
         _applying.add(pid)
     try:
-        want = apply_check(profile, key, items, clock)
+        want, begin = apply_check(profile, key, items, clock), clock or _msk_now()
         if profile.get("demo"):
             return {"demo": True, "ok": len(want), "total": len(want),
                     "items": [dict(x, status="ok", error="", now=x["to"]) for x in want]}
@@ -1110,6 +1155,7 @@ def apply_prices(profile, key, items, pause=1.5, clock=None):
                                          "проверьте журнал «Характеристик» и нажмите «Обновить данные»")
                 j = {"state": "run"}
             if j["state"] == "done":
+                save_applied(pid, key, j["result"]["items"], begin)
                 return j["result"]
             if j["state"] == "error":
                 raise DM.DemandError(f"«Характеристики Ozon»: {j.get('error')}")

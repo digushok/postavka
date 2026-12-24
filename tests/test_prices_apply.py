@@ -56,6 +56,13 @@ class Apply(unittest.TestCase):
         self.assertEqual((path, body["items"]), ("/api/ext/prices", [{"sku": x["id"], "from": x["from"], "to": x["to"]}]))
         self.assertEqual(sum(1 for p, _ in self.calls if p == "/api/ext/prices"), 1)
 
+    def test_result_remembered(self):
+        x = self.items[0]
+        done = {"sku": x["id"], "from": x["from"], "to": x["to"], "status": "ok"}
+        self.jobs = [{"state": "done", "result": {"items": [done], "ok": 1, "total": 1}}]
+        self.go(self.items[:1])
+        self.assertEqual(P.load_set(PROF["id"], "7сд")["applied"][x["id"]]["to"], x["to"])
+
     def test_refuses_changed_or_old(self):
         for bad in (dict(self.items[0], to=1), {**self.items[0], "from": 1}, dict(self.items[0], id="5")):
             with self.assertRaises(DM.DemandError):

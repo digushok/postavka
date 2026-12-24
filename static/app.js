@@ -2771,6 +2771,8 @@ function renderPrices() {
   if (p.warnings.length) w.push(`<div class="banner warn pr-warn">${p.warnings.map((x) => `<div>${esc(x)}</div>`).join("")}</div>`);
   const m = p.missed, t = p.total, last = t.finish;
   if (m) w.push(`<div class="banner warn pr-missed"><div><b>Партия не успевает к ${prT(m.end)}.</b> ${m.reach ? `Ближайшая достижимая дата — ${prT(m.reach)}: новые цены в таблице посчитаны к ней, самые низкие не ставим.` : "Даже по самым низким ценам за один шаг не успеть."} К ${prT(m.end)} останется около ${fmt(m.left)} шт. Расчёт — с пределами этого шага, после следующих может получиться раньше.</div>${m.reach ? '<button class="btn sm" id="prReach">Поставить эту дату</button>' : ""}</div>`);
+  const hd = p.hold;
+  if (hd) w.push(`<div class="banner pr-missed"><div><b>Цены меняли ${esc(hd.at)} — новые пока не предлагаем.</b> Ждём ${hd.need_h} дневных часа и ${hd.need_n} заказов, чтобы увидеть продажи по этим ценам. Прошло: ${hd.h} ч, заказов: ${fmt(hd.n)}.</div><button class="btn sm" id="prNow">Посчитать сейчас</button></div>`);
   $("#prInfo").innerHTML = w.join("");
   $("#prHead").innerHTML = `<div class="pr-set">
       <label class="fld">Партия закончится<span class="row tight"><input type="datetime-local" id="prEnd" value="${esc(p.end.replace(" ", "T"))}">
@@ -2793,19 +2795,19 @@ function renderPrices() {
       <td data-l="Закончится">${i.finish ? prT(i.finish) : "дольше 60 дн."}<div class="muted small">срок ${prT(i.end)}</div>${i.behind ? `<div class="small ${i.late ? "warn-text" : "muted"}">позже на ${i.late_h ? `${i.late_h} ч` : "60+ дн."}</div>` : ""}</td>
       <td class="full small" data-l="Почему">${esc(i.why)}${i.late ? `<div class="warn-text">К сроку не успевает${i.finish ? `: при этой цене закончится около ${prT(i.finish)}` : ""}. ${i.finish ? `<button class="btn ghost sm" data-prmove="${esc(i.id)}">Перенести срок</button>` : ""}${i.lim === "step" && !i.wide ? `<button class="btn ghost sm" data-prwide="${esc(i.id)}">Разрешить шаг до −25%</button>` : ""}${i.lim === "day" ? `<button class="btn ghost sm" data-prnoday="${esc(i.id)}">Снять суточный предел</button>` : ""}</div>` : ""}</td>
       <td class="r"><button class="btn ghost sm icon-sm" data-predit="${esc(i.id)}" title="Настроить объём" aria-label="Настроить ${esc(i.variant)}">⚙</button></td></tr>`).join("")}</tbody></table></div>
-    <div class="row"><button class="btn primary sm" id="prApply" ${p.old ? 'disabled title="Данные старше часа — сначала обновите"' : p.items.some((i) => i.new !== i.price) ? "" : 'disabled title="Менять нечего"'}>Применить цены…</button><button class="btn soft sm" id="prCopy" ${p.stale ? 'disabled title="Остатки старше часа — расчёт предварительный"' : ""}>Скопировать новые цены</button><span class="muted small">Перед отправкой в Ozon покажем список «было → станет». Цены ставит программа «Характеристики Ozon», там же их можно откатить.</span></div>`;
+    <div class="row"><button class="btn primary sm" id="prApply" ${p.old ? 'disabled title="Данные старше часа — сначала обновите"' : p.items.some((i) => i.new !== i.price) ? "" : `disabled title="${p.hold ? "Цены недавно меняли, ждём результата" : "Менять нечего"}"`}>Применить цены…</button><button class="btn soft sm" id="prCopy" ${p.stale ? 'disabled title="Остатки старше часа — расчёт предварительный"' : ""}>Скопировать новые цены</button><span class="muted small">Перед отправкой в Ozon покажем список «было → станет». Цены ставит программа «Характеристики Ozon», там же их можно откатить.</span></div>`;
   const vs = p.variants, prof = vs.length && vs.every((v) => v.profit != null);
   $("#prMore").classList.remove("hidden");
   const o3 = p.options || [];
   const optRow = (label, fn) => `<tr><td class="full">${label}</td>${o3.map((v) => `<td class="r" data-l="${esc(v.title)}">${fn(v)}</td>`).join("")}</tr>`;
-  $("#prMore").innerHTML = `<div class="card-h"><div><h2>Варианты рядом</h2><p class="sub">Выручка — к моменту, когда останется ${fmt(t.keep)} шт. «Стоит ускорение» — насколько она меньше, чем без изменения цен</p></div></div>
+  $("#prMore").innerHTML = `${o3.length ? `<div class="card-h"><div><h2>Варианты рядом</h2><p class="sub">Выручка — к моменту, когда останется ${fmt(t.keep)} шт. «Стоит ускорение» — насколько она меньше, чем без изменения цен</p></div></div>
     <div class="scroll"><table class="grid pr-opt"><thead><tr><th></th>${o3.map((v) => `<th class="r">${esc(v.title)}</th>`).join("")}</tr></thead><tbody>
     ${p.items.map((i) => optRow(`<b>${esc(i.variant)}</b>`, (v) => `${fmt(v.prices[i.id])} ₽`)).join("")}
     ${optRow("Останется " + fmt(t.keep) + " шт", (v) => v.at ? prT(v.at) : "дольше 60 дн.")}
     ${optRow("Выручка к этому моменту", (v) => `${fmt(v.revenue)} ₽`)}
     ${optRow(`Остаток на ${prT(p.end)}`, (v) => `${fmt(v.left_at_end)} шт`)}
     ${optRow("Стоит ускорение", (v) => v.cost == null ? "—" : v.cost >= 0 ? `${fmt(v.cost)} ₽ ради ${v.faster_h} ч` : `нет: выручка больше на ${fmt(-v.cost)} ₽`)}
-    </tbody></table></div>
+    </tbody></table></div>` : ""}
     <div class="card-h"><div><h2>Если сдвинуть дату</h2><p class="sub">Сколько принесёт остаток партии при каждой дате${prof ? "" : `. ${p.no_cost?.length ? "Чтобы увидеть прибыль, впишите себестоимость в «Статистике Ozon»" : "Прибыль появится, когда будет известно, сколько остаётся от цены"}`}</p></div></div>
     <table class="grid"><thead><tr><th>Дата окончания</th><th class="r">Выручка</th>${prof ? '<th class="r">Прибыль</th>' : ""}<th class="r">Не успеет продаться</th></tr></thead><tbody>${vs.map((v) => `<tr><td class="full" data-l="Дата">${v.days ? (v.days < 0 ? "На день раньше" : "На день позже") : "<b>Как сейчас</b>"} <span class="muted">${prT(v.end)}</span></td><td class="r" data-l="Выручка">${fmt(v.revenue)} ₽</td>${prof ? `<td class="r" data-l="Прибыль">${fmt(v.profit)} ₽</td>` : ""}<td class="r" data-l="Не успеет">${fmt(v.left)} шт</td></tr>`).join("")}</tbody></table>
     ${p.check.length ? `<details class="changes"><summary>Насколько точен прогноз: ожидали и вышло на самом деле</summary><p class="muted small">Каждая строка — время между изменениями цен или скидки Ozon. Прогноз посчитан по данным до этого времени.</p>
@@ -2818,6 +2820,7 @@ function renderPrices() {
   $$("[data-prmove]").forEach((b) => (b.onclick = () => { const i = p.items.find((x) => x.id === b.dataset.prmove); prSet({ items: { [i.id]: { mode: "own", end: i.finish } } }); }));
   $$("[data-prwide]").forEach((b) => (b.onclick = () => prSet({ items: { [b.dataset.prwide]: { wide: true } } })));
   $$("[data-prnoday]").forEach((b) => (b.onclick = () => prSet({ items: { [b.dataset.prnoday]: { noday: true } } })));
+  if ($("#prNow")) $("#prNow").onclick = () => prSet({ nowait: true });
   if ($("#prReach")) $("#prReach").onclick = () => prSet({ end: m.reach.replace(" ", "T") });
   $$("[data-predit]").forEach((b) => (b.onclick = () => prEdit(p.items.find((x) => x.id === b.dataset.predit))));
   $("#prApply").onclick = prApply;
