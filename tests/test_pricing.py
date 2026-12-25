@@ -353,7 +353,7 @@ class JustChanged(unittest.TestCase):
         assert b["hold"] and not b["options"] and b["missed"] is None
         for x, y in zip(a["items"], b["items"]):
             assert y["price"] == y["new"] == x["new"]               # новая цена — уже нынешняя, менять нечего
-            assert abs(y["rate"] - x["forecast"]) <= .12 * x["forecast"] + 1      # темп — прогноз по новой цене
+            assert abs(y["rate"] - x["model"]) <= .12 * x["model"] + 1      # темп — прогноз по новой цене
 
     def test_failed_not_remembered(self):
         i = self.plan()["items"][0]
@@ -394,6 +394,117 @@ class JustChanged(unittest.TestCase):
         assert self.plan()["hold"]
         P.save_set(PROF["id"], "7сд", {"end": "2026-12-26T08:00"}, CLOCK + timedelta(minutes=2))
         assert self.plan()["hold"] is None
+
+
+class EndDate(unittest.TestCase):
+    """Дата окончания без своей: одна на всю партию, сама не отодвигается (6.6.0)."""
+    setUp = FromBase.setUp
+
+    def test_same_every_day(self):
+        s = datetime(2026, 12, 14)
+        assert {P.auto_end("p1", "7сд", s, 12) for _ in range(3)} == {datetime(2026, 12, 26, 8)}
+        assert P.auto_end("p1", "7сд", s + timedelta(days=1), 12) == datetime(2026, 12, 26, 8)     # старт уточнился — дата та же
+        assert P.auto_end("p1", "7сд", s, 10) == datetime(2026, 12, 24, 8)                         # сменили правило
+        P.save_set("p1", "7сд", {"leftover": 100}, CLOCK)
+        assert P.load_set("p1", "7сд")["end_auto"]["days"] == 10
+
+    def plan(self, days, **st):
+        return P.overview(dict(PROF, calc_rules={"price_days": days, **st}), clock=CLOCK)["plan"]
+
+    def test_soon_and_past(self):
+        a = self.plan(12)
+        assert (a["end"], a["end_ask"], a["end_default"]) == ("2026-12-26 08:00", None, True)
+        assert self.plan(6)["end_ask"] == "soon"
+        b = self.plan(5)
+        assert b["end"] == "2026-12-19 08:00" and b["end_ask"] == "past"
+        assert b["calc_end"] > "2026-12-19 22:00" and b["total"]["keep_at"] <= b["calc_end"]
+
+    def test_own_date_passed(self):
+        P.save_set(PROF["id"], "7сд", {"end": "2026-12-19T12:00"}, CLOCK - timedelta(days=1))
+        p = self.plan(12)
+        assert p["end_ask"] == "past" and p["end"] == "2026-12-19 12:00" and not p["end_default"]
+
+
+class Returns(unittest.TestCase):
+    """Приток в остаток по журналу stock_log: заданный приток находится, поставка и перемещение — не приток."""
+    setUp, base_sql = FromBase.setUp, Guessed.base_sql
+
+    def log(self, back=60, hours=48, valid=0, came=0, orders=True):
+        """Три ответа об остатках за hours часов: остаток = прошлый − заказы + приток + поставка + из «готовится»."""
+        now = datetime(2026, 12, 19, 16, 38)
+        c = sqlite3.connect(self.base)
+        c.execute("CREATE TABLE stock_log (shop, sku, at, available, valid, transit, replenishment)")
+        c.execute("CREATE TABLE hist_supply_order (shop, order_id, supply_id, accepted_at)")
+        c.execute("CREATE TABLE hist_supply_order_item (shop, order_id, supply_id, sku, qty_accepted, qty_declared)")
+        skus = [r[0] for r in c.execute("SELECT DISTINCT sku FROM sku_groups WHERE group_key='7сд'")]
+        iso = lambda t: (t - timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%SZ")       # noqa: E731
+        t0 = now - timedelta(hours=hours)
+        for n, s in enumerate(skus):
+            for k in (0, .5, 1):
+                t = t0 + timedelta(hours=hours * k)
+                sold = c.execute("SELECT COALESCE(SUM(quantity),0) FROM hist_posting_item WHERE sku=? AND status<>'cancelled' "
+                                 "AND created_at>? AND created_at<=?", (s, iso(t0), iso(t))).fetchone()[0]
+                add = back * hours / 24 * k / len(skus) + (came + valid) * k / len(skus)
+                c.execute("INSERT INTO stock_log VALUES ('birshop',?,?,?,?,0,0)",
+                          (s, iso(t), 1000 - sold + add, 500 - valid * k / len(skus)))
+            c.execute("INSERT INTO hist_supply_order VALUES ('birshop',?,1,?)", (n, iso(t0 + timedelta(hours=5))))
+            c.execute("INSERT INTO hist_supply_order_item VALUES ('birshop',?,1,?,?,?)", (n, s, came / len(skus), came / len(skus)))
+        c.commit()
+        c.close()
+
+    def plan(self, on=0):
+        return P.overview(dict(PROF, calc_rules={"price_returns": on}), clock=CLOCK)["plan"]
+
+    def test_known_inflow(self):
+        a = self.plan()
+        assert a["back"]["total"] == 0 and "days" not in a["back"]
+        self.log(60, valid=40, came=100)
+        b = self.plan()
+        assert abs(b["back"]["total"] - 60) <= 1 and abs(b["back"]["moved"] - 40) <= 1
+        assert [i["new"] for i in b["items"]] == [i["new"] for i in a["items"]]        # выключено — расчёт прежний
+        assert b["total"]["keep_at_back"] > b["total"]["keep_at"]
+        d = self.plan(1)
+        assert abs(sum(i["back"] for i in d["items"]) - 60) <= 1
+        assert d["total"]["need"] > b["total"]["need"] + 50
+        assert sum(i["new"] for i in d["items"]) <= sum(i["new"] for i in b["items"])
+
+    def test_short_log_and_cap(self):
+        self.log(60, hours=20)
+        assert "days" not in self.plan(1)["back"]
+        self.base_sql("DROP TABLE stock_log", "DROP TABLE hist_supply_order", "DROP TABLE hist_supply_order_item")
+        self.log(2000)
+        b = self.plan(1)["back"]
+        assert b["capped"] and b["total"] <= .5 * b["sold"] / b["days"] + 1
+
+    def test_own_number_and_off(self):
+        P.save_set(PROF["id"], "7сд", {"back": 70, "use_back": True}, CLOCK)
+        assert abs(sum(i["back"] for i in self.plan()["items"]) - 70) < 1
+        P.save_set(PROF["id"], "7сд", {"use_back": False}, CLOCK)
+        assert sum(i["back"] for i in self.plan(1)["items"]) == 0
+
+    def test_no_end_when_all_comes_back(self):
+        assert P.finish_date(NOW, None, 100, 50, back=60) is None
+        assert P.finish_date(NOW, None, 100, 50) < P.finish_date(NOW, None, 100, 50, back=20)
+
+
+class Tried(unittest.TestCase):
+    """Цена, которая уже стояла: факт при ней примешивается к прогнозу, но не больше половины."""
+    def test_blend(self):
+        a = {i["id"]: i for i in run()}["64 ГБ"]
+        t = [{"price": a["new"], "n": 60, "rate": 30.0, "at": "20.12 10:00"}]
+        b = {i["id"]: i for i in run(**{"64_ГБ": {"tried": t}})}["64 ГБ"]
+        assert b["new"] == a["new"] and b["was"]["n"] == 60
+        assert abs(b["forecast"] - (30 + a["forecast"]) / 2) < .01
+        far = [dict(t[0], price=a["new"] * 1.05)]
+        assert {i["id"]: i for i in run(**{"64_ГБ": {"tried": far}})}["64 ГБ"]["forecast"] == a["forecast"]
+
+    def test_periods(self):
+        now, t0 = datetime(2026, 12, 20, 12), datetime(2026, 12, 18, 12)
+        ch = [(datetime(2026, 12, 19, 12), 2649, 2449)]
+        o = [{"sku": "1", "t": t0 + timedelta(hours=h), "qty": 2, "bulk": False, "cancelled": False} for h in range(24)]
+        r = P.tried_prices(o, ch, "1", 2449, t0, now)
+        assert [x["price"] for x in r] == [2649] and r[0]["n"] == 48 and abs(r[0]["rate"] - 48) < 1
+        assert P.tried_prices(o[:3], ch, "1", 2449, t0, now) == []
 
 
 class LastPrice(unittest.TestCase):

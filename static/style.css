@@ -515,6 +515,7 @@ body.server #bFolder, body.server #bLabelsFolder { display: none !important; }
 @media (min-width: 701px) { .pr-opt td, .pr-opt th { white-space: nowrap; } }
 .pr-grid td { vertical-align: top; }
 .pr-new { white-space: nowrap; }
+.pr-date { margin: 0 0 10px; }
 .pr-apl { display: flex; align-items: center; gap: 10px; cursor: pointer; }
 .pr-apl input { width: auto; margin: 0; flex: none; }
 .pr-pct { font-size: 12px; color: var(--muted, #6b7280); }
