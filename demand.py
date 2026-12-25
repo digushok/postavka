@@ -118,6 +118,9 @@ DEFAULT_RULES = {
     "price_b": 3.5,
     "price_eps": 1.5,
     "price_leftover": 200,
+    "price_days": 12,
+    "price_returns": 0,
+    "price_early_weight": 5,
     "price_step_down": 15,
     "price_step_up": 10,
 }
@@ -163,6 +166,9 @@ RULES_HELP = {
     "price_b": "Цены: насколько легко покупатели переходят между объёмами партии (от 2 до 5; больше — цены двигаются мягче)",
     "price_eps": "Цены: насколько общий спрос партии зависит от цен (от 0.8 до 1.9 и меньше price_b)",
     "price_leftover": "Цены: сколько штук партии можно оставить непроданными к дате окончания, если для партии не вписано своё",
+    "price_days": "Цены: дата окончания партии, пока вы не поставили свою, — через столько дней от старта, в 08:00",
+    "price_returns": "Цены: учитывать возвраты в продажу (отмены, невыкупы) в нужном темпе и дате окончания: 1 — да, 0 — только показывать. У партии можно переключить отдельно",
+    "price_early_weight": "Цены: первые 6 часов после изменения цен — сколько заказов весит прогноз против факта (5 — как обычно; больше — медленнее верим первым часам)",
     "price_step_down": "Цены: на сколько % самое большее снижать цену за один раз",
     "price_step_up": "Цены: на сколько % самое большее поднимать цену за один раз",
     "plan_supply_months": "Планирование: только товары, принятые на склад Озона за столько последних календарных месяцев (от последней подтверждённой приёмки SKU)",
@@ -249,7 +255,7 @@ def check_rules(rules):
               "price_band_pct", "price_off_weight", "sale_day_weight", "low_own_uplift",
               "plan_buffer_days", "plan_warn_days", "plan_frozen_days", "plan_low_units", "plan_next_batch_pct",
               "plan_top_count", "plan_top_days", "plan_supply_months", "plan_lead_arrive_pct", "plan_recent_hours", "plan_recent_min_units", "plan_bulk_units",
-              "plan_price_change_pct", "plan_lag_days", "price_b", "price_eps", "price_leftover", "price_step_down", "price_step_up", "cancel_warn_pp", "cancel_warn_min_orders", "uplift_window_days", "variant_out_pct",
+              "plan_price_change_pct", "plan_lag_days", "price_b", "price_eps", "price_leftover", "price_days", "price_returns", "price_early_weight", "price_step_down", "price_step_up", "cancel_warn_pp", "cancel_warn_min_orders", "uplift_window_days", "variant_out_pct",
               "share_price_pct", "tail_sale_pct", "tail_left_pct", "share_min_days", "soldout_stock_pct",
               "soldout_sold_pct", "soldout_out_share", "auto_ref_days", "auto_ref_max", "auto_size_min_days",
               "auto_size_peak_pct", "share_gap_rub", "filled_curve_weight", "soldout_decay", "variant_low_units",
@@ -287,6 +293,8 @@ def check_rules(rules):
         raise DemandError("no_uplift и exclusions — списки […]")
     if not 2 <= r["price_b"] <= 5 or not .8 <= r["price_eps"] <= 1.9:
         raise DemandError("price_b — от 2 до 5, price_eps — от 0.8 до 1.9")
+    if not 3 <= r["price_days"] <= 60 or r["price_returns"] not in (0, 1):
+        raise DemandError("price_days — от 3 до 60, price_returns — 0 или 1")
     if r["price_step_down"] > 25 or r["price_step_up"] > 20:
         raise DemandError("price_step_down — не больше 25, price_step_up — не больше 20")
     if not 1 <= r["plan_lead_arrive_pct"] <= 100:
