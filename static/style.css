@@ -807,16 +807,19 @@ thead.stuck th { background: var(--card, #fff); box-shadow: 0 1px 0 var(--line, 
 .pace-item { display:grid; align-items:center; gap:14px; min-width:0; cursor:pointer; padding:14px; border:1px solid var(--line); border-radius:var(--r-md); }
 .pace-item:hover, .pace-item:focus-within { background:var(--field); }
 .pace-name { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:3px; }
-.pace-name button { text-align:left; background:none; border:none; padding:0; font-weight:600; cursor:pointer; overflow-wrap:anywhere; }
-.pace-name button:hover { color:var(--accent); }
+.pace-name > button { text-align:left; background:none; border:none; padding:0; font-weight:600; cursor:pointer; overflow-wrap:anywhere; }
+.pace-name > button:hover { color:var(--accent); }
 .pace small { display:block; font-size:12px; color:var(--muted); font-weight:400; }
 .pace-name small { grid-column:1/-1; overflow-wrap:anywhere; }
 .pace-main { display:flex; align-items:baseline; flex-wrap:wrap; gap:6px; color:var(--muted); font-size:12px; }
 .pace-main b { font-size:21px; color:var(--ink); letter-spacing:-.03em; }
 .pace-lines .pace-main b { font-size:29px; }
 .pace-diff { margin-left:auto; color:var(--accent); background:var(--accent-soft); padding:3px 6px; border-radius:5px; font-weight:600; }
-.pace-bar { width:100%; height:5px; border-radius:4px; background:var(--line); }
-.pace-bar i { display:block; height:100%; border-radius:inherit; background:var(--accent); }
+.pace-bars { width:100%; display:flex; gap:3px; height:38px; border-bottom:1px solid var(--line); }
+.pace-bars span { display:flex; flex:1; max-width:28px; align-items:end; }
+.pace-bars i { width:100%; background:var(--accent); opacity:.36; border-radius:3px 3px 0 0; }
+.pace-bars span:nth-last-child(-n+3) i, .pace-bars span:hover i { opacity:1; }
+.pace-bars i:not([style="height:0%"]) { min-height:2px; }
 .pace-values { display:grid; grid-template-columns:repeat(4,auto); justify-content:space-between; gap:6px; }
 .pace-stat strong { display:block; margin-top:4px; font-size:14px; }
 .pace-note { font-size:12px; font-weight:600; padding:7px 10px; border-radius:6px; }

@@ -2963,7 +2963,20 @@ const PL_DAYS = 42, PL_LINE_DAYS = 21;
 const plCap = (t) => (!t ? "" : t.length <= 3 ? t.toUpperCase() : t[0].toUpperCase() + t.slice(1));
 const PL_NAMES = { pb: "Повербанки", micro: "SD-карты", usb: "Флешки" };
 
-// Факт и прогноз приходят в одном снимке плана. Шкала общая внутри раздела.
+// У каждой позиции своя шкала. history — складские остатки, а не заказы.
+function plSalesBars(it) {
+  const days = ((it.kind === "batch" ? it.actual : it.sales_days) || []).slice(-14);
+  if (!days.length) return '<small>Нет истории по дням</small>';
+  const peak = Math.max(1, ...days);
+  const bars = days.map((v, i) => {
+    const date = new Date(PLN.today);
+    date.setUTCDate(date.getUTCDate() - days.length + i);
+    const label = plD(date.toISOString().slice(0, 10)) + " · " + fmt(v) + " шт";
+    return `<span title="${esc(label)}"><i style="height:${v / peak * 100}%"></i></span>`;
+  });
+  return `<div class="pace-bars" role="img" aria-label="Заказы за ${days.length} дн. по дням: ${days.join(", ")}">${bars.join("")}</div>`;
+}
+
 function plBatchSignal(it, delta, rules) {
   const threshold = rules?.plan_next_batch_pct ?? 75;
   const empty = it.stock.now <= 0;
@@ -2977,11 +2990,11 @@ function plBatchSignal(it, delta, rules) {
   return `<div class="pace-signal"><span>Продано ${plN(it.sold_pct)}% партии</span>
     ${info.length ? `<strong>${info.join(" · ")}</strong>` : ""}</div>`;
 }
-function plPace(it, shop, max) {
+function plPace(it, shop) {
   const { d3, d7, calc } = it.sales;
   const batch = it.kind === "batch";
   const young = batch && it.age < 7;
-  const delta = !young && d7 > 0 && d3 != null ? Math.round((d3 / d7 - 1) * 100) : null;
+  const delta = !young && !(it.sales_days?.length < 7) && d7 > 0 && d3 != null ? Math.round((d3 / d7 - 1) * 100) : null;
   const change = young ? "Меньше недели" : delta == null ? "—" : (delta > 0 ? "+" : "") + delta + "%";
   const name = batch ? PL_NAMES[it.line] || it.line_title : it.title;
   const sub = [batch ? it.title + " · день " + it.day : it.offer_id, PLN.shops.length > 1 && shop.profile].filter(Boolean).join(" · ");
@@ -2995,15 +3008,14 @@ function plPace(it, shop, max) {
       <small>${esc(sub)}</small></div>
     <div class="pace-main"><span><b>${plN(d3)}</b> шт/д · ${batch && it.age < 3 ? "со старта" : "3 дня"}</span>
       <span class="pace-diff" title="Средний темп за 3 дня относительно среднего за 7 дней">${change}</span>
-      <div class="pace-bar"><i style="width:${100 * (d3 || 0) / max}%"></i></div></div>
+      ${plSalesBars(it)}</div>
     <div class="pace-values">${metric(young ? "Со старта" : "7 дней", plN(d7))}${metric("Прогноз", plN(calc))}${metric("В плане, шт", fmt(it.stock.now) + (it.stock.way ? `<small>+${fmt(it.stock.way)} в пути</small>` : ""))}${metric("Хватит", left)}</div>
     ${batch ? plBatchSignal(it, delta, shop.rules) : ""}
     <div class="pace-note pace-${it.status}" title="${esc(it.why)}">${esc(note)}</div>
   </div>`;
 }
 function plPaceList(rows, batch) {
-  const max = Math.max(0.1, ...rows.map(([it]) => it.sales.d3 || 0));
-  return `<div class="pace ${batch ? "pace-lines" : "pace-products"}">${rows.map(([it, s]) => plPace(it, s, max)).join("")}</div>`;
+  return `<div class="pace ${batch ? "pace-lines" : "pace-products"}">${rows.map(([it, s]) => plPace(it, s)).join("")}</div>`;
 }
 function plSortProducts(cards, sort) {
   const rank = { red: 0, yellow: 1, green: 2 };
