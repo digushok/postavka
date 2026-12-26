@@ -2706,16 +2706,16 @@ const prT = (t) => (t ? `${dmy(t.slice(0, 10)).slice(0, 5)} ${t.slice(11, 16)}` 
 const prKey = () => "prKey:" + (APP.shop || "");
 // сначала сбор, потом расчёт: пока данные собираются, прошлые цены не показываем. Выбрали другую партию или магазин
 // посреди сбора — прежняя загрузка больше не нужна (PR_SEQ), остатки новой партии «Статистика» соберёт следом
-async function loadPrices(key, changed) {
+async function loadPrices(key, changed, force) {
   const seq = ++PR_SEQ, shop = APP.shop, mine = () => seq === PR_SEQ && APP.shop === shop;
   key = key || lsGet(prKey()) || null;
   PR_BUSY = true;
   $("#prFresh").disabled = true;
   if (PRC && PRC.profile_id !== shop) { PRC = null; $("#prSel").innerHTML = ""; $("#prSel").classList.add("hidden"); }
   prClear();
-  $("#prInfo").innerHTML = '<p class="muted" id="prWait">Собираю свежие заказы, остатки и цены. Расчёт появится сразу после сбора.</p>';
+  $("#prInfo").innerHTML = '<p class="muted" id="prWait">Считаю. Если данные старше полутора часов, сначала соберу свежие заказы, остатки и цены.</p>';
   try {
-    const r = await apiJob("/api/prices/overview", { key, fresh: 1, changed: changed ? 1 : 0 }, "Свежие данные и расчёт цен");
+    const r = await apiJob("/api/prices/overview", { key, fresh: 1, changed: changed ? 1 : 0, force: force ? 1 : 0 }, "Расчёт цен");
     if (mine()) { PRC = r; renderPrices(); prReport(seq); }
   } catch (e) {
     if (mine()) { PRC = null; $("#prInfo").innerHTML = `<div class="banner warn">${esc(e.message)}</div>`; }
@@ -2755,7 +2755,7 @@ async function prSet(set) {
   catch (e) { toast(e.message, true); if (mine()) renderPrices(); return false; }
   finally { if (seq === PR_SEQ) PR_BUSY = false; }
 }
-$("#prFresh").onclick = () => loadPrices();
+$("#prFresh").onclick = () => loadPrices(null, false, true);
 $("#prSel").onchange = (e) => { lsSet(prKey(), e.target.value); loadPrices(e.target.value); };
 function renderPrices() {
   const o = PRC, p = o.plan;
@@ -2897,7 +2897,7 @@ const plD = (d) => (d ? dmy(d).slice(0, 5) : "—");
 const plN = (v, k = 1) => (v == null ? "—" : String(Math.round(v * 10 ** k) / 10 ** k).replace(".", ","));
 const plDiff = (a, b) => Math.round((new Date(b) - new Date(a)) / 864e5);
 let PL_POLL = null;
-// расчёт идёт в фоне (сам 2 раза в день или «Пересчитать»): сохранённый результат + полоса прогресса
+// расчёт идёт в фоне (сам каждый час или «Пересчитать»): сохранённый результат + полоса прогресса
 async function loadPlan(force) {
   clearTimeout(PL_POLL);
   let r;
@@ -2923,7 +2923,7 @@ function plWatch(started) {
 }
 function plProgress(job, have) {
   const when = PLN && PLN.computed_at ? `Посчитано ${dmy(PLN.computed_at.slice(0, 10)).slice(0, 5)} в ${PLN.computed_at.slice(11, 16)}${PLN.same ? " (данные с прошлого расчёта не менялись — взят он)" : ""}` : "Ещё не считалось";
-  const auto = `сам считает в ${(job.times || []).join(" и ")} по Москве`;
+  const auto = `сам считает каждый час в :${job.minute}`;
   $("#plRefresh").disabled = !!job.running;
   $("#plStatus").innerHTML = job.running
     ? pgHtml({ title: "Считаю планирование", text: `по «Статистике Ozon»${job.what ? " — " + job.what : ""}`, pct: job.done || null, elapsed: job.elapsed }) + (have ? `<div class="muted small">Пока показан прошлый расчёт. ${when}.</div>` : "")

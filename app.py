@@ -945,7 +945,7 @@ def _plan_inbound(pid, today):
 
 
 # ---------------- Планирование: расчёт в фоне, сохранённый результат, полоса прогресса
-PLAN_TIMES = ("07:00", "19:00")            # сам считает 2 раза в день, по Москве
+PLAN_MINUTE = 40   # сам считает каждый час в :40 — «Статистика Ozon» начинает сбор в :00 и к этому времени успевает
 PLAN_JOB = {"running": False, "done": 0.0, "profiles": [], "what": "", "started": None, "finished": None,
             "error": None}
 PLAN_LOCK = threading.Lock()
@@ -1066,12 +1066,11 @@ def start_plan_job(pids, why, queue=True):
 
 
 def _plan_last_slot(now):
-    """Последнее время по расписанию (PLAN_TIMES, МСК), которое уже наступило: «ГГГГ-ММ-ДД ЧЧ:ММ»."""
-    today = now.strftime("%Y-%m-%d")
-    past = [t for t in PLAN_TIMES if t <= now.strftime("%H:%M")]
-    if past:
-        return f"{today} {past[-1]}"
-    return f"{(now - timedelta(days=1)).strftime('%Y-%m-%d')} {PLAN_TIMES[-1]}"
+    """Последнее время по расписанию (каждый час в PLAN_MINUTE, МСК), которое уже наступило: «ГГГГ-ММ-ДД ЧЧ:ММ»."""
+    t = now.replace(minute=PLAN_MINUTE, second=0, microsecond=0)
+    if t > now:
+        t -= timedelta(hours=1)
+    return t.strftime("%Y-%m-%d %H:%M")
 
 
 def plan_tick():
@@ -1098,7 +1097,7 @@ def start_plan_watch(every=60):
 
 def _plan_status():
     el = time.time() - PLAN_JOB["t0"] if PLAN_JOB.get("running") and PLAN_JOB.get("t0") else None
-    return dict(PLAN_JOB, done=round(PLAN_JOB["done"] * 100, 1), elapsed=el, times=list(PLAN_TIMES))
+    return dict(PLAN_JOB, done=round(PLAN_JOB["done"] * 100, 1), elapsed=el, minute=PLAN_MINUTE)
 
 
 def api_plan_overview(b):
@@ -1154,9 +1153,13 @@ def api_plan_lines_save(b):
     return api_plan_lines({})
 
 
+PRICES_MAX_AGE = 90      # мин: вкладка «Цены» открывается по уже собранному за последний час, не дожидаясь сбора
+
+
 def api_prices_overview(b):
-    """Вкладка «Цены»: партии и расчёт выбранной (key). fresh — сначала попросить у «Статистики Ozon» свежие заказы,
-    остатки и цены (не старше 10 минут — не просим; changed — цены только что меняли, просим всё). report — отчёт с оплатой покупателя: ещё собирается — страница
+    """Вкладка «Цены»: партии и расчёт выбранной (key). fresh — если данные «Статистики Ozon» старше 90 минут
+    (она сама собирает их каждый час), сначала попросить свежие заказы, остатки и цены; force — кнопка «Обновить»:
+    не старше 10 минут; changed — цены только что меняли, просим всё. report — отчёт с оплатой покупателя: ещё собирается — страница
     дождётся его (/api/prices/report) и пересчитает. Цены в Озоне не меняются."""
     import demand as DM
     import pricing as PC
@@ -1164,7 +1167,7 @@ def api_prices_overview(b):
     try:
         err, info = None, {}
         if b.get("fresh") and not p.get("demo"):
-            err = PC.ask_fresh(p, max_age=0 if b.get("changed") else 10, skus=PC.batch_skus(p, b.get("key") or None), info=info)
+            err = PC.ask_fresh(p, max_age=0 if b.get("changed") else 10 if b.get("force") else PRICES_MAX_AGE, skus=PC.batch_skus(p, b.get("key") or None), info=info)
         return dict(PC.overview(p, b.get("key") or None), fresh_error=err, report=info.get("report"), profile_id=p["id"])
     except DM.DemandError as e:
         raise OzonError(str(e))
@@ -2251,7 +2254,8 @@ def api_quit(_):
     return {"ok": True}
 
 
-TG.PLAN, TG.PLAN_SLOT = _plan_cached, _plan_last_slot      # Telegram-бот берёт сохранённый расчёт «Планирования»
+# Telegram-бот берёт сохранённый расчёт «Планирования»; «старый» — не пересчитанный дольше часа сверх расписания
+TG.PLAN, TG.PLAN_SLOT = _plan_cached, lambda t: _plan_last_slot(t - timedelta(hours=1))
 NC.CREATE = api_batch_create          # «Создать карточки и поставку»: поставка — как кнопкой «Создать»
 ROUTES["/api/ping"] = api_ping
 ROUTES["/api/update"] = api_update
