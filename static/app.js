@@ -2908,7 +2908,7 @@ async function loadPlan(force) {
   PLN = r.plan ? { ...r.plan, job: r.job } : null;
   plProgress(r.job, !!r.plan);
   if (PLN) renderPlan();
-  else { ["#plKpi", "#plTodo", "#plLines", "#plTop", "#plTable", "#plInfo", "#plHid"].forEach((x) => ($(x).innerHTML = "")); ["#plLinesCard", "#plTopCard", "#plHidCard"].forEach((x) => $(x).classList.add("hidden")); }
+  else { ["#plBatches", "#plProducts", "#plKpi", "#plTodo", "#plLines", "#plTop", "#plTable", "#plInfo", "#plHid"].forEach((x) => ($(x).innerHTML = "")); ["#plLinesCard", "#plTopCard", "#plHidCard"].forEach((x) => $(x).classList.add("hidden")); }
   if (r.job.running) plWatch(r.job.started);
 }
 function plWatch(started) {
@@ -2961,6 +2961,66 @@ function plLeft(it) {
 const plVis = (it) => !it.tail_of;
 const PL_DAYS = 42, PL_LINE_DAYS = 21;
 const plCap = (t) => (!t ? "" : t.length <= 3 ? t.toUpperCase() : t[0].toUpperCase() + t.slice(1));
+const PL_NAMES = { pb: "Повербанки", micro: "SD-карты", usb: "Флешки" };
+
+// Факт и прогноз приходят в одном снимке плана. Шкала общая внутри раздела.
+function plBatchSignal(it, delta, rules) {
+  const threshold = rules?.plan_next_batch_pct ?? 75;
+  const empty = it.stock.now <= 0;
+  const ending = !it.slow && it.days_left != null && it.days_left <= 3;
+  const supply = empty ? "Нет на складе" : ending ? "Партия заканчивается"
+    : it.sold_pct >= threshold ? "Достигнут порог " + threshold + "%" : "";
+  const limited = empty || ending || it.volumes?.some(v => v.sinks || v.now === 0);
+  const trend = it.age < 3 ? "Мало данных" : it.sales.d3 === 0 ? "Нет продаж за 3 дня"
+    : delta <= -20 ? "Темп снизился" : it.slow ? "Низкий темп" : "";
+  const info = [supply, trend, limited && "Остаток может ограничивать продажи"].filter(Boolean);
+  return `<div class="pace-signal"><span>Продано ${plN(it.sold_pct)}% партии</span>
+    ${info.length ? `<strong>${info.join(" · ")}</strong>` : ""}</div>`;
+}
+function plPace(it, shop, max) {
+  const { d3, d7, calc } = it.sales;
+  const batch = it.kind === "batch";
+  const young = batch && it.age < 7;
+  const delta = !young && d7 > 0 && d3 != null ? Math.round((d3 / d7 - 1) * 100) : null;
+  const change = young ? "Меньше недели" : delta == null ? "—" : (delta > 0 ? "+" : "") + delta + "%";
+  const name = batch ? PL_NAMES[it.line] || it.line_title : it.title;
+  const sub = [batch ? it.title + " · день " + it.day : it.offer_id, PLN.shops.length > 1 && shop.profile].filter(Boolean).join(" · ");
+  const note = it.gap ? "Разрыв " + it.gap + " дн." : it.next ? "Приезд " + plD(it.next.date)
+    : it.order_now || (it.order_by && it.order_by <= PLN.today && !it.slow) ? "Отправить сейчас"
+    : it.order_by && !it.slow ? "Отправить до " + plOb(it) : "Срок не задан";
+  const left = it.slow ? "> " + PL_SLOW + " дн." : it.days_left == null ? "—" : plN(it.days_left) + " дн.";
+  const metric = (label, value) => `<span class="pace-stat"><small>${label}</small><strong>${value}</strong></span>`;
+  return `<div class="pace-item" data-plk="${esc(it.key)}" data-plp="${esc(shop.profile_id)}">
+    <div class="pace-name"><button type="button">${esc(name)}</button>${plHideBtn(it, shop)}
+      <small>${esc(sub)}</small></div>
+    <div class="pace-main"><span><b>${plN(d3)}</b> шт/д · ${batch && it.age < 3 ? "со старта" : "3 дня"}</span>
+      <span class="pace-diff" title="Средний темп за 3 дня относительно среднего за 7 дней">${change}</span>
+      <div class="pace-bar"><i style="width:${100 * (d3 || 0) / max}%"></i></div></div>
+    <div class="pace-values">${metric(young ? "Со старта" : "7 дней", plN(d7))}${metric("Прогноз", plN(calc))}${metric("В плане, шт", fmt(it.stock.now) + (it.stock.way ? `<small>+${fmt(it.stock.way)} в пути</small>` : ""))}${metric("Хватит", left)}</div>
+    ${batch ? plBatchSignal(it, delta, shop.rules) : ""}
+    <div class="pace-note pace-${it.status}" title="${esc(it.why)}">${esc(note)}</div>
+  </div>`;
+}
+function plPaceList(rows, batch) {
+  const max = Math.max(0.1, ...rows.map(([it]) => it.sales.d3 || 0));
+  return `<div class="pace ${batch ? "pace-lines" : "pace-products"}">${rows.map(([it, s]) => plPace(it, s, max)).join("")}</div>`;
+}
+function plSortProducts(cards, sort) {
+  const rank = { red: 0, yellow: 1, green: 2 };
+  return cards.slice().sort(([a], [b]) =>
+    (sort === "pace" ? (b.sales.d3 ?? -1) - (a.sales.d3 ?? -1) : 0)
+    || (rank[a.status] ?? 3) - (rank[b.status] ?? 3)
+    || (a.days_left ?? 1e9) - (b.days_left ?? 1e9) || a.title.localeCompare(b.title));
+}
+$("#plSort").onchange = () => {
+  if (!PLN) return;
+  const cards = plItems().filter(([it]) => plVis(it) && it.kind !== "batch");
+  plDrawProducts(plSortProducts(cards, $("#plSort").value));
+};
+function plDrawProducts(tr) {
+  $("#plProducts").innerHTML = plPaceList(tr, false);
+  $("#plTop").innerHTML = `<div class="pl-tl">${plAxisRow()}${tr.map(([it, s]) => plTopRow(it, s)).join("")}</div>${plLegend(false)}`;
+}
 function renderPlan() {
   if (!PLN) return;
   const shops = PLN.shops;
@@ -2985,8 +3045,10 @@ function renderPlan() {
   // линейки
   const lns = shops.flatMap((s) => (s.lines || []).map((l) => [l, s]));
   $("#plLinesCard").classList.toggle("hidden", !lns.length);
+  $("#plBatches").innerHTML = plPaceList(lines, true);
+  if (!lines.length || lns.some(([l]) => !l.current)) $("#plLinesBox").open = true;
   PL_N = PL_LINE_DAYS;
-  $("#plLines").innerHTML = lns.length ? `<div class="pl-lines">${lns.map(([l, s]) => { const it = l.current && s.items.find((x) => x.key === l.current); return it ? plLineCard(it, s, l) : plLineEmpty(l, s); }).join("")}</div>${plLegend(true)}` : "";
+  $("#plLines").innerHTML = lns.length ? `<div class="pl-lines">${lns.map(([l, s]) => { const it = l.current && s.items.find((x) => x.key === l.current); const line = { ...l, title: PL_NAMES[l.key] || l.title }; return it ? plLineCard(it, s, line) : plLineEmpty(line, s); }).join("")}</div>${plLegend(true)}` : "";
   PL_N = PL_DAYS;
   // топ товаров
   const R = (shops.find((s) => !s.error) || {}).rules || {};
@@ -2995,17 +3057,19 @@ function renderPlan() {
   const tn = R.plan_top_count ?? TP.n ?? 10, td = R.plan_top_days ?? TP.days ?? 30;
   $("#plTopSub").textContent = `Отмеченные «В планировании» (Настройки → Товары)${tn ? ` и ${tn} самых продаваемых за ${td} дн. вне линеек — без карт памяти, флешек и повербанков` : ""}. Везде в планировании — только товары, принятые на склад Озона за ${R.plan_supply_months ?? 2} мес.${shops[0] && shops[0].supply_cut ? ` (с ${dmy(shops[0].supply_cut)})` : ""}. Полоса — сколько товара останется по дням (прогноз).`;
   plRenderHidden(shops);
-  // самые срочные сверху: красные → жёлтые → зелёные, внутри — кто раньше кончится
-  const RANK = { red: 0, yellow: 1, green: 2 };
-  const tr = cards.slice().sort((a, b) => (RANK[a[0].status] ?? 3) - (RANK[b[0].status] ?? 3)
-    || (a[0].days_left ?? 1e9) - (b[0].days_left ?? 1e9) || a[0].title.localeCompare(b[0].title));
+  const tr = plSortProducts(cards, $("#plSort").value);
   const anyShop = shops.some((s) => !s.error);
   $("#plTopCard").classList.toggle("hidden", !tr.length && !anyShop);
   const why = !tn ? "в Настройках → Планирование стоит 0 самых продаваемых и ничего не отмечено «В планировании»"
     : !TP.sold ? `за ${td} дн. нет продаж товаров вне линеек`
     : [TP.kinds ? `${TP.kinds} — карты, флешки или повербанки` : "", TP.hidden ? `${TP.hidden} — в «Скрыто из планирования»` : ""].filter(Boolean).join(", ") || "у них нет ни продаж, ни остатка";
-  $("#plTop").innerHTML = tr.length ? `<div class="pl-tl">${plAxisRow()}${tr.map(([it, s]) => plTopRow(it, s)).join("")}</div>${plLegend(false)}`
-    : `<p class="muted">Нет товаров вне линеек: ${esc(why)}.</p>`;
+  $("#plSort").disabled = !tr.length;
+  $("#plStockBox").hidden = !tr.length;
+  if (tr.length) plDrawProducts(tr);
+  else {
+    $("#plTop").innerHTML = "";
+    $("#plProducts").innerHTML = `<p class="muted">Нет товаров вне линеек: ${esc(why)}.</p>`;
+  }
   // таблица (все видимые; скрытые — по кнопке выше)
   const trows = rows;
   $("#plTable").innerHTML = trows.length ? `<div class="scroll"><table class="grid pl-grid"><thead><tr><th></th><th>Товар</th><th class="r">Остаток, шт</th><th class="r" title="Факт за 3 и 7 дней и расчётный (как в «По спросу» / по кривой партии)">Продаётся, шт/д</th><th class="r">Хватит</th><th>Первым кончится</th><th>Партия</th><th>Что едет</th><th>Отправить до</th></tr></thead><tbody>${trows.map(([it, s]) => {
