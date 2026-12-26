@@ -1,4 +1,4 @@
-"""«Планирование» 3.7.0: ровно 3 линейки (Микро, Юсб, ПБ) по шаблонам / выбору, товары — только «В планировании»."""
+"""«Планирование» 3.7.0: ровно 3 линейки (Микро, Юсб, ПБ) по шаблонам / выбору, товары — все вне линеек (6.8.0)."""
 import os
 import sqlite3
 import sys
@@ -94,12 +94,9 @@ def discon(d):
 
 
 PROF = {"id": "p1", "name": "Discon", "ozon_data_shop": "Discon", "calc_rules": {}, "products": {}}
-NOTOP = dict(PROF, calc_rules={"plan_top_count": 0})
-
-
-def test_top_outside_lines_without_cards_flash_pb():
-    """3.16.0: по умолчанию — 10 самых продаваемых за 30 дн. вне линеек; карты памяти, флешки и повербанки (и
-    отдельные карточки, и группы не из линеек) в топ не берутся, регистратор с картой памяти и геймпад с USB — берутся."""
+def test_all_goods_outside_lines_except_cards_and_flash():
+    """6.8.0: все товары вне линеек с остатком или продажами; карты памяти и флешки вне линеек не берутся (это
+    партии), отмеченные «В планировании» — берутся; повербанк на одной карточке, регистратор с картой и геймпад — берутся."""
     with tempfile.TemporaryDirectory() as d:
         gs = [dict(key="12микро", name=MICRO, vars=V6, start=9, days=9, rate=30, stock=300),
               dict(key="2026-08-08", name=MICRO, vars=V6, start=20, days=19, rate=90, stock=100)]
@@ -110,40 +107,57 @@ def test_top_outside_lines_without_cards_flash_pb():
         path = build(d, "Discon", gs, cards)
         r = PL.shop_plan(PROF, CLS, today=T, path=path)
         got = {it["key"] for it in r["items"] if it["kind"] == "card"}
-        assert got == {"s:8000000004", "s:8000000005", "s:8000000006"}
-        assert r["top"]["n"] == 10 and r["top"]["kinds"] == 9 and r["top"]["picked"] == 3
-        prof = dict(PROF, calc_rules={"plan_top_count": 1}, products={"8000000002": {"in_plan": True}})
-        r = PL.shop_plan(prof, CLS, today=T, path=path)        # отмеченная вручную флешка — в планировании
-    assert {it["key"] for it in r["items"] if it["kind"] == "card"} == {"s:8000000002", "s:8000000004"}
+        assert got == {"s:800000000%d" % n for n in (3, 4, 5, 6)}
+        assert r["top"]["kinds"] == 8
+        prof = dict(PROF, products={"8000000002": {"in_plan": True}})
+        r = PL.shop_plan(prof, CLS, today=T, path=path)
+    assert "s:8000000002" in {it["key"] for it in r["items"]}
 
 
-def test_retired_plan_top_n_ignored():
+def test_profit_for_30_days_and_missing_cost():
+    with tempfile.TemporaryDirectory() as d:
+        path = build(d, "Discon", [], [(8000000005, "Геймпад", 40, 500), (8000000006, "Наушники", 1, 500)])
+        c = sqlite3.connect(path)
+        c.execute("CREATE TABLE mart_daily_sku (shop TEXT, date_msk TEXT, sku INTEGER, profit REAL, "
+                  "cogs_missing_qty REAL)")
+        for day, sku, profit, lost in ((1, 8000000005, 1000, 0), (30, 8000000005, 500, 0), (31, 8000000005, 9999, 0),
+                                       (1, 8000000006, 700, 3)):
+            c.execute("INSERT INTO mart_daily_sku VALUES (?,?,?,?,?)",
+                      ("Discon", (T - timedelta(days=day)).isoformat(), sku, profit, lost))
+        c.commit()
+        c.close()
+        r = PL.shop_plan(PROF, CLS, today=T, path=path)
+    by = {it["key"]: it for it in r["items"]}
+    assert by["s:8000000005"]["profit"] == 1500
+    assert by["s:8000000006"]["profit"] is None and by["s:8000000006"]["profit_why"] == "no_cost"
+
+
+def test_retired_top_settings_ignored():
     import demand as DM
-    assert DM.check_rules({"plan_top_n": 0})["plan_top_count"] == 10
+    assert "plan_top_count" not in DM.check_rules({"plan_top_count": 3, "plan_top_days": 7, "plan_top_n": 0})
 
 
 def test_discon_two_lines_nothing_else():
     with tempfile.TemporaryDirectory() as d:
         path = discon(d)
-        r = PL.shop_plan(NOTOP, CLS, today=T, path=path)
+        r = PL.shop_plan(PROF, CLS, today=T, path=path)
     assert [x["key"] for x in r["lines"]] == ["micro", "usb"]
     li = {x["key"]: x for x in r["lines"]}
     assert li["micro"]["current"] == "g:12микро" and li["usb"]["current"] == "g:11юсб"
     assert sorted(t["group"] for t in li["micro"]["tails"]) == ["10микро", "11микро"]     # 9микро распродан
     vis = [it["key"] for it in r["items"] if PL.visible(it)]
-    assert sorted(vis) == ["g:11юсб", "g:12микро"]                       # ни дат, ни «пс56», ни товаров
-    assert all(it["kind"] == "batch" for it in r["items"])
-    assert len(PL.todo([r], T)) <= 2
-    assert all(t["title"].startswith(("Микро · ", "Юсб · ")) for t in PL.todo([r], T))
+    assert sorted(k for k in vis if k.startswith("g:")) == ["g:11юсб", "g:12микро"]   # ни дат, ни «пс56»
+    batch = [t for t in PL.todo([r], T) if t["key"].startswith("g:")]
+    assert len(batch) <= 2 and all(t["title"].startswith(("Микро · ", "Юсб · ")) for t in batch)
 
 
 def test_in_plan_card_block():
     with tempfile.TemporaryDirectory() as d:
         path = discon(d)
-        prof = dict(NOTOP, products={"6168461449": {"in_plan": True, "short": "ДЖ1"}})
+        prof = dict(PROF, products={"6168461449": {"in_plan": True, "short": "ДЖ1"}})
         r = PL.shop_plan(prof, CLS, today=T, path=path)
-    cards = [it for it in r["items"] if it["kind"] == "card"]
-    assert [it["title"] for it in cards] == ["ДЖ1"] and cards[0]["in_plan"]
+    card = next(it for it in r["items"] if it["key"] == "s:6168461449")
+    assert card["title"] == "ДЖ1" and card["in_plan"]
 
 
 def test_manual_line_choice_and_guess():

@@ -145,20 +145,11 @@
   <!-- ======================= ПЛАНИРОВАНИЕ ======================= -->
   <section id="tab-plan" class="tab hidden">
     <div class="card">
-      <div class="card-h"><div><h2>Планирование</h2><p class="sub">Когда кончится товар, когда отправлять следующую поставку и когда она приедет — по данным «Статистики Ozon»</p></div>
-        <div class="row" style="margin:0"><button class="btn soft" id="plRefresh" title="Посчитать заново сейчас (сам считает каждый час)">↻ Пересчитать</button></div></div>
+      <div class="card-h"><div><h2>Планирование</h2><p class="sub">Что отправить и когда — по данным «Статистики Ozon». Нажмите на строку — график, все кластеры и ручной ввод следующей поставки</p></div>
+        <div class="actions"><span class="pl-sort" id="plSort" title="Порядок строк"><button type="button" data-plsort="urgent">По срочности</button><button type="button" data-plsort="sales">По продажам</button><button type="button" data-plsort="profit">По прибыли</button></span><button class="btn soft" id="plRefresh" title="Посчитать заново сейчас (сам считает каждый час)">↻ Пересчитать</button></div></div>
       <div id="plStatus" style="margin:0 0 8px"></div>
       <div id="plInfo" class="muted small"></div>
-      <div id="plKpi" class="pl-kpi"></div>
-      <div id="plTodo"></div>
-    </div>
-    <div class="card" id="plLinesCard">
-      <div class="card-h"><div><h2>Партии по линейкам</h2><p class="sub">Микро, Юсб и ПБ: какая партия продаётся сейчас, когда кончится, когда отправить следующую и когда она приедет. Какие группы входят в линейку — Настройки → Планирование → «Линейки»</p></div></div>
-      <div id="plLines"></div>
-    </div>
-    <div class="card" id="plTopCard">
-      <div class="card-h"><div><h2 id="plTopH">Самые продаваемые товары</h2><p class="sub" id="plTopSub"></p></div></div>
-      <div id="plTop"></div>
+      <div id="plList"></div>
     </div>
     <div class="card hidden" id="plHidCard">
       <details id="plHidBox"><summary><b>Скрыто из планирования</b> <span class="muted small" id="plHidSum"></span></summary><div id="plHid"></div></details>
@@ -334,8 +325,6 @@
           <label class="fld">«Заморожено» — запас в кластере больше, дней<input id="plF" type="number" min="1" step="1"></label>
           <label class="fld">Мало товара (объём партии проседает в поиске), шт<input id="plL" type="number" min="0" step="1"></label>
           <label class="fld">Партия кончилась, когда продано столько % (к этому дню должна приехать следующая)<input id="plP" type="number" min="1" max="100" step="1"></label>
-          <label class="fld">Ещё самых продаваемых товаров вне линеек, кроме отмеченных «В планировании» — без карт, флешек и повербанков (0 — никого)<input id="plN" type="number" min="0" step="1"></label>
-          <label class="fld">«Самые продаваемые» — за последние, дней<input id="plND" type="number" min="1" step="1"></label>
           <label class="fld">Только товары, принятые на склад Озона за последние, календарных месяцев<input id="plSM" type="number" min="1" step="1"></label>
           <label class="fld">Партия приехала, когда в продаже столько % её штук (срок доставки)<input id="plAP" type="number" min="1" max="100" step="1"></label>
         </div>

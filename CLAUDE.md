@@ -109,8 +109,9 @@
   ПБ — `plan_batch(pb=…)`: цвет `color_of`, кривая/доли `pb_curve`. Только принятое на склад за `plan_supply_months` (2) календарных мес. (3.9.0): `last_acceptance`/`months_back`, фильтр в
   `shop_plan` до всех путей; ручное «Убрать» — `plan_hidden` магазина, `/api/plan/hide` (hide/вернуть), `sp["hidden"]`,
   у строк `offer_id`/`last_supply` (`plMeta`, `plHideBtn`, `plRenderHidden`); скрыли во время расчёта — `PLAN_AGAIN`.
-  Тесты — `tests/test_plan_hidden.py`, приёмка в фикстурах — `ozon_data_fixture.accept/accept_all`. Товары — только `products[sku].in_plan`
-  (+ `plan_top_count` самых продаваемых вне линеек без карт, флешек, ПБ — `top_kind`, по умолчанию 10, 3.16.0). `arrive` — «приедет ≈». Интерфейс: плитки `#plKpi`, карточки линеек `plLineCard`, шкалы `plTrack` (3/6 недель),
+  Тесты — `tests/test_plan_hidden.py`, приёмка в фикстурах — `ozon_data_fixture.accept/accept_all`. Товары (6.8.0) — все вне линеек с остатком или продажами
+  и `in_plan`; карты и флешки (`BATCH_KINDS`) вне линеек — нет. Прибыль строки — `add_profit` (30 дн.). `arrive` — «приедет ≈». Интерфейс (6.8.0, `#plList`): строки
+  `plRow`, три кластера/объёма `plSpots`, группы по срочности `plWhen`, сортировка `plSort`; `todo` — только для Telegram;
   таблица — в «Подробно таблицей». С 3.6.0 — только магазин, выбранный сверху; расчёт в фоне (`app.py`: `PLAN_JOB`,
   `start_plan_job`, расписание — каждый час в `PLAN_MINUTE` (:40) — `start_plan_watch`/`plan_tick`, результат —
   `DATA/plan/<id>.json`, `/api/plan/run`, `/api/plan/status`; `shop_plan(progress=…)`, полоса `plProgress`).

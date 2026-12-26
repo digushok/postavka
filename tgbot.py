@@ -298,10 +298,13 @@ def _batches(sp):
 
 
 def _goods(sp):
-    """Основные товары — из «Планирования», без карт и флешек (даже отмеченных вручную)."""
+    """Основные товары для Telegram — отмеченные «В планировании» и 10 самых продающихся из «Планирования» (там с 6.8.0
+    все товары — в сообщение столько не помещается), без карт и флешек."""
     import planning as PL
-    return [it for it in sp.get("items", []) if it["kind"] == "card"
-            and PL.top_kind(it.get("name")) not in ("card", "flash")]
+    its = [it for it in sp.get("items", []) if it["kind"] == "card"
+           and PL.top_kind(it.get("name")) not in PL.BATCH_KINDS]
+    top = {it["key"] for it in sorted(its, key=lambda it: -(it.get("rate") or 0))[:10]}
+    return [it for it in its if it.get("in_plan") or it["key"] in top]
 
 
 def _end(it):
