@@ -215,12 +215,41 @@ def top_sales(c, shop, skus, since):
         f"AND sku IN ({q}) GROUP BY sku", (shop, since, *[int(x) for x in skus]))}
 
 
-TOP_SKIP_KINDS = ("card", "flash", "powerbank")    # карты (Микро), флешки (Юсб), повербанки (ПБ) — не в топе товаров
+BATCH_KINDS = ("card", "flash")   # карты (Микро) и флешки (Юсб) ездят партиями — вне линеек это не обычные товары
+PROFIT_DAYS = 30
+
+
+def add_profit(path, shop, items, today):
+    """it["profit"] — чистая прибыль за PROFIT_DAYS дней из «Статистики Ozon» (mart_daily_sku.profit, по датам
+    начислений) по SKU строки; None — не посчитать (profit_why: no_data — начислений нет, no_cost — нет
+    себестоимости части проданного: прибыль вышла бы завышенной)."""
+    c = DM.connect(path)
+    try:
+        cols = DM._columns(c, "mart_daily_sku")
+        need = {"shop", "sku", "date_msk", "profit"}
+        miss = "COALESCE(cogs_missing_qty, 0)" if "cogs_missing_qty" in cols else "0"
+        since = _iso(today - timedelta(days=PROFIT_DAYS))
+        for it in items:
+            it["profit"], it["profit_why"] = None, "no_data"
+            ss = [int(x) for x in it["skus"] if str(x).isdigit()]
+            if not need <= cols or not ss:
+                continue
+            n, total, lost = c.execute(
+                f"SELECT COUNT(profit), SUM(profit), SUM({miss}) FROM mart_daily_sku WHERE shop = ? AND date_msk >= ? "
+                f"AND date_msk <= ? AND sku IN ({','.join('?' * len(ss))})", (shop, since, _iso(today), *ss)).fetchone()
+            if not n:
+                continue
+            if lost:
+                it["profit_why"] = "no_cost"
+            else:
+                it["profit"], it["profit_why"] = round(total), None
+    finally:
+        c.close()
 
 
 def top_kind(text):
     """Вид, который не берётся в топ товаров вне линеек: «card» (карты памяти — Микро), «flash» (флешки — Юсб),
-    «powerbank» (повербанки — ПБ), иначе None. Регистраторы, камеры, геймпады и прочее — в топе, даже если в названии
+    «powerbank» (повербанки — ПБ), иначе None. Регистраторы, камеры, геймпады и прочее — None, даже если в названии
     есть «карта памяти» или «USB» (комплект, разъём)."""
     n = str(text or "").lower().replace("ё", "е")
     if re.search(r"повер|павер|пауэр|power\s?bank|\bpb\b|\bпб\b|внешн\w* аккумулятор", n):
@@ -1657,8 +1686,8 @@ def shop_plan(profile, clusters=None, manual=None, inbound=None, today=None, pat
             if ln not in newest or (gfirst.get(k, ""), batch_no(k) or 0) > (gfirst.get(newest[ln], ""),
                                                                             batch_no(newest[ln]) or 0):
                 newest[ln] = k
-        # прочие товары — отмеченные «В планировании» и ещё plan_top_count самых продаваемых за plan_top_days вне
-        # линеек (по умолчанию 10); карты памяти, флешки и повербанки в топ не попадают — это партии линеек
+        # обычные товары (6.8.0) — все вне линеек с остатком или продажами; отмеченные «В планировании» — всегда.
+        # Карты памяти и флешки вне линеек не берутся: это партии, их место — в линейке
         cards = set()
         for s_ in sorted(s_ for s_, p in prods.items() if p.get("in_plan") and s_ not in line_skus):
             why = out_why("s:" + s_, [s_])
@@ -1666,31 +1695,19 @@ def shop_plan(profile, clusters=None, manual=None, inbound=None, today=None, pat
                 hide("s:" + s_, [s_], why, "отмечен «В планировании»")
             else:
                 cards.add(s_)
-        n_top = int(rules["plan_top_count"])
-        top = {"n": n_top, "days": int(rules["plan_top_days"]), "picked": 0, "kinds": 0, "hidden": 0, "sold": 0}
-        if n_top:                                   # топ — из того, что можно планировать: убранное не вернётся
-            cand = [s_ for s_ in skus if s_ not in line_skus]
-            sold = top_sales(c, shop, cand, _iso(today - timedelta(days=top["days"])))
-            nm = top_names(c, shop, [s_ for s_, q in sold.items() if q > 0], skus, offers)
-            got = 0
-            for s_, _q in sorted(sold.items(), key=lambda x: (-x[1], x[0])):
-                if got >= n_top or _q <= 0:
-                    break
-                top["sold"] += 1
-                if top_kind(nm.get(s_)):            # отмеченная вручную карта/флешка — в плане, но не в счёт топа
-                    top["kinds"] += s_ not in cards
-                    continue
-                if s_ in cards:
-                    got += 1
-                    continue
-                why = out_why("s:" + s_, [s_])
-                if why:
-                    hide("s:" + s_, [s_], why, "топ продаж")
-                    top["hidden"] += 1
-                    continue
+        cand = [s_ for s_ in skus if s_ not in line_skus and s_ not in cards and "s:" + s_ not in hid_keys]
+        nm = top_names(c, shop, cand, skus, offers)
+        top = {"kinds": 0, "hidden": 0}
+        for s_ in sorted(cand):
+            if top_kind(nm.get(s_)) in BATCH_KINDS:
+                top["kinds"] += 1
+                continue
+            why = out_why("s:" + s_, [s_])
+            if why:
+                hide("s:" + s_, [s_], why, "товар с остатком или продажами")
+                top["hidden"] += 1
+            else:
                 cards.add(s_)
-                got += 1
-            top["picked"] = got
         for key, v in man_h.items():                # убранные вручную, которых сейчас нет среди кандидатов
             if key not in hid_keys and key[:2] in ("s:", "g:"):
                 ss = allg.get(key[2:], []) if key.startswith("g:") else [key[2:]]
@@ -1792,6 +1809,7 @@ def shop_plan(profile, clusters=None, manual=None, inbound=None, today=None, pat
         if it.get("tail_of"):                         # старая партия — только остатки: без «отправить до» и «≈ N шт»
             it.update(order_by=None, order_now=False, arrive=None, suggest=None, status="green", gap=None,
                       lost=None, why="старая партия — остатки", hints=[])
+    add_profit(path, shop, items, today)
     items.sort(key=lambda x: (x["order_by"] or "9999", x["title"]))
     return {"shop": shop, "profile_id": profile.get("id"), "profile": profile.get("name") or shop,
             "stock_date": last, "stale": stale if last else True, "rules": {k: rules[k] for k in rules

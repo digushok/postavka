@@ -90,7 +90,7 @@ def test_transit_weighted_by_units_and_skip_sales():
 def test_micro_and_usb_lines_use_common_lead():
     with tempfile.TemporaryDirectory() as d:
         path = _two_shops(d)
-        r = PL.shop_plan(TL.NOTOP, TL.CLS, today=T, path=path)
+        r = PL.shop_plan(TL.PROF, TL.CLS, today=T, path=path)
     li = {it["line"]: it for it in r["items"] if it["kind"] == "batch" and PL.visible(it)}
     for ln in ("micro", "usb"):
         assert li[ln]["lead"]["days"] == 4.5 and li[ln]["lead"]["src"] == "общий по магазинам"

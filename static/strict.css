@@ -80,7 +80,7 @@ input[type=checkbox], input[type=radio] { accent-color: var(--ink); }
 .matrix .boxes, .gbox .gcount { color: var(--accent); }
 
 /* плитки и списки */
-.gbox, .tile, .fcard, .pl-line, .pl-k, .dchip { border-radius: var(--r-md); }
+.gbox, .tile, .fcard, .pl-k, .dchip { border-radius: var(--r-md); }
 .gbox .gcount { background: var(--accent-soft); border-radius: 4px; }
 .gbox.big { background: #fafbff; border-color: #d6e0fd; }
 .chip { border-radius: 4px; padding: 2px 8px; }
@@ -90,10 +90,8 @@ input[type=checkbox], input[type=radio] { accent-color: var(--ink); }
 .slot { border: 1px solid var(--line); }
 .slot.sel { background: var(--ink); border-color: var(--ink); box-shadow: none; }
 
-.pl-prog i { background: var(--accent); }
 .list .it { background: #fafafb; border: 1px solid var(--line); }
 .shop-row { background: #fafafb; border: 1px solid var(--line); }
-.pl-step { background: #f7f7f8; border-radius: 6px; }
 .dchip.sel { border-color: var(--ink); background: #fafafb; box-shadow: 0 0 0 1px var(--ink) inset; }
 .dchip.sel b { color: var(--ink); }
 

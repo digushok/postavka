@@ -89,17 +89,16 @@ def test_yesterday_sale_and_cancel_do_not_extend():
     assert sold > 0 and acc[str(OLD)] == "2026-10-10" and acc[str(NEW)] == "2026-10-11"
 
 
-def test_top_n_skips_old_and_manual():
-    """Топ-1: TOP продаётся лучше всех, но принят 01.09 — пропущен (в скрытых «топ продаж»), берётся NEXT;
-    NEXT убран вручную — топ его не возвращает."""
+def test_all_goods_skip_old_and_manual():
+    """Берутся все товары, но TOP принят 01.09 — в скрытых; NEXT убран вручную — не возвращается."""
     with tempfile.TemporaryDirectory() as d:
         path, _ = _db(d)
-        r = PL.shop_plan(_prof(calc_rules={"plan_top_count": 1}), CLS, today=T, path=path)
+        r = PL.shop_plan(_prof(), CLS, today=T, path=path)
         cards = {it["key"] for it in r["items"] if it["kind"] == "card"}
         assert cards == {"s:%d" % NEW, "s:%d" % NEXT}
         hid = {x["key"]: x for x in r["hidden"]}
-        assert hid["s:%d" % TOP]["src"] == "топ продаж" and "01.09.2026" in hid["s:%d" % TOP]["reason"]
-        prof = _prof(calc_rules={"plan_top_count": 1}, plan_hidden={"s:%d" % NEXT: {"at": "2026-12-11"}})
+        assert hid["s:%d" % TOP]["src"] == "товар с остатком или продажами" and "01.09.2026" in hid["s:%d" % TOP]["reason"]
+        prof = _prof(plan_hidden={"s:%d" % NEXT: {"at": "2026-12-11"}})
         r = PL.shop_plan(prof, CLS, today=T, path=path)
     cards = {it["key"] for it in r["items"] if it["kind"] == "card"}
     assert "s:%d" % NEXT not in cards
@@ -117,8 +116,7 @@ def test_manual_hide_kept_and_returned():
     with tempfile.TemporaryDirectory() as d:
         path, _ = _db(d)
         p = ST.new_profile("Скрытие")
-        p.update(ozon_data_db=path, ozon_data_shop="Discon", products={str(NEW): {"in_plan": True}},
-                 calc_rules={"plan_top_count": 0})
+        p.update(ozon_data_db=path, ozon_data_shop="Discon", products={str(NEW): {"in_plan": True}})
         ST.save_profile(p)
         sig0 = A._plan_sig(p, T)
         orig, started = A.start_plan_job, []
@@ -134,7 +132,8 @@ def test_manual_hide_kept_and_returned():
         assert A._plan_sig(p2, T) != sig0
         for _ in range(2):                                                  # и второй пересчёт не вернёт
             r = PL.shop_plan(p2, CLS, today=T, path=path)
-            assert not r["items"] and {x["key"] for x in r["hidden"] if x["manual"]} == {"g:13микро", "s:%d" % NEW}
+            assert not {"g:13микро", "s:%d" % NEW} & {it["key"] for it in r["items"]}
+            assert {x["key"] for x in r["hidden"] if x["manual"]} == {"g:13микро", "s:%d" % NEW}
         assert "13микро" in {g["key"] for g in NB.groups({"client_id": None}, path, _shop="Discon")["groups"]}
         A.start_plan_job = lambda pids, why, queue=True: None
         try:
