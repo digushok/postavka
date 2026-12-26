@@ -374,9 +374,9 @@ def test_plan_schedule_slots():
     os.environ.setdefault("OZON_SUPPLIES_DATA", tempfile.mkdtemp())
     import app as A
     from datetime import datetime
-    assert A._plan_last_slot(datetime(2026, 12, 11, 6, 59)) == "2026-12-10 19:00"
-    assert A._plan_last_slot(datetime(2026, 12, 11, 7, 0)) == "2026-12-11 07:00"
-    assert A._plan_last_slot(datetime(2026, 12, 11, 23, 0)) == "2026-12-11 19:00"
+    assert A._plan_last_slot(datetime(2026, 12, 11, 0, 39)) == "2026-12-10 23:40"
+    assert A._plan_last_slot(datetime(2026, 12, 11, 7, 40)) == "2026-12-11 07:40"
+    assert A._plan_last_slot(datetime(2026, 12, 11, 8, 5)) == "2026-12-11 07:40"
 
 
 def test_plan_job_saves_result_and_progress():
