@@ -145,20 +145,30 @@
   <!-- ======================= ПЛАНИРОВАНИЕ ======================= -->
   <section id="tab-plan" class="tab hidden">
     <div class="card">
-      <div class="card-h"><div><h2>Планирование</h2><p class="sub">Когда кончится товар, когда отправлять следующую поставку и когда она приедет — по данным «Статистики Ozon»</p></div>
+      <div class="card-h"><div><h2>Планирование</h2><p class="sub">Темп продаж за 3 дня в шт/день. Процент показывает разницу со средним за 7 дней.</p></div>
         <div class="row" style="margin:0"><button class="btn soft" id="plRefresh" title="Посчитать заново сейчас (сам считает 2 раза в день)">↻ Пересчитать</button></div></div>
       <div id="plStatus" style="margin:0 0 8px"></div>
       <div id="plInfo" class="muted small"></div>
+      <div class="pace-guide">Графики показывают заказы за последние 14 полных дней или доступный период. У каждой позиции своя шкала, яркие столбцы — последние 3 дня. «В плане» — складской остаток по правилам расчёта магазина. Дни запаса учитывают прогноз и поставки. Нажмите на позицию, чтобы открыть детали.</div>
       <div id="plKpi" class="pl-kpi"></div>
       <div id="plTodo"></div>
     </div>
     <div class="card" id="plLinesCard">
-      <div class="card-h"><div><h2>Партии по линейкам</h2><p class="sub">Микро, Юсб и ПБ: какая партия продаётся сейчас, когда кончится, когда отправить следующую и когда она приедет. Какие группы входят в линейку — Настройки → Планирование → «Линейки»</p></div></div>
-      <div id="plLines"></div>
+      <div class="card-h"><div><h2>Линейки</h2><p class="sub">Только текущая партия каждой линейки. Для новых партий берём доступные дни продаж.</p></div></div>
+      <div id="plBatches"></div>
+      <div class="pace-guide">Отмечаем снижение темпа от 20% к среднему за 7 дней и запас на 3 дня или меньше. При дефиците темп продаж может быть ниже спроса.</div>
+      <details id="plLinesBox" class="pace-more"><summary>Календарь партий, объёмы и остатки прошлых партий</summary>
+        <div id="plLines"></div>
+      </details>
     </div>
     <div class="card" id="plTopCard">
-      <div class="card-h"><div><h2 id="plTopH">Самые продаваемые товары</h2><p class="sub" id="plTopSub"></p></div></div>
-      <div id="plTop"></div>
+      <div class="card-h"><div><h2 id="plTopH">Товары</h2><p class="sub">Продажи за 3 дня, среднее за 7 дней и прогноз в шт/день</p></div>
+        <div class="actions"><select id="plSort" aria-label="Порядок товаров"><option value="pace">По темпу продаж</option><option value="urgent">Сначала срочные</option></select></div>
+      </div>
+      <div id="plProducts"></div>
+      <details id="plStockBox" class="pace-more"><summary>Прогноз остатков по дням</summary>
+        <p class="muted small" id="plTopSub"></p><div id="plTop"></div>
+      </details>
     </div>
     <div class="card hidden" id="plHidCard">
       <details id="plHidBox"><summary><b>Скрыто из планирования</b> <span class="muted small" id="plHidSum"></span></summary><div id="plHid"></div></details>

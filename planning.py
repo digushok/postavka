@@ -276,6 +276,16 @@ def seller_price(c, shop, skus, since):
     return row[0] / row[1] if row and row[1] else None
 
 
+def card_sales_days(orders, today, rules):
+    """До 14 полных дней в пределах загруженного окна, от старых к новым."""
+    days = min(14, int(rules["demand_window_days"]))
+    counts = {_iso(today - timedelta(days=i)): 0 for i in range(days, 0, -1)}
+    for d, _to, _from, cancelled, qty in orders:
+        if d in counts and (not cancelled or rules["count_cancelled"]):
+            counts[d] += int(qty or 0)
+    return list(counts.values())
+
+
 def fact_rate(orders, today, n, rules):
     """Продажи за последние n дней (до вчера), шт/день."""
     since = _iso(today - timedelta(days=n))
@@ -977,6 +987,7 @@ def plan_card(c, shop, sku, name, prod, clusters, rules, today, last, stale, war
         "rate": dem, "days_left": days_left, "days_all": days_all, "fact": fact, "clusters": cl_out,
         "first": {"what": first["name"], "days": first["days"], "date": first["runout"]} if first else None,
         "suggest": {"qty": int(math.ceil(need30 / step)) * step if need30 > 0 else 0, "days": 30},
+        "sales_days": card_sales_days(orders, today, rules),
         "history": hist, "demand_warnings": w, "price": res.get("price"),
         "lead": {"days": round(lead, 1), "src": lead_src}, "inbound_ozon": inbound,
         "forecast_fn": sell,                          # шт/день на день j от сегодня
