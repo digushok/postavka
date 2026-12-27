@@ -1,0 +1,94 @@
+/* Компактная мобильная версия (телефон и iPhone Duo): 382 — закрытый Duo, 669×902 — раскрытый в портрете,
+   951×620 — раскрытый в альбомной. Правила с html.m действуют там же, где mobile.js. */
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }   /* Safari на большом экране Duo сам увеличивал текст */
+
+.m-q, .m-row-btn, .m-more-td { display: none; }
+details.m-more > summary { display: none; }
+
+html.m .m-hint:not(.on) { display: none !important; }
+html.m .m-hint .fold-rest[hidden] { display: inline; }
+html.m .m-hint .fold-q { display: none; }
+html.m .m-q { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; margin-left: 6px; padding: 0;
+  border: 0; border-radius: 50%; background: var(--field); color: var(--muted); font: 600 13px/1 inherit; vertical-align: 1px; cursor: pointer; }
+html.m .m-q.m-q-line { display: inline-block; width: auto; height: auto; margin: 0 0 6px; padding: 4px 10px; border-radius: 8px; font-size: 12px; }
+html.m details.m-more { margin: 0 0 8px; }
+html.m details.m-more > summary { display: list-item; cursor: pointer; color: var(--muted); font-size: 13px; padding: 4px 0; }
+html.m .m-row-btn { display: inline-block; border: 0; background: var(--field); color: var(--ink2); border-radius: 8px; padding: 7px 12px; font: inherit; font-size: 13px; cursor: pointer; }
+html.m .m-fold > .card-h { cursor: pointer; }
+html.m .m-fold:not(.m-open) { padding-top: 12px; padding-bottom: 12px; }
+html.m .m-fold:not(.m-open) > .card-h { margin-bottom: 0; }
+html.m .m-fold:not(.m-open) > :not(.card-h) { display: none !important; }
+html.m .m-fold:not(.m-open) > .card-h .actions { display: none; }
+html.m .m-fold > .card-h h2::after { content: " ›"; color: var(--muted); }
+html.m .m-fold.m-open > .card-h h2::after { content: " ⌄"; }
+
+/* ---- «Поставки»: телефон и Duo ---- */
+html.m .pr-grid tr:not(.m-open) :is(span, div).pr-x { display: none !important; }
+@media (max-width: 700px) { html.m .pr-grid tr:not(.m-open) td.pr-x { display: none !important; } }
+
+@media (max-width: 700px) {
+  /* новая поставка: товар — название и «Закуплено», остальное по «Ещё» */
+  #prodTable tr[data-mk]:not(.m-open) > td:nth-child(1),
+  #prodTable tr[data-mk]:not(.m-open) > td:nth-child(3),
+  #prodTable tr[data-mk]:not(.m-open) > td:nth-child(4),
+  #prodTable tr[data-mk]:not(.m-open) > td:nth-child(5) { display: none; }
+  #prodTable tr { gap: 8px 10px; padding: 10px; margin-bottom: 8px; }
+  #prodTable tr[data-mk] > td.full { order: -1; padding-right: 30px !important; font-weight: 600; font-size: 14px; }
+  #prodTable tr[data-mk]:not(.m-open) > td:nth-child(6) { flex: 1 1 60%; }
+  #prodTable td.m-more-td { display: block; align-self: flex-start; margin-left: auto; padding-top: 18px !important; }
+  #prodTable tr:not([data-mk]) td.m-more-td { display: none; }
+  #prodTable td.full:has(.pname:empty) { display: none; }
+
+  /* распределение: по четыре объёма в ряд вместо трёх */
+  .matrix tr { gap: 8px; padding: 10px; }
+  .matrix td[data-l] { flex: 1 1 calc(25% - 8px); min-width: 70px; max-width: calc(50% - 4px); }
+  .matrix td input, .matrix td input.share { padding: 8px 6px; }
+
+  /* цены */
+  #tab-prices .pr-set { gap: 8px; }
+  #tab-prices .pr-kpi { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  #tab-prices .pr-kpi .pl-k { padding: 8px; }
+  #tab-prices .pr-kpi .pl-k b { font-size: 16px; }
+  #tab-prices .pr-kpi .pl-k span { font-size: 11px; }
+  .pr-grid tr { gap: 8px 12px; padding: 10px; margin-bottom: 8px; }
+  .pr-grid td.pr-act { flex-basis: 100%; display: flex; justify-content: space-between; align-items: center; }
+  [data-prh] { flex: 1; }
+
+  /* нижняя панель ниже */
+  .actionbar-in { gap: 6px; padding: 6px 12px 8px; }
+  .summary { flex-wrap: nowrap; gap: 8px; }
+  .summary .k b { font-size: 14px; }
+  .summary .k span { font-size: 10.5px; }
+  .actionbar .btn { padding-top: 9px; padding-bottom: 9px; }
+  main { padding-bottom: calc(120px + env(safe-area-inset-bottom)); }
+}
+
+/* раскрытый Duo в портрете (669 px): карточки в две колонки, шрифт меньше */
+@media (min-width: 600px) and (max-width: 700px) {
+  html.m, html.m body { font-size: 14px; }
+  #prodTable tbody, .matrix tbody, .pr-grid tbody { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; align-items: start; }
+  #prodTable tbody tr, .matrix tbody tr, .pr-grid tbody tr { margin-bottom: 0; }
+  #prodTable tr.empty { grid-column: 1 / -1; }
+  .groups, .files-grid { grid-template-columns: 1fr 1fr; }
+}
+
+/* раскрытый Duo в альбомной (951 px): шапка в строку, таблицы влезают без прокрутки вбок */
+@media (min-width: 701px) and (max-width: 1000px) {
+  html.m .top .brand > div { display: none; }
+  html.m .qty-sub { white-space: normal; }
+  html.m #tab-prices .pr-kpi { grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px; }
+  html.m #tab-prices .pr-kpi .pl-k { padding: 8px; }
+  html.m #tab-prices .pr-kpi .pl-k b { font-size: 18px; }
+  html.m .pr-grid th, html.m .pr-grid td { padding-left: 4px; padding-right: 4px; font-size: 12.5px; }
+  html.m .pr-grid th { white-space: normal; letter-spacing: 0; }
+  html.m .pr-grid .pr-new { white-space: normal; }
+  html.m .pr-grid td[data-l="Почему"] { min-width: 90px; }
+  html.m .pr-grid td[data-l="Почему"] .btn { padding: 4px 6px; white-space: normal; }
+  html.m .pr-grid td.pr-act .m-row-btn { padding: 6px 8px; }
+}
+@media (min-width: 701px) and (max-width: 1000px) {
+  html.m .matrix th, html.m .matrix td { padding-left: 2px; padding-right: 2px; font-size: 12.5px; }
+  html.m .matrix th { white-space: normal; letter-spacing: 0; }
+  html.m .matrix td input, html.m .matrix td input.share, html.m .matrix tfoot input { width: 52px; padding-left: 4px; padding-right: 4px; }
+  html.m .matrix td.cl { max-width: 160px; min-width: 130px; white-space: normal; }
+}
