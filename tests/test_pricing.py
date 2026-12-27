@@ -19,6 +19,11 @@ NOW, START, END = datetime(2026, 12, 22, 13, 48), datetime(2026, 12, 14, 13), da
 V = [d[0] for d in P.DEMO]
 
 
+def bats(o):
+    """Только партии: с 6.9.0 в списке есть и другие товары."""
+    return [b for b in o["batches"] if b["line"] != "goods"]
+
+
 def rows(**over):
     out = []
     for v, stock, price, n, prior in P.DEMO:
@@ -313,19 +318,19 @@ class Guessed(unittest.TestCase):
         o = P.overview(PROF, clock=CLOCK)
         assert o["batches"][0]["guessed"] and o["batches"][0]["line"] == "micro"
         assert [i["new"] for i in o["plan"]["items"]] == [i["new"] for i in a["items"]]
-        assert P.overview(dict(PROF, plan_lines={o["key"]: ""}), clock=CLOCK)["batches"] == []
+        assert bats(P.overview(dict(PROF, plan_lines={o["key"]: ""}), clock=CLOCK)) == []
 
     def test_other_category_is_not_batch(self):
         self.rename("Геймпад 14.12.2026")
         self.cat("Геймпад")
-        assert P.overview(PROF, clock=CLOCK)["batches"] == []
+        assert bats(P.overview(PROF, clock=CLOCK)) == []
 
     def test_by_name_and_mixed(self):
         self.rename()
         self.base_sql("UPDATE hist_posting_item SET name = 'Карта памяти 64 ГБ'")
-        assert P.overview(PROF, clock=CLOCK)["batches"]
+        assert bats(P.overview(PROF, clock=CLOCK))
         self.base_sql("UPDATE hist_posting_item SET name = 'Кабель' WHERE sku = (SELECT MIN(sku) FROM sku_groups)")
-        assert P.overview(PROF, clock=CLOCK)["batches"] == []
+        assert bats(P.overview(PROF, clock=CLOCK)) == []
 
 
 
