@@ -126,6 +126,8 @@
   в `app.js` — `loadPrices` (сначала сбор, потом расчёт; `PR_SEQ` — чья загрузка последняя)/`prReport` (ждёт отчёт с оплатой
   покупателя и пересчитывает, 6.4.0)/`renderPrices`/`prEdit`. «Применить цены» (6.5.0) — `prApply` → `/api/prices/apply` → `apply_prices` →
   «Характеристики» `/api/ext/prices`; тесты — `tests/test_prices_apply.py`; после изменения цен советов нет — `hold_of`/`with_applied` (6.5.1). 6.6.0: дата по умолчанию хранится (`auto_end`), `end_ask`/`calc_end`, возвраты — `returns_flow` (`stock_log`, по умолчанию выключены: `price_returns`, `use_back`), `tried_prices`, `price_early_weight`. Демо — пример 7сд.
+  6.9.0: другие товары (`goods`, `line` «goods», ключ — группа или `sku:N`): без своей даты `idle` (цены не меняются), вид `goods_kind` →
+  `goods_eps` (b = ε), темп `goods_prior` + вес 3 дня, ожидание `GOODS_WAIT_H`, `dir` (только вверх/вниз); тесты — `tests/test_prices_goods.py`.
 - Шкала долгих расчётов (3.15.0): `progress.py` — `PR.start` (фон), `PR.report(сделано, всего, подпись)` из любого места
   расчёта (репортёр привязан к потоку), `PR.part(a, b)` — вложенный расчёт; `{"_job": 1}` в теле запроса к маршруту из
   `JOBABLE` → `{job}`, ход — `/api/job/status`; в `app.js` — `apiJob(путь, тело, заголовок)`, панель `#jobBox`.
