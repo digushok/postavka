@@ -77,12 +77,10 @@ input[type=checkbox], input[type=radio] { accent-color: var(--ink); }
 .matrix td input:hover { border-color: #d9dbe1; background: #fff; }
 .matrix td input.share { background: #fff; border-color: #d9dbe1; }
 .matrix th:first-child { background: #f7f7f8; }
-.matrix .boxes, .gbox .gcount { color: var(--accent); }
+.matrix .boxes { color: var(--accent); }
 
 /* плитки и списки */
 .gbox, .tile, .fcard, .pl-k, .dchip { border-radius: var(--r-md); }
-.gbox .gcount { background: var(--accent-soft); border-radius: 4px; }
-.gbox.big { background: #fafbff; border-color: #d6e0fd; }
 .chip { border-radius: 4px; padding: 2px 8px; }
 .bitem { border: 1px solid var(--line); box-shadow: none; }
 .bitem:hover { box-shadow: 0 2px 8px rgba(15, 17, 21, .06); border-color: #cfd2d9; }
@@ -118,6 +116,5 @@ input[type=checkbox], input[type=radio] { accent-color: var(--accent); }
 .dchip.sel { border-color: var(--accent); background: #f5f8ff; box-shadow: 0 0 0 1px var(--accent) inset; }
 .dchip.sel b { color: var(--accent); }
 .banner { border-color: #cfdfff; color: #0040b8; }
-.gbox.big { background: #f5f8ff; border-color: #cfdfff; }
 .upd.new { color: #0040b8; }
 .drop-zone { background: rgba(0, 91, 255, .1); }

@@ -198,14 +198,15 @@ select.bad { box-shadow: inset 0 0 0 1px var(--err); background: var(--err-soft)
 .bad-mark { color: var(--err); font-weight: 600; }
 
 /* ---------- группы коробок ---------- */
-.groups { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
-.gbox { border: 1px solid var(--line); border-radius: var(--r-md); padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; }
-.gbox .gh { display: flex; align-items: baseline; gap: 8px; }
-.gbox .gname { font-weight: 600; font-size: 15px; }
-.gbox .gqty { color: var(--muted); }
-.gbox .gcount { margin-left: auto; background: var(--accent-soft); color: var(--accent); border-radius: 999px; padding: 1px 10px; font-weight: 600; font-size: 13px; white-space: nowrap; }
+.groups { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 10px; align-items: start; }
+.gbox { border: 1px solid var(--line); border-radius: var(--r-md); padding: 12px 14px; }
+.gbox .gh { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 10px; padding-bottom: 8px; }
+.gbox .gname { font-weight: 600; font-size: 15px; overflow-wrap: anywhere; }
+.gbox .gsum { color: var(--muted); font-size: 13px; }
+.gbox .grow { display: grid; grid-template-columns: 172px minmax(0, 1fr); gap: 2px 12px; align-items: baseline; border-top: 1px solid var(--line); padding: 6px 0; }
+.gbox .grow:last-child { padding-bottom: 0; }
+.gbox .gline { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .gbox .gcities { color: var(--muted); font-size: 12.5px; line-height: 1.4; }
-.gbox.big { border-color: #d9d6fb; background: #fbfaff; }
 .empty-state { color: var(--muted); padding: 24px; text-align: center; border: 1px dashed var(--line); border-radius: var(--r-md); grid-column: 1 / -1; }
 
 /* ---------- чипы и статусы ---------- */
