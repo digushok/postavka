@@ -282,6 +282,19 @@ function renderNew() {
 }
 
 /* ---- товары ---- */
+// кратность товара (6.12.0): true — целыми коробками, число — кратно ему (коробка 20, кратно 5 — грузоместа по 5, 10, 15, 20)
+const unitOf = (p) => (!p.multiple ? 1 : +(p.multiple === true ? p.box_size : p.multiple) || 1);
+const multShown = (p) => (p.multiple && unitOf(p) > 1 ? unitOf(p) : "");
+// v — что вписали в «Кратно»; не подходит к коробке — null и подсказка
+function multFrom(v, box) {
+  if (!(v > 1) || !box) return false;
+  if (v === box) return true;
+  if (box % v === 0) return v;
+  toast(`В коробке ${box} шт. — это не делится на ${v}`, true);
+  return null;
+}
+// коробку изменили, а кратность к ней больше не подходит — целыми коробками
+const multForBox = (p) => (!p.box_size ? false : p.multiple > 1 && (p.box_size === p.multiple || p.box_size % p.multiple) ? true : p.multiple);
 function renderProducts() {
   const saved = APP.profile.products || {};
   $("#findSku").classList.toggle("hidden", !D.products.some((p) => isTmp(p.sku)));
@@ -296,7 +309,7 @@ function renderProducts() {
       <td class="full"><div class="pname" title="${esc(name)}">${name ? `<span class="p-full">${esc(name)}</span><span class="p-lbl">${esc(prodLabel(p))}</span>` : isTmp(p.sku) ? '<span class="muted">новая карточка — впишите SKU, когда создадите</span>' : (p.sku ? '<span class="muted">—</span>' : "")}${p.lookupErr ? ` <span class="err-text">${esc(p.lookupErr)}</span>` : ""}</div></td>
       <td data-l="Коротко"><input class="p-short" value="${esc(p.short || "")}" placeholder="${esc(shortGuess(name))}"></td>
       <td data-l="В коробке, шт"><input class="p-box" type="number" min="0" value="${p.box_size || ""}" placeholder="—"></td>
-      <td class="c" data-l="Кратно"><input class="p-mult" type="checkbox" ${p.multiple ? "checked" : ""} ${p.box_size ? "" : "disabled"}></td>
+      <td data-l="Кратно, шт"><input class="p-mult" type="number" min="0" value="${multShown(p)}" placeholder="—" ${p.box_size ? "" : "disabled"}></td>
       <td data-l="Закуплено, шт">${qtyCell(p)}</td>
       <td class="m-more-td"><button type="button" class="m-row-btn">Ещё</button></td>
       <td><button class="x" title="Убрать">×</button></td></tr>`;
@@ -306,7 +319,7 @@ function renderProducts() {
 /* ---- рекомендованное количество: «По спросу» на N дней, N — по категории товара (Настройки → Расчёт по спросу) ---- */
 let REC = {};
 const REC_PEND = new Set();
-const recKey = (p) => `${p.sku}|${p.box_size || 0}|${p.multiple ? 1 : 0}`;
+const recKey = (p) => `${p.sku}|${p.box_size || 0}|${unitOf(p)}`;
 const recOf = (p) => (/^\d+$/.test(p.sku || "") ? REC[recKey(p)] : null);
 // товар в продаже (есть заказы в «Статистике Ozon») — рекомендация действует и распределение «По спросу» сразу
 const recLive = (r) => !!r && r.sold !== false;
@@ -342,7 +355,7 @@ async function loadRecs() {
   keys.forEach((k) => REC_PEND.add(k));
   try {
     if (!(APP.clusters || []).length) await loadClusters();
-    const r = await apiJob("/api/demand/recommend", { products: need.map((p) => ({ sku: p.sku, box_size: p.box_size || null, multiple: !!p.multiple })),
+    const r = await apiJob("/api/demand/recommend", { products: need.map((p) => ({ sku: p.sku, box_size: p.box_size || null, multiple: p.multiple || false })),
       clusters: (APP.clusters || []).map((c) => ({ id: c.id, name: c.name })) });
     need.forEach((p, i) => { REC[keys[i]] = r.items[p.sku] || null; });
   } catch (e) { keys.forEach((k) => { REC[k] = null; }); }      // нет базы «Статистики Ozon» — просто без подсказки
@@ -371,7 +384,7 @@ let AD_SEQ = 0;
 const autoDist = debounce(async () => {
   const prods = prodsOf();
   if (!prods.length || prods.some((p) => !recLive(recOf(p))) || !prods.some((p) => p.qty > 0)) return;
-  const sig = () => prodsOf().map((p) => `${p.sku}:${p.qty || 0}:${p.box_size || 0}:${p.multiple ? 1 : 0}`).join(",");
+  const sig = () => prodsOf().map((p) => `${p.sku}:${p.qty || 0}:${p.box_size || 0}:${unitOf(p)}`).join(",");
   const was = sig(), seq = ++AD_SEQ;
   try {
     if (!(APP.clusters || []).length) await loadClusters();
@@ -423,8 +436,8 @@ $("#prodTable").addEventListener("change", async (e) => {
     if (s) { p.short = p.short || s.short || ""; p.box_size = s.box_size || p.box_size; p.multiple = s.multiple ?? p.multiple; p.name = s.name || ""; }
     renderProducts(); await lookup([p]);
   } else if (t.classList.contains("p-short")) { p.short = t.value.trim(); rememberProduct(p); }
-  else if (t.classList.contains("p-box")) { p.box_size = num(t.value) || null; if (!p.box_size) p.multiple = false; else if (p.multiple === undefined) p.multiple = true; rememberProduct(p); renderProducts(); autoDist(); }
-  else if (t.classList.contains("p-mult")) { p.multiple = t.checked; rememberProduct(p); renderProducts(); autoDist(); }
+  else if (t.classList.contains("p-box")) { p.box_size = num(t.value) || null; p.multiple = p.box_size && p.multiple === undefined ? true : multForBox(p); rememberProduct(p); renderProducts(); autoDist(); }
+  else if (t.classList.contains("p-mult")) { const m = multFrom(num(t.value), p.box_size); if (m !== null) p.multiple = m; rememberProduct(p); renderProducts(); autoDist(); }
   else if (t.classList.contains("p-qty")) {
     let lay = null;
     try { lay = parseLayout(t.value); } catch (err) { toast(err.message, true); renderProducts(); return; }
@@ -489,7 +502,7 @@ document.addEventListener("change", async (e) => {         // группа SKU �
 const rememberProduct = debounce(async (p) => {
   if (!p.sku || isTmp(p.sku)) return;
   const prods = APP.profile.products || {};
-  prods[p.sku] = Object.assign(prods[p.sku] || {}, { short: p.short || "", box_size: p.box_size || null, multiple: !!p.multiple });
+  prods[p.sku] = Object.assign(prods[p.sku] || {}, { short: p.short || "", box_size: p.box_size || null, multiple: p.multiple || false });
   try { await saveProfile({ products: prods }); } catch (e) { /* не критично */ }
 }, 400);
 
@@ -547,7 +560,7 @@ async function importMatrix(f, ask) {
       + (t.skipped.length ? `<p class="muted small">Пропущено: ${t.skipped.map(esc).join("; ")}</p>` : ""), "Заполнить");
     if (!ok) return;
     const saved = APP.profile.products || {};
-    D.products = t.products.map((p) => { const s = saved[p.sku] || {}; return { sku: p.sku, qty: p.qty, name: s.name || "", short: s.short || "", box_size: p.box_size || s.box_size || null, multiple: !!s.multiple }; });
+    D.products = t.products.map((p) => { const s = saved[p.sku] || {}; return { sku: p.sku, qty: p.qty, name: s.name || "", short: s.short || "", box_size: p.box_size || s.box_size || null, multiple: s.multiple || false }; });
     D.rows = t.rows.map((r) => {
       const hit = findCluster(r.name);
       const total = Object.values(r.cells).reduce((a, v) => a + v, 0);
@@ -588,7 +601,7 @@ $("#pasteApply").onclick = async () => {
     const sku = parts[0], qty = num(parts[parts.length - 1] !== sku ? parts[parts.length - 1] : 0);
     const s = APP.profile.products[sku] || {};
     let p = D.products.find((x) => x.sku === sku);
-    if (p) { p.qty = qty; delete p.auto; } else { p = { sku, qty, short: s.short || "", box_size: s.box_size || null, multiple: !!s.multiple, name: s.name || "" }; D.products.push(p); }
+    if (p) { p.qty = qty; delete p.auto; } else { p = { sku, qty, short: s.short || "", box_size: s.box_size || null, multiple: s.multiple || false, name: s.name || "" }; D.products.push(p); }
     added.push(p);
   }
   D.products = D.products.filter((p) => p.sku);
@@ -902,6 +915,8 @@ $("#dist").addEventListener("change", async (e) => {
     if (!r.fixed) r.share_before = r.share;                    // для «↺» — вернуть исходную долю
     r.fixed = { ...((PLAN?.matrix || {})[t.dataset.c] || {}) }; r.fixed[t.dataset.s] = lay ? layoutTotal(lay) : num(t.value); delete r.src;
     r.layout = r.layout || {};
+    const u = unitOf(D.products.find((p) => p.sku === t.dataset.s) || {});
+    if (!lay && u > 1 && r.fixed[t.dataset.s] % u) toast(`${r.fixed[t.dataset.s]} шт. не кратно ${u} — одна коробка будет неполной`, true);
     if (lay) r.layout[t.dataset.s] = lay; else delete r.layout[t.dataset.s];
     // доля строки (r.share) не меняется: от неё считаются остальные строки, и правка одной ячейки
     // не должна сдвигать количества в других кластерах. В строке показывается фактическая доля.
@@ -1716,7 +1731,7 @@ function recreate(b) {
     delete D.draft_id; delete D.draft_title;
   } else {                                   // партии из старых версий — собираем из поставок
     D = newDraft();
-    D.products = b.products.map((p) => ({ sku: p.sku, qty: 0, name: p.name, short: p.short, box_size: p.box_size, multiple: !!(APP.profile.products[p.sku] || {}).multiple }));
+    D.products = b.products.map((p) => ({ sku: p.sku, qty: 0, name: p.name, short: p.short, box_size: p.box_size, multiple: (APP.profile.products[p.sku] || {}).multiple || false }));
     D.rows = b.shipments.map((s) => ({ cluster_id: s.cluster_id, cluster_name: s.cluster_name || s.name, share: 0, fixed: {}, src: "batch" }));
     for (const s of b.shipments) {
       const r = D.rows.find((x) => x.cluster_id === s.cluster_id);
@@ -1842,8 +1857,8 @@ function renderSettings() {
   const prods = Object.entries(P.products || {});
   const CR = APP.profile.calc_rules || {};
   // 3.7.2: таблица в ширину карточки — SKU и артикул под названием, короткие заголовки (полное — в подсказке)
-  $("#sProducts").innerHTML = prods.length ? `<thead><tr><th>Товар</th><th>Коротко</th><th class="r" title="Сколько штук в коробке">В коробке</th><th class="c" title="Кратно коробке: количество округляется до целых коробок">Кратно</th><th class="r" title="Кратность закупки: «По спросу» на N дней и «Новая партия» округляют количество закупки до кратного. Пусто — как в «Расчёт по спросу» (purchase_step)">Закупка кратно</th><th class="r" title="Возвраты в продажу: какая доля «возвращаются от покупателей» вернётся в продажу (0,88 = 88%) — идёт в запас к приезду поставки. Брать из оборотной ведомости: (вернулось − утилизировано) / вернулось. Пусто — как в «Расчёт по спросу» (returns_factor)">Возвраты</th><th class="c" title="В планировании: показывать товар в «Планировании» (блок «Товары» под линейками). Карты, флешки и повербанки партиями — в линейках, их отмечать не нужно">План</th><th></th></tr></thead><tbody>` +
-    prods.map(([sku, p]) => `<tr data-sku="${esc(sku)}" data-find="${esc(`${sku} ${p.offer_id || ""} ${p.name || ""} ${p.short || ""}`.toLowerCase())}"><td class="sp-name full"><div class="pname" title="${esc(p.name || "")}">${esc(p.name || "—")}</div><div class="small muted">${esc(sku)}${p.offer_id ? ` · ${esc(p.offer_id)}` : ""}</div></td><td data-l="Коротко"><input class="sp-short" value="${esc(p.short || "")}"></td><td data-l="В коробке"><input class="sp-box" type="number" min="0" value="${p.box_size || ""}"></td><td class="c" data-l="Кратно"><input type="checkbox" class="sp-mult" ${p.multiple ? "checked" : ""}></td><td data-l="Кратность закупки"><input class="sp-step" type="number" min="1" value="${p.buy_step || ""}" placeholder="${CR.purchase_step || 1}"></td><td data-l="Возвраты в продажу"><input class="sp-ret" type="number" min="0" max="1" step="0.01" value="${p.returns_factor ?? ""}" placeholder="${CR.returns_factor ?? 0.45}"></td><td class="c" data-l="В планировании"><input type="checkbox" class="sp-plan" ${p.in_plan ? "checked" : ""}></td><td><button class="x" title="Удалить товар из списка">×</button></td></tr>`).join("") + "</tbody>"
+  $("#sProducts").innerHTML = prods.length ? `<thead><tr><th>Товар</th><th>Коротко</th><th class="r" title="Сколько штук в коробке">В коробке</th><th class="c" title="Кратно, шт: в кластер едет количество, кратное этому числу. Коробка 20, кратно 5 — грузоместа по 5, 10, 15 или 20. Равно коробке — только целые коробки">Кратно</th><th class="r" title="Кратность закупки: «По спросу» на N дней и «Новая партия» округляют количество закупки до кратного. Пусто — как в «Расчёт по спросу» (purchase_step)">Закупка кратно</th><th class="r" title="Возвраты в продажу: какая доля «возвращаются от покупателей» вернётся в продажу (0,88 = 88%) — идёт в запас к приезду поставки. Брать из оборотной ведомости: (вернулось − утилизировано) / вернулось. Пусто — как в «Расчёт по спросу» (returns_factor)">Возвраты</th><th class="c" title="В планировании: показывать товар в «Планировании» (блок «Товары» под линейками). Карты, флешки и повербанки партиями — в линейках, их отмечать не нужно">План</th><th></th></tr></thead><tbody>` +
+    prods.map(([sku, p]) => `<tr data-sku="${esc(sku)}" data-find="${esc(`${sku} ${p.offer_id || ""} ${p.name || ""} ${p.short || ""}`.toLowerCase())}"><td class="sp-name full"><div class="pname" title="${esc(p.name || "")}">${esc(p.name || "—")}</div><div class="small muted">${esc(sku)}${p.offer_id ? ` · ${esc(p.offer_id)}` : ""}</div></td><td data-l="Коротко"><input class="sp-short" value="${esc(p.short || "")}"></td><td data-l="В коробке"><input class="sp-box" type="number" min="0" value="${p.box_size || ""}"></td><td data-l="Кратно, шт"><input class="sp-mult" type="number" min="0" value="${multShown(p)}" placeholder="—"></td><td data-l="Кратность закупки"><input class="sp-step" type="number" min="1" value="${p.buy_step || ""}" placeholder="${CR.purchase_step || 1}"></td><td data-l="Возвраты в продажу"><input class="sp-ret" type="number" min="0" max="1" step="0.01" value="${p.returns_factor ?? ""}" placeholder="${CR.returns_factor ?? 0.45}"></td><td class="c" data-l="В планировании"><input type="checkbox" class="sp-plan" ${p.in_plan ? "checked" : ""}></td><td><button class="x" title="Удалить товар из списка">×</button></td></tr>`).join("") + "</tbody>"
     : `<tr class="empty"><td>Товары появятся здесь после первого ввода SKU.</td></tr>`;
   $("#spFind").classList.toggle("hidden", prods.length < 8);
   spFilter();
@@ -1950,7 +1965,7 @@ async function fetchDemand(prods, skip, st = null) {
       const q = st && st.qty && p.sku in st.qty ? st.qty[p.sku] : st ? dmGiven(p) : p.qty;
       return { sku: p.sku, qty: q || 0, days: st ? st.days : null, buy_step: s.buy_step || null, name: shortLabel(p),
         full_name: p.name || s.name || "", returns_factor: s.returns_factor ?? null,
-        boxes: q === p.qty ? buyBoxes(p) : null, box_size: p.box_size || s.box_size || null, multiple: !!(p.multiple ?? s.multiple) };
+        boxes: q === p.qty ? buyBoxes(p) : null, box_size: p.box_size || s.box_size || null, multiple: (p.multiple ?? s.multiple) || false };
     }),
   });
 }
@@ -1988,7 +2003,7 @@ async function fetchNew(prods, st, skip) {
     refs, skip, total: st.qty ? null : st.total || null, days: st.days || null, kind: D.nb_kind || null,
     share_refs: man ? man.sh : null, size_refs: man ? man.sz : null,
     clusters: (APP.clusters || []).map((c) => ({ id: c.id, name: c.name })),
-    products: prods.map((p) => { const s = APP.profile.products[p.sku] || {}; return { sku: p.sku, qty: st.qty ? (st.qty[p.sku] || 0) : st.total ? 0 : nbGiven(p), name: shortLabel(p), full_name: p.name || s.name || "", price: price[p.sku] || null, boxes: buyBoxes(p), buy_step: s.buy_step || null, box_size: p.box_size || s.box_size || null, multiple: !!(p.multiple ?? s.multiple) }; }),
+    products: prods.map((p) => { const s = APP.profile.products[p.sku] || {}; return { sku: p.sku, qty: st.qty ? (st.qty[p.sku] || 0) : st.total ? 0 : nbGiven(p), name: shortLabel(p), full_name: p.name || s.name || "", price: price[p.sku] || null, boxes: buyBoxes(p), buy_step: s.buy_step || null, box_size: p.box_size || s.box_size || null, multiple: (p.multiple ?? s.multiple) || false }; }),
   });
 }
 // «Закуплено», вписанное руками, — дано; посчитанное прошлым расчётом (D.nb_qty) — считается заново
@@ -2512,8 +2527,9 @@ $("#sProducts").addEventListener("change", async (e) => {
   const tr = e.target.closest("tr"); if (!tr) return;
   const prods = APP.profile.products; const p = prods[tr.dataset.sku];
   if (e.target.classList.contains("sp-short")) p.short = e.target.value.trim();
-  if (e.target.classList.contains("sp-box")) p.box_size = num(e.target.value) || null;
-  if (e.target.classList.contains("sp-mult")) p.multiple = e.target.checked;
+  if (e.target.classList.contains("sp-box")) { p.box_size = num(e.target.value) || null; p.multiple = multForBox(p); }
+  if (e.target.classList.contains("sp-mult")) { const m = multFrom(num(e.target.value), p.box_size); if (m !== null) p.multiple = m; }
+  $(".sp-mult", tr).value = multShown(p);
   if (e.target.classList.contains("sp-step")) { const v = num(e.target.value); if (v > 0) p.buy_step = v; else delete p.buy_step; }
   if (e.target.classList.contains("sp-ret")) { const v = parseFloat(String(e.target.value).replace(",", ".")); if (v >= 0 && v <= 1) p.returns_factor = v; else { delete p.returns_factor; e.target.value = ""; } }
   const planChanged = e.target.classList.contains("sp-plan");

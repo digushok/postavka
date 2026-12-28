@@ -35,7 +35,7 @@
   `_fill_job` в фоне (`FILLING`, `plan_fill`: auto — `choose_for_city`, pick — выбранный/`nearest_to`; `/v1/supply-order/timeslot/update`
   + `/status`), итог — `s.slot`/`s.slot_fill_error`, `b.slot_fill`; `/api/batch/slots_options`, `/api/batch/slots_fill`, `askFillSlots`.
   Сценарий — `tools/scenarios/fill_slots.py`. Методы на настоящем Озоне не проверены. Состояние партии — `batch.json`, сохраняется после каждого шага.
-- `planner.py` — распределение по долям, коробки (`build_boxes`, раскладка `parse_layout` «10×24+14+10»).
+- `planner.py` — распределение по долям, коробки (`build_boxes`, раскладка `parse_layout` «10×24+14+10»). Кратность товара — `unit_of` (6.12.0): `multiple` true — целыми коробками, число — кратно ему (в JS `unitOf`, `multFrom`).
 - `labels.py` — файлы этикеток, «По товарам» (штрихкоды, «Грузоместа» с «N шт», `_cargo_row`/`_stamp_qty`), проверка.
 - Название партии (5.4.0) — `planner.auto_title` «категория + дата» (`batch_category`, `item_category`; при создании `auto_title` в партии), вручную — `title.json` (`renamed`), показ — `app.batch_name`/`name`. Записи новых карточек без поставки — строки списка (`ncRows`/`ncRow`), созданная — обычная партия.
 - `storage.py` — данные: магазины, партии, отметки «Готово» (`labels_done.json`), этикетки товаров.

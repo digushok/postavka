@@ -12,6 +12,15 @@ METHOD_FLOOR = "floor"                     # округлить вниз, ост
 MAX_BOXES_PER_REQUEST = 30   # /v1/cargoes/create принимает не больше 30 коробок за раз
 
 
+def unit_of(p):
+    """Кратность товара, шт: multiple = True — целыми коробками (box_size), число — кратно ему (коробка до 20, кратно 5:
+    грузоместа по 5, 10, 15 или 20 — 6.12.0), пусто — 1."""
+    m = p.get("multiple")
+    if not m:
+        return 1
+    return max(1, int((p.get("box_size") if m is True else m) or 1))
+
+
 def _frac(x):
     return Fraction(str(x)) if x not in (None, "") else Fraction(0)
 
@@ -23,8 +32,8 @@ def distribute(products, cities, method=METHOD_REMAINDER_CITY, remainder_city=No
     cities:   [{cluster_id, share}]  (доли в любых единицах, нормируются)
     remainder_city: cluster_id города для остатка (по умолчанию — с наибольшей долей)
 
-    Если у товара задан box_size и multiple=True, делим целыми коробками,
-    а «рассыпные» штуки (не набравшие коробку) отправляем в город для остатка.
+    Если у товара задана кратность (unit_of: целая коробка или своё число), делим кратно ей,
+    а «рассыпные» штуки (не набравшие кратность) отправляем в город для остатка.
 
     Возвращает (matrix, unassigned):
       matrix[cluster_id][sku] = количество,
@@ -47,8 +56,7 @@ def distribute(products, cities, method=METHOD_REMAINDER_CITY, remainder_city=No
     for p in products:
         sku = str(p["sku"])
         qty = int(p.get("qty") or 0)
-        box = int(p.get("box_size") or 0)
-        unit = box if (box > 0 and p.get("multiple")) else 1
+        unit = unit_of(p)
         units_total, loose = divmod(qty, unit)
 
         if total_share <= 0:

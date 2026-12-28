@@ -372,7 +372,7 @@ def api_products(b):
 
 def _plan_products(b):
     return [{"sku": str(x["sku"]), "qty": int(x.get("qty") or 0), "box_size": int(x.get("box_size") or 0) or None,
-             "multiple": bool(x.get("multiple")), "short": x.get("short"), "name": x.get("name")}
+             "multiple": x.get("multiple") or False, "short": x.get("short"), "name": x.get("name")}
             for x in b.get("products") or [] if str(x.get("sku") or "").strip()]
 
 
