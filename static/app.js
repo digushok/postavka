@@ -1066,14 +1066,23 @@ const replan = debounce(async () => {
   } catch (e) { toast(e.message, true); }
 }, 150);
 
+const cargoWord = (n) => (n % 10 === 1 && n % 100 !== 11 ? "грузоместо" : [2, 3, 4].includes(n % 10) && ![12, 13, 14].includes(n % 100) ? "грузоместа" : "грузомест");
+/* один блок на товар, внутри — строка на каждый размер: «20 шт × 5 грузомест» и куда они едут */
 function renderGroups() {
-  const g = PLAN?.groups || [];
-  const total = g.reduce((a, x) => a + x.total, 0);
-  $("#boxTotal").textContent = total ? `${fmt(total)} коробок · файлов этикеток: ${g.length}` : "";
-  $("#groupList").innerHTML = g.length ? g.map((x) => `<div class="gbox ${x.total > 2 ? "big" : ""}">
-      <div class="gh"><span class="gname">${esc(x.name)}</span><span class="gqty">× ${fmt(x.qty)} шт</span><span class="gcount">${x.total} кор</span></div>
-      <div class="gcities">${x.cities.map((c) => esc(c.name) + (c.count > 1 ? ` ×${c.count}` : "")).join(", ")}</div></div>`).join("")
-    : `<div class="empty-state">Здесь появятся группы одинаковых коробок.</div>`;
+  const by = new Map();
+  for (const x of PLAN?.groups || []) {
+    if (!by.has(x.sku)) by.set(x.sku, { name: x.name, rows: [], total: 0, units: 0 });
+    const p = by.get(x.sku);
+    p.rows.push(x); p.total += x.total; p.units += x.total * x.qty;
+  }
+  const list = [...by.values()];
+  const total = list.reduce((a, p) => a + p.total, 0);
+  $("#boxTotal").textContent = total ? `${fmt(total)} ${cargoWord(total)} · ${fmt(list.reduce((a, p) => a + p.units, 0))} шт` : "";
+  $("#groupList").innerHTML = list.length ? list.map((p) => `<div class="gbox">
+      <div class="gh"><span class="gname">${esc(p.name)}</span><span class="gsum">${fmt(p.total)} ${cargoWord(p.total)} · ${fmt(p.units)} шт</span></div>
+      ${p.rows.map((x) => `<div class="grow"><div class="gline"><b>${fmt(x.qty)} шт</b> × ${fmt(x.total)} ${cargoWord(x.total)}</div>
+        <div class="gcities">${x.cities.map((c) => esc(c.name) + (c.count > 1 ? ` ×${c.count}` : "")).join(", ")}</div></div>`).join("")}</div>`).join("")
+    : `<div class="empty-state">Здесь появятся грузоместа по товарам.</div>`;
 }
 
 /* ---- отгрузка ---- */

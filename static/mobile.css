@@ -76,6 +76,8 @@ html.m .expl, html.m .modes em { display: none !important; }
   /* грузоместа (свёрнуты) и отгрузка */
   #groupList { gap: 6px; }
   #groupList .gbox { padding: 6px 10px; }
+  #groupList .gh { padding-bottom: 4px; }
+  #groupList .grow { grid-template-columns: minmax(0, 1fr); gap: 0; padding: 4px 0; }
   #tab-new .modes { flex-direction: row; grid-template-columns: 1fr 1fr; gap: 6px; }
   #tab-new .modes em { display: none; }
   #tab-new .form3 { gap: 6px; }
