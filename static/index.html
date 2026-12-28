@@ -42,7 +42,7 @@
 
     <div class="card">
       <div class="card-h"><span class="step">1</span><div><h2>Товары закупки</h2><p class="sub">SKU Ozon (или артикул продавца) и сколько штук закуплено<span id="draftNote"></span></p></div>
-        <div class="actions"><button class="btn soft hidden" id="findSku" title="Карточки новой партии созданы — привязать их SKU к объёмам черновика (группа SKU «Статистики Ozon» или поиск в Озоне)">Привязать SKU</button><button class="btn soft hidden" id="nbRecalc" title="Пересчитать новую партию на сегодня: свежие продажи и образцы — показать разницу с черновиком, применить только по подтверждению">Пересчитать на сегодня</button><button class="btn soft" id="draftsBtn" title="Черновики на сервере: открыть, сохранить, начать новый">Черновики</button><button class="btn soft" id="mxBtn" title="Загрузить готовую таблицу: кластеры × SKU × количество. Можно просто перетащить файл на окно программы">Импорт таблицы</button><button class="btn soft" id="pasteBtn">Вставить из Excel</button><button class="btn soft" id="addProd">+ Товар</button></div>
+        <div class="actions"><button class="btn soft hidden" id="findSku" title="Карточки новой партии созданы — привязать их SKU к объёмам черновика (группа SKU «Статистики Ozon» или поиск в Озоне)">Привязать SKU</button><button class="btn soft hidden" id="nbRecalc" title="Пересчитать новую партию на сегодня: свежие продажи и образцы — показать разницу с черновиком, применить только по подтверждению">Пересчитать на сегодня</button><button class="btn soft" id="draftsBtn" title="Черновики на сервере: открыть, сохранить, начать новый">Черновики</button><button class="btn soft" id="mxBtn" title="Загрузить готовую таблицу: кластеры × SKU × количество. Можно просто перетащить файл на окно программы">Импорт<span class="m-cut"> таблицы</span></button><button class="btn soft" id="pasteBtn">Вставить<span class="m-cut"> из Excel</span></button><button class="btn soft" id="addProd">+ Товар</button></div>
       </div>
       <div id="mxBox" class="paste hidden">
         <div class="mx-row">
@@ -86,7 +86,7 @@
       <div id="distWarn"></div>
     </div>
 
-    <div class="card">
+    <div class="card" id="boxCard">
       <div class="card-h"><span class="step">3</span><div><h2>Грузоместа</h2><p class="sub" id="boxTotal">Одинаковые коробки — один файл этикеток</p></div></div>
       <div id="groupList" class="groups"></div>
     </div>
@@ -354,7 +354,7 @@
 <div id="dropZone" class="drop-zone"><div><b>Отпустите файл</b><span>Таблица Excel заполнит новую поставку: товары и распределение по кластерам</span></div></div>
 <div id="toast" class="toast hidden"></div>
 <div id="modal" class="modal hidden"><div class="modal-box"><div id="modalBody"></div><div class="row r"><button class="btn ghost" id="modalNo">Отмена</button><button class="btn primary" id="modalYes">Да</button></div></div></div>
-<script>window.M_CFG = { hints: ".card-h p, #prHead > p.muted, #tab-settings .card > p.muted", folds: "#tab-settings .card" };</script>
+<script>window.M_CFG = { hints: ".card-h p, #prHead > p.muted, #tab-settings .card > p.muted", folds: "#tab-settings .card, #boxCard" };</script>
 <script src="mobile.js"></script>
 <script src="app.js"></script>
 <script src="adalerts.js"></script>

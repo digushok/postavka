@@ -289,7 +289,7 @@ function renderProducts() {
     const subs = (buyBoxes(p) ? 1 : 0) + (recOf(p) ? 1 : 0) + (stockHtml(recOf(p)) ? 1 : 0);
     return `<tr data-i="${i}"${subs ? ` class="sub${subs}"` : ""}${p.sku && !p.lookupErr ? ` data-mk="p:${esc(p.sku)}"` : ""}>
       <td data-l="SKU Ozon"><input class="p-sku" value="${isTmp(p.sku) ? "" : esc(p.sku)}" placeholder="SKU или артикул"></td>
-      <td class="full"><div class="pname" title="${esc(name)}">${name ? esc(name) : isTmp(p.sku) ? '<span class="muted">новая карточка — впишите SKU, когда создадите</span>' : (p.sku ? '<span class="muted">—</span>' : "")}${p.lookupErr ? ` <span class="err-text">${esc(p.lookupErr)}</span>` : ""}</div></td>
+      <td class="full"><div class="pname" title="${esc(name)}">${name ? `<span class="p-full">${esc(name)}</span><span class="p-lbl">${esc(prodLabel(p))}</span>` : isTmp(p.sku) ? '<span class="muted">новая карточка — впишите SKU, когда создадите</span>' : (p.sku ? '<span class="muted">—</span>' : "")}${p.lookupErr ? ` <span class="err-text">${esc(p.lookupErr)}</span>` : ""}</div></td>
       <td data-l="Коротко"><input class="p-short" value="${esc(p.short || "")}" placeholder="${esc(shortGuess(name))}"></td>
       <td data-l="В коробке, шт"><input class="p-box" type="number" min="0" value="${p.box_size || ""}" placeholder="—"></td>
       <td class="c" data-l="Кратно"><input class="p-mult" type="checkbox" ${p.multiple ? "checked" : ""} ${p.box_size ? "" : "disabled"}></td>
@@ -799,6 +799,9 @@ function renderDistControls() {
 
 // откуда взялись количества строки (r.fixed), если их не вводили руками
 const FIXED_SRC = { demand: ["по спросу", "Количество из расчёта «По спросу»"], newbatch: ["новая партия", "Количество из расчёта «Новая партия»"], file: ["из файла", "Количество из загруженного шаблона"], batch: ["из партии", "Количество как в прошлой партии"] };
+const DIST_OPEN = new Set();   // телефон: у каких кластеров открыты кнопки (порядок, коробки, убрать)
+// телефон: короткое имя кластера, чтобы таблица влезала в экран («Москва, МО и Дальние регионы» → «Москва»)
+const cityShort = (n) => String(n).split(",")[0].replace(/^Санкт-Петербург.*/, "СПб").trim();
 function renderDist() {
   renderDistControls();
   const prods = prodsOf();
@@ -825,7 +828,7 @@ function renderDist() {
     const shareShown = r.fixed ? shownArr[i] : +r.share || 0;
     const factNote = !r.fixed && uSum > 0 && Math.abs(shownArr[i] - shareShown) >= 0.5
       ? `<div class="muted small" title="Сколько вышло штук от всех распределённых — после округления">факт ${pct(shownArr[i])}%</div>` : "";
-    h += `<tr data-k="${esc(k)}"><td class="cl" title="${esc(rowName(r))}"><div class="clw"><span class="mv"><span class="grip" draggable="true" title="Перетащите, чтобы поменять порядок">⠿</span><span class="ud"><button data-up="${esc(k)}" ${i ? "" : "disabled"} title="Выше">▲</button><button data-dn="${esc(k)}" ${i < D.rows.length - 1 ? "" : "disabled"} title="Ниже">▼</button></span></span><span class="cln">${esc(rowName(r))}</span>${r.cluster_id ? "" : ' <span class="err-text">не найден в Озоне</span>'}${r.fixed ? `<span class="manual" data-reset="${esc(k)}" title="${esc(FIXED_SRC[r.src] ? FIXED_SRC[r.src][1] : "Количество задано вручную")}. Нажмите, чтобы снова считать от доли">${FIXED_SRC[r.src] ? FIXED_SRC[r.src][0] : "вручную"} ↺</span>` : ""}</div></td>
+    h += `<tr data-k="${esc(k)}"><td class="cl" title="${esc(rowName(r))}"><div class="clw"><span class="mv"><span class="grip" draggable="true" title="Перетащите, чтобы поменять порядок">⠿</span><span class="ud"><button data-up="${esc(k)}" ${i ? "" : "disabled"} title="Выше">▲</button><button data-dn="${esc(k)}" ${i < D.rows.length - 1 ? "" : "disabled"} title="Ниже">▼</button></span></span><span class="cln">${esc(rowName(r))}</span><button type="button" class="cls${r.fixed ? " man" : ""}" data-open="${esc(k)}">${esc(cityShort(rowName(r)))}</button>${r.cluster_id ? "" : ' <span class="err-text">не найден в Озоне</span>'}${r.fixed ? `<span class="manual" data-reset="${esc(k)}" title="${esc(FIXED_SRC[r.src] ? FIXED_SRC[r.src][1] : "Количество задано вручную")}. Нажмите, чтобы снова считать от доли">${FIXED_SRC[r.src] ? FIXED_SRC[r.src][0] : "вручную"} ↺</span>` : ""}</div></td>
       <td data-l="Доля, %"><input class="share" type="number" min="0" step="0.5" value="${+shareShown.toFixed(1)}" data-share="${esc(k)}">${factNote}</td>`;
     for (const p of prods) {
       const v = row[p.sku] ?? 0;
@@ -837,17 +840,19 @@ function renderDist() {
       h += `<td data-l="${esc(prodLabel(p))}"><input type="text" inputmode="numeric" value="${v}" data-c="${esc(k)}" data-s="${esc(p.sku)}" ${lay ? `data-lay="${esc(layoutText(lay))}"` : ""} class="${off ? "off" : ""} ${lay ? "lay" : ""}" title="${lay ? `Свои коробки: ${esc(layoutText(lay))} (${layoutCount(lay)} кор.). Можно ввести раскладку, например 24×10+14+10 (10 коробок по 24)` : off ? `Доля по этому SKU ${pct(skuShare)}%, а по кластеру ${pct(actual)}%` : "Число или раскладка по коробкам: 24×10+14+10 — 10 коробок по 24, одна на 14, одна на 10"}"></td>`;
     }
     h += `<td class="tot" data-l="Всего">${fmt(rt)}</td><td class="boxes" data-l="Коробок"><button class="bx-open" data-bx="${esc(k)}" title="Коробки этого кластера: задать свои размеры">${fmt((PLAN?.boxes || {})[k] || 0)}</button></td><td><button class="x" data-del="${esc(k)}" title="Убрать кластер">×</button></td></tr>`;
+    if (DIST_OPEN.has(k)) h += `<tr class="m-act"><td colspan="${prods.length + 5}"><button type="button" class="btn soft sm" data-up="${esc(k)}" ${i ? "" : "disabled"}>▲</button><button type="button" class="btn soft sm" data-dn="${esc(k)}" ${i < D.rows.length - 1 ? "" : "disabled"}>▼</button><button type="button" class="btn soft sm" data-bx="${esc(k)}">Коробки: ${fmt((PLAN?.boxes || {})[k] || 0)}</button>${r.fixed ? `<button type="button" class="btn soft sm" data-reset="${esc(k)}">↺ по доле</button>` : ""}<button type="button" class="btn danger sm" data-del="${esc(k)}">Убрать</button></td></tr>`;
   }
   const allTot = prods.reduce((a, p) => a + (col[p.sku] || 0), 0);
   const shSum = D.rows.reduce((a, r, i) => a + (r.fixed ? shownArr[i] : +r.share || 0), 0);
   const shOk = Math.abs(shSum - 100) < 0.05 || !D.rows.some((r) => !r.fixed);
   h += `</tbody><tfoot>
-    <tr><td class="lbl">Сумма долей</td><td class="${shOk ? "ok-mark" : "bad-mark"}" data-l="Сумма долей" title="${shOk ? "" : "Не 100% — каждая доля считается от суммы (40 из 130 = 31%)"}">${pct(shSum)}%${shOk ? "" : ` <button class="link" id="shareNorm" title="Пропорционально изменить доли строк «по доле», чтобы вместе было 100%">→ 100%</button>`}</td><td colspan="${prods.length + 3}"></td></tr>
-    <tr><td class="lbl">Распределено</td><td class="${tot && allTot === tot ? "ok-mark" : "bad-mark"}" title="Распределено штук от закупленного" data-l="Доли">${pct(tot ? allTot / tot * 100 : 0)}%</td>${prods.map((p) => `<td data-l="${esc(prodLabel(p))}">${fmt(col[p.sku] || 0)}</td>`).join("")}<td data-l="Всего">${fmt(allTot)}</td><td data-l="Коробок">${fmt(Object.values(PLAN?.boxes || {}).reduce((a, b) => a + b, 0))}</td><td></td></tr>
-    <tr><td class="lbl">Закуплено</td><td></td>${prods.map((p) => `<td data-l="${esc(prodLabel(p))}"><input type="number" min="0" value="${p.qty || 0}" data-buy="${esc(p.sku)}"></td>`).join("")}<td class="sub" data-l="Всего">${fmt(tot)}</td><td></td><td></td></tr>
-    <tr><td class="lbl">Проверка</td><td></td>${prods.map((p) => { const d = (col[p.sku] || 0) - (p.qty || 0); return `<td class="${d ? "bad-mark" : "ok-mark"}" data-l="${esc(prodLabel(p))}">${d ? (d > 0 ? "+" : "") + fmt(d) : "✓"}</td>`; }).join("")}<td class="${allTot - tot ? "bad-mark" : "ok-mark"}" data-l="Всего">${allTot - tot ? (allTot - tot > 0 ? "+" : "") + fmt(allTot - tot) : "✓"}</td><td></td><td></td></tr>
+    <tr class="f-sum${shOk ? " f-ok" : ""}"><td class="lbl">Сумма долей</td><td class="${shOk ? "ok-mark" : "bad-mark"}" data-l="Сумма долей" title="${shOk ? "" : "Не 100% — каждая доля считается от суммы (40 из 130 = 31%)"}">${pct(shSum)}%${shOk ? "" : ` <button class="link" id="shareNorm" title="Пропорционально изменить доли строк «по доле», чтобы вместе было 100%">→ 100%</button>`}</td><td colspan="${prods.length + 3}"></td></tr>
+    <tr class="f-dist"><td class="lbl">Распределено</td><td class="${tot && allTot === tot ? "ok-mark" : "bad-mark"}" title="Распределено штук от закупленного" data-l="Доли">${pct(tot ? allTot / tot * 100 : 0)}%</td>${prods.map((p) => `<td data-l="${esc(prodLabel(p))}">${fmt(col[p.sku] || 0)}</td>`).join("")}<td data-l="Всего">${fmt(allTot)}</td><td data-l="Коробок">${fmt(Object.values(PLAN?.boxes || {}).reduce((a, b) => a + b, 0))}</td><td></td></tr>
+    <tr class="f-buy"><td class="lbl">Закуплено</td><td></td>${prods.map((p) => `<td data-l="${esc(prodLabel(p))}"><input type="number" min="0" value="${p.qty || 0}" data-buy="${esc(p.sku)}"></td>`).join("")}<td class="sub" data-l="Всего">${fmt(tot)}</td><td></td><td></td></tr>
+    <tr class="f-chk${prods.every((p) => (col[p.sku] || 0) === (p.qty || 0)) ? " f-ok" : ""}"><td class="lbl">Проверка</td><td></td>${prods.map((p) => { const d = (col[p.sku] || 0) - (p.qty || 0); return `<td class="${d ? "bad-mark" : "ok-mark"}" data-l="${esc(prodLabel(p))}">${d ? (d > 0 ? "+" : "") + fmt(d) : "✓"}</td>`; }).join("")}<td class="${allTot - tot ? "bad-mark" : "ok-mark"}" data-l="Всего">${allTot - tot ? (allTot - tot > 0 ? "+" : "") + fmt(allTot - tot) : "✓"}</td><td></td><td></td></tr>
   </tfoot>`;
   $("#dist").innerHTML = h;
+  $("#dist").classList.toggle("many", prods.length > 5);   // телефон: при 6+ товарах «Всего» не показываем — не влезает
   const diffs = prods.some((p) => (col[p.sku] || 0) !== (p.qty || 0));
   $("#restBtn").classList.toggle("hidden", !diffs);
   const manualRows = D.rows.filter((r) => r.fixed).length;
@@ -888,6 +893,8 @@ $("#dist").addEventListener("focusin", (e) => { const t = e.target; if (t.datase
 $("#dist").addEventListener("focusout", (e) => { const t = e.target; if (t.dataset.lay && t.value === t.dataset.lay) t.value = t.dataset.num; });
 $("#dist").addEventListener("click", async (e) => {
   const t = e.target;
+  const op = e.target.closest("[data-open]");
+  if (op) { DIST_OPEN[DIST_OPEN.has(op.dataset.open) ? "delete" : "add"](op.dataset.open); return renderDist(); }
   const bx = e.target.closest("[data-bx]");
   if (bx) {                                                    // окно «Коробки» кластера
     const r = D.rows.find((x) => rowKey(x) === bx.dataset.bx); if (!r) return;
