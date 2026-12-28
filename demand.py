@@ -32,6 +32,7 @@ import urllib.request
 from datetime import date, timedelta
 
 import progress as PR
+from planner import unit_of
 
 DEFAULT_DB = "/ozon_data/ozon.db"      # папка ozon_data подключается к контейнеру (server/compose.yml)
 
@@ -880,10 +881,12 @@ def apply_rules(sup, rules, clusters, own_out=None):
 
 
 def buy_step(prod, rules):
-    """Кратность закупки товара: своя (Настройки → Товары, buy_step) или purchase_step; товар «Кратно» коробке —
-    ещё и кратно коробке (наименьшее общее кратное)."""
+    """Кратность закупки товара: своя (Настройки → Товары, buy_step) или purchase_step; товар «Кратно» —
+    ещё и кратно этому числу (наименьшее общее кратное)."""
     bs = int(prod.get("buy_step") or 0)
-    box = int(prod.get("box_size") or 0) if prod.get("multiple") else 0
+    if prod.get("multiple") and prod.get("multiple") is not True:      # своё число (5) — вместе с кратностью закупки (10)
+        bs = bs or int(rules["purchase_step"])
+    box = unit_of(prod) if prod.get("multiple") else 0
     if bs and box:
         return bs * box // math.gcd(bs, box)
     return box or bs or int(rules["purchase_step"])
@@ -1012,7 +1015,7 @@ def allocate(prod, sup, at_arrival, rules, clusters, skip=(), later=None):
     sup — спрос {cluster_id: шт/день}, at_arrival — запас к приезду, later — свои приходы после приезда.
     Возвращает (L, send, layouts)."""
     qty = int(prod.get("qty") or 0)
-    step = int(prod.get("box_size") or 1) if prod.get("multiple") else 1
+    step = unit_of(prod)
     thr = float(rules["min_units_per_cluster"] or 0)
     if rules["small_cluster"] == "zero":
         thr = max(thr, step)
