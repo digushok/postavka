@@ -14,21 +14,24 @@ html.m .m-q.m-q-line { display: inline-block; width: auto; height: auto; margin:
 html.m details.m-more { margin: 0 0 8px; }
 html.m details.m-more > summary { display: list-item; cursor: pointer; color: var(--muted); font-size: 13px; padding: 4px 0; }
 html.m .m-row-btn { display: inline-block; border: 0; background: var(--field); color: var(--ink2); border-radius: 8px; padding: 7px 12px; font: inherit; font-size: 13px; cursor: pointer; }
-html.m .m-fold > .card-h { cursor: pointer; }
+html.m .m-fold > .card-h { cursor: pointer; min-height: 32px; }
 html.m .m-fold:not(.m-open) { padding-top: 12px; padding-bottom: 12px; }
 html.m .m-fold:not(.m-open) > .card-h { margin-bottom: 0; }
 html.m .m-fold:not(.m-open) > :not(.card-h) { display: none !important; }
 html.m .m-fold:not(.m-open) > .card-h .actions { display: none; }
-html.m .m-fold > .card-h h2::after { content: " ›"; color: var(--muted); }
-html.m .m-fold.m-open > .card-h h2::after { content: " ⌄"; }
+html.m .m-fold > .card-h h2::after {
+  content: ""; flex: none; width: 6px; height: 6px; margin: 0 4px 0 10px;
+  border: solid var(--muted); border-width: 1px 1px 0 0; transform: rotate(45deg);
+}
+html.m .m-fold.m-open > .card-h h2::after { transform: rotate(135deg); }
 
 /* ---- «Поставки»: телефон и Duo ---- */
 html.m .pr-grid tr:not(.m-open) :is(span, div).pr-x { display: none !important; }
 @media (max-width: 700px) { html.m .pr-grid tr:not(.m-open) td.pr-x { display: none !important; } }
 
-/* без пояснений и предупреждающих плашек: всё это есть на компьютере */
+/* Справочный текст свёрнут, предупреждения и режим демо остаются видны. */
 html.m .m-q, html.m .m-hint:not(.on), html.m .card-h p.sub:not(#aboutSub):not(:has(#draftNote:not(:empty))),
-html.m #demoNote, html.m #distWarn, html.m .expl, html.m .modes em, html.m .modal-box .banner:not(.err):not(.warn) { display: none !important; }
+html.m .expl, html.m .modes em { display: none !important; }
 
 @media (max-width: 700px) {
   /* новая поставка: товар — название и «Закуплено», остальное по «Ещё» */
@@ -47,10 +50,10 @@ html.m #demoNote, html.m #distWarn, html.m .expl, html.m .modes em, html.m .moda
   #prodTable tr[data-mk]:not(.m-open) .qty-sub > div:has(.p-rec) { display: none; }
   #prodTable tr[data-mk] > td.full { padding-right: 0 !important; }
   #prodTable tr[data-mk].m-open > td.full { order: -1; flex-basis: 100%; padding-right: 30px !important; }
-  #prodTable td input { padding: 3px 7px; }
+  #prodTable td input:not([type=checkbox]) { min-height: 34px; padding: 4px 7px; }
   #prodTable .qty-sub { white-space: nowrap; font-size: 10.5px; }
   #prodTable td.m-more-td { display: block; flex: none; margin-left: auto; }
-  #prodTable tr[data-mk] .m-row-btn { padding: 4px 7px; font-size: 12px; }
+  #prodTable tr[data-mk] .m-row-btn { padding: 4px 7px; font-size: 13px; }
   #prodTable tr[data-mk] .x { top: 50%; transform: translateY(-50%); right: 0; }
   #prodTable tr[data-mk].m-open .x { top: 4px; transform: none; }
   #prodTable tr:not([data-mk]) td.m-more-td { display: none; }
@@ -64,10 +67,9 @@ html.m #demoNote, html.m #distWarn, html.m .expl, html.m .modes em, html.m .moda
   #tab-new .card-h .actions { gap: 4px; }
   #tab-new .card-h .actions > * { padding: 5px 8px; }
   #tab-new .card-h .actions select { min-width: 0; }
-  #tab-new .step { width: 20px; height: 20px; font-size: 11px; }
   #tab-new .card-h .actions > .ghost { padding-top: 2px; padding-bottom: 2px; }
   #tab-new .opts { flex-direction: row; flex-wrap: wrap; margin: 0; gap: 4px; }
-  #tab-new #editedNote { display: none; }
+  #tab-new #editedNote { white-space: normal; }
   #tab-new #editedNote.hidden ~ #recalc { display: none; }
   #tab-new .row { gap: 6px; margin-top: 8px; }
 
@@ -76,8 +78,6 @@ html.m #demoNote, html.m #distWarn, html.m .expl, html.m .modes em, html.m .moda
   #groupList .gbox { padding: 6px 10px; }
   #tab-new .modes { flex-direction: row; grid-template-columns: 1fr 1fr; gap: 6px; }
   #tab-new .modes em { display: none; }
-  #tab-new .modes span { padding: 7px 8px 7px 34px; }
-  #tab-new .modes span::before { left: 9px; top: 50%; margin-top: -8px; }
   #tab-new .form3 { gap: 6px; }
   #tab-new .tile { padding: 8px 10px; min-width: 0; }
   #tab-new .form3 { grid-template-columns: minmax(0, 1fr); }
@@ -113,15 +113,15 @@ html.m #demoNote, html.m #distWarn, html.m .expl, html.m .modes em, html.m .moda
 
   /* цены */
   #tab-prices .pr-set { gap: 8px; }
-  #tab-prices .pr-kpi { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  #tab-prices .pr-kpi { grid-template-columns: repeat(auto-fit, minmax(min(135px, 45%), 1fr)); gap: 6px; }
   #tab-prices .pr-kpi .pl-k { padding: 8px; }
   #tab-prices .pr-kpi .pl-k b { font-size: 16px; }
-  #tab-prices .pr-kpi .pl-k span { font-size: 11px; }
+  #tab-prices .pr-kpi .pl-k span { font-size: 12px; }
   .pr-grid tr { gap: 8px 12px; padding: 10px; margin-bottom: 8px; }
-  .pr-grid tr { display: grid; grid-template-columns: .8fr 1.1fr 1.5fr 1.3fr; align-items: start; }
+  .pr-grid tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
   .pr-grid td.full, .pr-grid td.pr-act { grid-column: 1 / -1; }
-  .pr-grid td[data-l] { white-space: nowrap; }
-  .pr-grid td[data-l]::before { font-size: 10px; letter-spacing: 0; }
+  .pr-grid td[data-l] { white-space: normal; }
+  .pr-grid td[data-l]::before { font-size: 11px; letter-spacing: 0; }
   .pr-grid td[data-l] div { white-space: normal; font-size: 11px; }
   .pr-grid td[data-l="Почему"] { white-space: normal; }
   .pr-grid tr:not(.m-open) td.pr-act { padding-top: 0 !important; }
@@ -145,68 +145,128 @@ html.m #demoNote, html.m #distWarn, html.m .expl, html.m .modes em, html.m .moda
    страницу при вводе, app.js ставит maximum-scale=1 */
 html.m, html.m body { font-size: 13px; }
 html.m input, html.m select, html.m textarea { font-size: 13px; }
-html.m .btn { font-size: 12.5px; padding: 5px 9px; }
+html.m .btn { font-size: 13px; padding: 5px 9px; }
 html.m .btn.lg { font-size: 14px; padding: 8px 12px; }
-html.m .card-h h2 { font-size: 14px; }
+html.m .card-h h2 { font-size: 15px; }
 html.m .top .tabs button { font-size: 13px; padding-top: 6px; padding-bottom: 6px; }
 html.m .top .shop select { padding-top: 4px; padding-bottom: 4px; }
 html.m .top .icon-btn { width: 28px; height: 28px; }
 html.m .top .brand .logo { width: 24px; height: 24px; }
 html.m .seg span { padding-top: 5px; padding-bottom: 5px; }
-html.m .summary .k b { font-size: 13px; }
-html.m .summary .k span { font-size: 10px; }
+html.m .summary .k b { font-size: 14px; }
+html.m .summary .k span { font-size: 11.5px; }
 html.m .summary .k:nth-child(4) { display: none; }
 html.m .actionbar-in { padding-top: 5px; padding-bottom: 6px; }
 html.m .actionbar .btn { padding: 7px 12px; }
 html.m .foot-bar { display: none; }
 html.m .actionbar { bottom: 0; padding-bottom: env(safe-area-inset-bottom); }
 
-/* распределение — настоящая таблица: кластер, доля, штуки, всего. Свободное место забирает столбец кластера */
+/* Этапы и выбор отгрузки. Размер метки не зависит от высоты строки. */
+html.m #tab-new .step {
+  width: 24px; height: 24px; border-radius: 7px; font-size: 14px;
+  font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums; letter-spacing: 0;
+}
+html.m .modes span {
+  display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 8px 10px;
+}
+html.m .modes span::before {
+  position: static; box-sizing: border-box; flex: none; width: 16px; height: 16px;
+  border: 1px solid #aeb6c6; background: #fff;
+}
+html.m .modes input:checked + span::before {
+  border-color: var(--accent); background: var(--accent); box-shadow: inset 0 0 0 3px #fff;
+}
+html.m .modes input:checked + span, html.m .dchip.sel { box-shadow: none; }
+html.m .modes input:focus-visible + span, html.m .dchip:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 2px;
+}
+html.m :is(input, select, textarea):focus { box-shadow: none; border-color: var(--accent); }
+
+/* Фиксируем служебные столбцы, оставшуюся ширину делим поровну между товарами. */
 html.m .scroll:has(#dist) { overflow-x: auto; }
-html.m #dist { display: table; width: 100%; border-collapse: collapse; }
+html.m #dist {
+  --city: 154px; --share: 64px; --units: 62px; --boxes: 66px; --sku: 50px;
+  display: table; width: 100%; border-collapse: separate; border-spacing: 0;
+  font-variant-numeric: tabular-nums;
+}
+html.m #dist:has(thead) {
+  table-layout: fixed;
+  min-width: calc(var(--city) + var(--share) + var(--units) + var(--boxes) + max(var(--sku), var(--qty-width)) * var(--products));
+}
 html.m #dist thead { display: table-header-group; }
 html.m #dist tbody { display: table-row-group; }
 html.m #dist tfoot { display: table-footer-group; }
 html.m #dist tr { display: table-row; border: 0; padding: 0; margin: 0; background: none; }
-html.m #dist th, html.m #dist td { display: table-cell; width: 1%; min-width: 0; max-width: none; height: 30px; padding: 0 3px !important; vertical-align: middle;
-  text-align: right !important; white-space: nowrap; border: 0 !important; border-bottom: 1px solid var(--line) !important; border-radius: 0; background: var(--card); }
-html.m #dist th { height: auto; font-size: 10.5px; letter-spacing: 0; text-transform: none; white-space: normal; line-height: 1.2; padding: 4px 3px !important; }
+html.m #dist :is(th,td) {
+  display: table-cell; width: auto; min-width: 0; max-width: none; height: 40px; padding: 0 !important;
+  text-align: center !important; vertical-align: middle; border: 0 !important;
+  border-bottom: 1px solid var(--line) !important; border-radius: 0; background: var(--card);
+}
+html.m #dist th, html.m #dist tfoot td {
+  font-size: 12px; line-height: 1.25; letter-spacing: 0; text-transform: none;
+  white-space: normal; overflow-wrap: anywhere; font-weight: 600; background: var(--bg);
+}
+html.m #dist th { padding: 5px 2px !important; text-wrap: balance; }
+html.m #dist th:first-child { width: var(--city); }
+html.m #dist th:nth-child(2) { width: var(--share); }
+html.m #dist th:nth-last-child(3) { width: var(--units); }
+html.m #dist th:nth-last-child(2) { width: var(--boxes); }
+html.m #dist :is(th,td):first-child {
+  text-align: left !important; position: sticky; left: 0; z-index: 1; padding-inline: 5px !important;
+  border-right: 1px solid var(--line) !important;
+}
 html.m #dist td[data-l]::before { content: none; }
-html.m #dist td:empty { display: table-cell; }
-html.m #dist th:first-child, html.m #dist td:first-child { width: auto; text-align: left !important; position: sticky; left: 0; z-index: 1; padding-left: 2px !important; }
-html.m #dist th:last-child, html.m #dist td:last-child, html.m #dist .mv, html.m #dist .cln, html.m #dist .manual { display: none; }
-html.m #dist tfoot td:last-child { display: none; }
-html.m #dist .cls { display: inline-block; max-width: 130px; overflow: hidden; text-overflow: ellipsis; vertical-align: middle;
-  border: 0; background: none; padding: 6px 0; font: inherit; font-weight: 500; color: var(--ink); text-align: left; }
-html.m #dist .muted.small { display: none; }
-html.m #dist td input, html.m #dist td input.share, html.m #dist tfoot input { width: 3.4em !important; min-width: 0; padding: 3px 0; text-align: right; border-color: transparent; background: transparent; }
-html.m #dist td input.share { width: 3.3em !important; padding: 3px 3px; background: var(--field); border-color: var(--line); }
+html.m #dist :is(th,td):last-child:not(:only-child, .normalize), html.m #dist :is(.mv,.cln,.manual,.muted.small) { display: none; }
+html.m #dist .clw { flex-wrap: wrap; }
+html.m #dist .cls {
+  display: block; position: relative; width: 100%; min-height: 38px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 12px 0 0;
+  border: 0; background: none; font: inherit; font-size: 13px; font-weight: 500; color: var(--ink); text-align: left;
+}
+html.m #dist .cls::after {
+  content: ""; position: absolute; top: 50%; right: 3px; width: 5px; height: 5px;
+  border: solid var(--muted); border-width: 1px 1px 0 0; transform: translateY(-50%) rotate(45deg);
+}
+html.m #dist .cls[aria-expanded=true]::after { transform: translateY(-70%) rotate(135deg); }
+html.m #dist td.cl .err-text { white-space: normal; max-width: 100%; font-size: 11px; }
+html.m #dist td, html.m #dist td input, html.m #dist .boxes .bx-open {
+  font-size: 13px; font-variant-numeric: tabular-nums;
+}
+html.m #dist td input {
+  display: block; width: 100% !important; min-width: 0; height: 36px; padding: 0;
+  text-align: center; border: 1px solid transparent; background: transparent; box-shadow: none;
+}
+html.m #dist td input.share {
+  width: calc(100% - 6px) !important; margin: 0 auto; height: 32px; border-color: var(--line);
+  background: var(--bg); appearance: textfield; font-weight: 500;
+}
+html.m #dist input::-webkit-inner-spin-button { appearance: none; margin: 0; }
+html.m #dist td input.lay { box-shadow: inset 0 -2px var(--accent); }
 html.m #dist td input.off { background: var(--warn-soft); }
-html.m #dist .tot, html.m #dist .boxes, html.m #dist .boxes .bx-open { font-size: 13px; padding-top: 0; padding-bottom: 0; }
+html.m #dist td input:focus { border-color: var(--accent); background: #f5f8ff; }
+html.m #dist .boxes .bx-open { width: 100%; min-height: 38px; padding: 0; }
 html.m #dist tr.m-act { display: table-row; }
-html.m #dist tr.m-act td { text-align: left !important; position: static; padding: 4px 0 6px !important; }
-html.m #dist tr.m-act td:last-child { display: table-cell; }
+html.m #dist tr.m-act td { text-align: left !important; position: static; padding: 6px !important; }
 html.m #dist tr.m-act .btn { margin-right: 4px; }
-html.m #dist tfoot td { padding: 4px 3px !important; font-weight: 600; text-transform: none; }
-html.m #dist tfoot td.lbl { font-size: 11.5px; letter-spacing: 0; }
+html.m #dist tfoot td.lbl { font-size: 11.5px; }
+html.m #dist .f-sum .normalize { text-align: left !important; }
+html.m #shareNorm { white-space: nowrap; min-height: 36px; padding: 0 8px; font-size: 13px; }
 html.m #dist tr.f-buy, html.m #dist tr.f-sum.f-ok, html.m #dist tr.f-chk.f-ok { display: none; }
-@media (max-width: 599px) {   /* закрытый телефон: без «Коробок», при 6+ товарах и без «Всего» */
-  html.m #dist th:nth-last-child(2), html.m #dist td.boxes, html.m #dist tfoot td:nth-last-child(2) { display: none; }
-  html.m #dist.many th:nth-last-child(3), html.m #dist.many td.tot, html.m #dist.many tfoot td:nth-last-child(3) { display: none; }
-  html.m #dist th, html.m #dist td { padding-left: 1px !important; padding-right: 1px !important; }
-  html.m #dist th:first-child, html.m #dist td:first-child { padding-left: 0 !important; }
-  html.m #dist .cls { max-width: 82px; }
-  html.m #dist td input, html.m #dist tfoot input { width: 2.6em !important; }
-  html.m #dist td input.share { width: 2.9em !important; padding: 3px 1px; }
-  html.m #dist.many .cls { max-width: 72px; }
-  html.m #dist.many td input, html.m #dist.many tfoot input { width: 2.3em !important; }
-  html.m #dist.many td input.share { width: 2.6em !important; }
-  html.m #dist.many th { font-size: 10px; }
+@media (max-width: 700px) {
+  html.m #dist { --city: 132px; --share: 58px; --units: 52px; --boxes: 60px; --sku: 44px; }
+}
+@media (max-width: 599px) {
+  html.m #dist { --city: 96px; --share: 46px; --units: 46px; --boxes: 0px; --sku: 33px; }
+  html.m #dist.many { --units: 0px; }
+  html.m #dist tfoot td:not(.lbl) { font-size: 11px; letter-spacing: -.025em; }
+  html.m #dist th { font-size: 11px; }
+  html.m #dist th:nth-last-child(2), html.m #dist td.boxes, html.m #dist tfoot tr:not(.f-sum) td:nth-last-child(2) { display: none; }
+  html.m #dist.many th:nth-last-child(3), html.m #dist.many td.tot, html.m #dist.many tfoot tr:not(.f-sum) td:nth-last-child(3) { display: none; }
 }
 
 /* окна расчёта («Новая партия», «По спросу»): настоящие таблицы, пояснения — по нажатию */
 html.m .modal-box { padding: 12px; }
-html.m .modal-box h3 { font-size: 15px; margin-bottom: 8px; }
+html.m .modal-box h3 { font-size: 16px; margin-bottom: 8px; }
 html.m .modal-box p { margin: 5px 0; }
 html.m .modal-box .row { margin-top: 10px; }
 html.m .modal-box .scroll:has(.m-tbl) { overflow-x: auto; }
@@ -217,7 +277,7 @@ html.m .m-tbl tfoot { display: table-footer-group; }
 html.m .m-tbl tr { display: table-row; border: 0; padding: 0; margin: 0; background: none; }
 html.m .m-tbl th, html.m .m-tbl td { display: table-cell; width: auto; min-width: 0; padding: 3px 4px !important; vertical-align: middle; text-align: right !important;
   border: 0 !important; border-bottom: 1px solid var(--line) !important; border-radius: 0; font-size: 12.5px; white-space: nowrap; }
-html.m .m-tbl th { font-size: 10px; white-space: normal; letter-spacing: 0; text-transform: none; line-height: 1.2; background: var(--card) !important; }
+html.m .m-tbl th { font-size: 11px; overflow-wrap: normal; white-space: normal; letter-spacing: 0; text-transform: none; line-height: 1.2; background: var(--card) !important; }
 html.m .m-tbl td[data-l]::before { content: none; }
 html.m .m-tbl td:empty { display: table-cell; }
 html.m .m-tbl th:first-child, html.m .m-tbl td:first-child { text-align: left !important; position: sticky; left: 0; background: var(--card); padding-left: 0 !important; }
@@ -226,31 +286,183 @@ html.m .m-tbl input { width: 4.6em !important; padding: 3px 4px; }
 
 /* раскрытый Duo в портрете (669 px): карточки в две колонки, шрифт меньше */
 @media (min-width: 600px) and (max-width: 700px) {
-  #prodTable tbody, .matrix:not(#dist) tbody, .pr-grid tbody { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; align-items: start; }
+  #prodTable tbody, .matrix:not(#dist) tbody, .pr-grid tbody { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   #prodTable tbody tr, .matrix tbody tr, .pr-grid tbody tr { margin-bottom: 0; }
   #prodTable tr.empty { grid-column: 1 / -1; }
   .groups, .files-grid { grid-template-columns: 1fr 1fr; }
 }
 
-/* раскрытый Duo в альбомной (951 px): шапка в строку, таблицы влезают без прокрутки вбок */
+/* Раскрытый Duo в альбомной ориентации. */
 @media (min-width: 701px) and (max-width: 1000px) {
   html.m .top .brand > div { display: none; }
-  html.m .qty-sub { white-space: normal; }
+  html.m .qty-sub { white-space: normal; position: static; }
+  html.m #sProducts th:last-child { width: 46px; }
   html.m #tab-prices .pr-kpi { grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px; }
   html.m #tab-prices .pr-kpi .pl-k { padding: 8px; }
   html.m #tab-prices .pr-kpi .pl-k b { font-size: 18px; }
   html.m .pr-grid th, html.m .pr-grid td { padding-left: 4px; padding-right: 4px; font-size: 12.5px; }
-  html.m .pr-grid th { white-space: normal; letter-spacing: 0; }
-  html.m .pr-grid .pr-new { white-space: normal; }
-  html.m .pr-grid td[data-l="Почему"] { min-width: 90px; }
+  html.m .pr-grid th { overflow-wrap: normal; white-space: normal; letter-spacing: 0; }
+  html.m .pr-grid .pr-new { white-space: nowrap; }
+  html.m .pr-grid td.ttl { min-width: 92px; }
+  html.m .pr-grid td.pr-act { min-width: 84px; text-align: center; }
+  html.m .pr-grid td[data-l="Почему"] { min-width: 100px; }
   html.m .pr-grid td[data-l="Почему"] .btn { padding: 4px 6px; white-space: normal; }
   html.m .pr-grid td.pr-act .m-row-btn { padding: 6px 8px; }
-}
-@media (min-width: 701px) and (max-width: 1000px) {
   html.m .card { padding: 10px 12px; margin-bottom: 8px; }
   html.m .card-h { gap: 6px; margin-bottom: 8px; }
   html.m #prodTable td, html.m #prodTable th { padding: 3px 4px; }
   html.m #prodTable td input { padding: 3px 7px; }
   html.m main { padding-top: 8px; }
-  html.m .top-in { height: 40px; }
+  html.m .top-in { height: auto; min-height: 44px; flex-wrap: nowrap; gap: 10px; padding: 0 12px; }
+  html.m .top .tabs button { padding-inline: clamp(5px, 1vw, 10px); }
+  html.m .shop { flex: 1; }
+  html.m .shop select { flex: 1; }
+
 }
+
+/* При смене экрана Duo меняются и ширина, и сторона системной панели. */
+html.m {
+  --left: env(safe-area-inset-left, 0px);
+  --right: env(safe-area-inset-right, 0px);
+  --bottom: env(safe-area-inset-bottom, 0px);
+  scroll-padding-block: 96px calc(80px + var(--bottom));
+}
+html.m body { padding-inline: var(--left) var(--right); }
+html.m .top { padding-top: env(safe-area-inset-top); }
+html.m .actionbar { left: var(--left); right: var(--right); }
+html.m :is(.shop, .shop select, .fld, .row > *, .actions > *, .pl-c, .pr-set > *) { min-width: 0; }
+html.m :is(.btn, select, textarea, .row > *, .actions > *, .pr-set > *, .fld input) { max-width: 100%; }
+html.m :is(.card, .modal-box, .bitem, .toast) { overflow-wrap: anywhere; }
+html.m .btn { white-space: normal; min-height: 36px; justify-content: center; }
+html.m .top .icon-btn, html.m .grid .x { min-width: 36px; min-height: 36px; }
+html.m :is(.m-row-btn, .top .tabs button, .shop select, .actionbar .btn) { min-height: 40px; }
+html.m #demoNote { padding: 6px 10px; font-size: 12px; }
+html.m #dist .cluster-actions { position: sticky; left: 0; width: fit-content; max-width: calc(100vw - var(--left) - var(--right) - 52px); white-space: normal; }
+html.m #dist .cluster-actions strong { display: block; margin-bottom: 4px; }
+html.m .summary .k { min-width: 0; }
+html.m .summary .k:first-child { max-width: 9em; }
+html.m .dots-menu { max-height: 55dvh; overflow-y: auto; }
+html.m .dots-menu .mi { min-height: 38px; white-space: normal; }
+html.m .job-box .pg { padding: 6px 10px; }
+html.m .job-box .pg-bar { height: 5px; margin-block: 4px; }
+html.m body:has(.modal:not(.hidden)) .job-box { z-index: 35; }
+html.m .job-box { max-height: 28dvh; overflow-y: auto; bottom: calc(72px + var(--bottom)); width: min(560px, calc(100% - var(--left) - var(--right) - 24px)); }
+html.m :is(.job-box, .toast) { left: calc((100% + var(--left) - var(--right)) / 2); }
+html.m body:has(.modal:not(.hidden)) { overflow: hidden; }
+html.m .modal {
+  top: var(--view-top, 0px); bottom: auto; height: var(--view-height, 100dvh);
+  padding: env(safe-area-inset-top) var(--right) var(--bottom) var(--left);
+}
+html.m .modal .modal-box { max-width: 100%; max-height: 100%; overflow: auto; overscroll-behavior: contain; }
+html.m .modal-box > .row.r {
+  position: sticky; bottom: -12px; z-index: 2; margin: 10px -12px -12px;
+  padding: 8px 12px; background: var(--card); border-top: 1px solid var(--line);
+}
+html.m .modal-box { scroll-padding-bottom: 60px; }
+html.m .modal-box > .row.r .btn { min-height: 40px; }
+/* Поля таблицы растягиваются по ширине, флажки сохраняют квадратную форму. */
+html.m .grid td input[type=checkbox], html.m .modal-box input:is([type=checkbox], [type=radio]) {
+  width: 20px !important; height: 20px; flex: none;
+}
+html.m .pr-apl { min-height: 36px; }
+@media (max-width: 700px) {
+  html.m .top .top-in { gap: 2px 8px; padding: 4px 10px 0; }
+  html.m .top .tabs { gap: 2px; }
+  html.m .card { padding: 12px; }
+
+  html.m .pl-item { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; padding: 10px; }
+  html.m .pl-v { font-size: 17px; }
+  html.m #prodTable tr[data-mk]:not(.m-open) > td.full { min-width: 0; }
+  html.m #prodTable .qty-sub { white-space: normal; }
+  html.m .actionbar-in { padding-inline: 10px; gap: 6px; }
+  html.m .actionbar .btn { max-width: 47%; padding-inline: 8px; }
+  html.m .summary .k { flex: 0 0 auto; }
+  html.m .summary { overflow-x: auto; }
+  html.m .modal-box .bx-new .row { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+  html.m .bx-new .bx-pick { grid-column: 1 / -1; min-width: 0; width: 100%; }
+  html.m .bx-new .bx-sku { width: 100% !important; }
+  html.m .modal-box #nsCl { flex: 1; min-width: 0 !important; }
+  html.m .modal-box #nsNoSlot { flex: none; }
+  html.m #sDropFind { flex: none; padding-inline: 16px; }
+  html.m #reprint .row select { flex: 1; }
+  html.m #tab-settings .fld:has(#dmRecDays, #dmMinUnits) { margin-top: 12px; }
+}
+@media (min-width: 600px) {
+  html.m .summary .k:nth-child(4) { display: flex; }
+  html.m #tab-new .form3, html.m .form2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  html.m #tab-new .form3 > :first-child { grid-column: 1 / -1; }
+}
+@media (min-width: 600px) and (max-width: 820px) {
+  html.m .top .top-in { flex-wrap: nowrap; height: auto; padding: 0 8px; }
+  html.m .top .tabs { width: auto; order: 0; gap: 6px; }
+  html.m .top .tabs button { padding-inline: 4px; }
+  html.m .tab-long { display: none; }
+  html.m .tab-short { display: inline; }
+}
+@media (max-height: 450px) {
+  html.m .top { position: static; }
+  html.m .modal-box > .row.r { position: static; }
+  html.m .job-box { bottom: calc(56px + var(--bottom)); }
+  html.m .toast { bottom: calc(56px + var(--bottom)); max-height: 35dvh; overflow-y: auto; }
+}
+
+html.m .m-row-btn, html.m .bx .bx-del { background: var(--bg); white-space: nowrap; color: var(--ink2); border-radius: 8px; }
+html.m .bx .bx-del, html.m .dots-btn, html.m [data-predit] { min-width: 36px; min-height: 36px; }
+html.m .bx .bx-add, html.m .bx .bx-rm, html.m details.m-more > summary { min-height: 36px; }
+html.m .bx-s + .bx-s { border-top: 1px solid var(--line); padding-top: 10px; }
+html.m .bx-r { display: grid; grid-template-columns: minmax(0,1fr) auto minmax(0,1fr) auto 36px; gap: 6px; }
+html.m .bx-r input { width: 100%; min-width: 0; min-height: 36px; }
+html.m #tsAuto { width: 100%; }
+html.m .tsrange { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); }
+html.m .tsrange input { width: 100%; min-width: 0; min-height: 38px; padding-inline: 6px; }
+html.m #tsSeg { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); width: 100%; margin-bottom: 0; }
+html.m #tsSeg label:first-child { grid-column: 1 / -1; }
+html.m #tsSeg span { display: grid; place-items: center; text-align: center; min-height: 36px; height: 100%; padding-inline: 4px; }
+html.m .pr-set:has(#prEnd) > .fld { width: 100%; }
+html.m .pr-set .row:has(#prEnd) { display: grid; grid-template-columns: minmax(200px, 1fr) repeat(4, minmax(0, 1fr)); gap: 6px; margin: 0; }
+html.m .pr-set #prEnd { width: 100%; min-width: 0; }
+html.m .pr-set [data-prh] { background: var(--bg); padding-inline: 4px; }
+html.m .pl-sort button { white-space: normal; min-height: 38px; }
+html.m .pr-grid .pr-act { align-self: end; }
+html.m .m-fold > .card-h h2 { display: flex; align-items: center; justify-content: space-between; }
+@media (max-width: 700px) {
+  html.m .pr-set .row:has(#prEnd) { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  html.m .pr-set #prEnd { grid-column: 1 / -1; }
+  html.m #tab-new .card-h .actions:has(#addProd) { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); }
+  html.m #tab-new .card-h .actions:has(#addProd) > * { padding-inline: 2px; }
+  html.m :is(#findSku, #nbRecalc) { grid-column: span 2; }
+  html.m .bhead .actions { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); }
+  html.m :is(#pasteBox, #mxBox) .row { display: grid; width: 100%; grid-template-columns: repeat(2, minmax(0,1fr)); }
+  html.m #mxClose { grid-column: 1 / -1; }
+  html.m #pasteText { font-family: inherit; }
+  html.m .ships td.oz { flex-basis: 100%; color: var(--muted); }
+  html.m .ships td.ttl { flex-basis: 100%; }
+  html.m #batchView .meta { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  html.m #batchView .meta .k:nth-child(2) { grid-column: 1 / -1; grid-row: 1; }
+}
+@media (max-width: 359px) {
+  html.m #tab-new .card-h .actions:has(#addProd) { grid-template-columns: repeat(2, minmax(0,1fr)); }
+  html.m .tsrange { grid-template-columns: minmax(0,1fr); }
+  html.m .actionbar .btn { max-width: 38%; }
+  html.m .summary { gap: 6px; }
+}
+@media (min-width: 600px) and (max-width: 700px) {
+  html.m #tab-prices .pr-kpi { grid-template-columns: repeat(3, minmax(0,1fr)); }
+  html.m #prodTable tbody { align-items: start; }
+  html.m #prodTable tr.m-open { grid-column: 1 / -1; }
+}
+html.m .pl-item .pl-c { align-self: start; }
+html.m .pr-grid [data-l="Темп → нужно"] { white-space: nowrap; }
+html.m .pr-grid [data-predit] { font-size: 17px; }
+html.m .pr-grid .m-row-btn { font-size: 13px; }
+html.m .modal-box .row:has(#plmDate) { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); }
+html.m .modal-box .row:has(#plmDate) .fld { max-width: none !important; }
+html.m .modal-box .row:has(#plmDate) select { width: 100%; }
+
+@media (max-width: 599px) { html.m #tab-settings .form2 > span:empty { display: none; } }
+
+html.m .modal-box .choice .btn { min-height: 44px; padding: 10px 12px; }
+html.m .modal-box label:has(#nsNoSlot) { min-height: 36px; }
+html.m .modal-box label:has(#nsNoSlot:checked) + .ns-slot { display: none; }
+html.m .modal-box .ns-slot { margin: 0 0 8px; }
+html.m .modal-box .bx:empty + .bx-new { margin-top: 12px; }
