@@ -571,13 +571,14 @@ def returns_share(prod, rules):
 
 def load_prices(c, shop, sku, since, until):
     """Цена для покупателя по дням, ₽ за шт: медиана «оплачено покупателем» (hist_posting_item.customer_price)
-    по заказам дня, с отменами; дня без неё — средняя цена покупателя из витрины mart_daily_sku. {дата: ₽}."""
+    по заказам дня, с отменами (заказы за 1 ₽ — баллами — цены не показывают); дня без неё — средняя цена покупателя
+    из витрины mart_daily_sku. {дата: ₽}."""
     out = {}
     if "customer_price" in _columns(c, "hist_posting_item"):
         per = {}
         for d, p, q in c.execute(
                 "SELECT date_msk, customer_price, SUM(quantity) FROM hist_posting_item WHERE shop = ? AND sku = ? "
-                "AND scheme = 'FBO' AND date_msk >= ? AND date_msk <= ? AND customer_price > 0 GROUP BY 1, 2",
+                "AND scheme = 'FBO' AND date_msk >= ? AND date_msk <= ? AND customer_price > 1 GROUP BY 1, 2",
                 (shop, int(sku), since, until)):
             per.setdefault(d, []).append((float(p), float(q or 0)))
         for d, lst in per.items():
@@ -597,13 +598,42 @@ def load_prices(c, shop, sku, since, until):
     if col:
         for d, p in c.execute(f"SELECT date_msk, {col} FROM mart_daily_sku WHERE shop = ? AND sku = ? "
                               f"AND date_msk >= ? AND date_msk <= ? AND {col} > 0", (shop, int(sku), since, until)):
-            out.setdefault(d, float(p))
+            if p > 1:
+                out.setdefault(d, float(p))
     return out
 
 
-def price_weights(prices, orders, rules):
+def load_seller_prices(c, shop, sku, since, until):
+    """Цена продавца на конец дня из витрины mart_daily_sku — есть и у дней без заказов. {дата: ₽}; витрины нет — {}."""
+    if not _columns(c, "mart_daily_sku") >= {"shop", "sku", "date_msk", "price_eod"}:
+        return {}
+    return {d: float(p) for d, p in c.execute(
+        "SELECT date_msk, price_eod FROM mart_daily_sku WHERE shop = ? AND sku = ? AND date_msk >= ? AND date_msk <= ? "
+        "AND price_eod > 0", (shop, int(sku), since, until))}
+
+
+def real_start(start, first_sale, seller, rules):
+    """Начало продаж без дней, когда товар уже лежал на складе, но стоял по цене-заглушке: до первого заказа цена
+    продавца была выше цены дня первого заказа больше чем на promo_drop_pct %. → (дата, цена-заглушка или None)."""
+    p0 = (seller or {}).get(first_sale)
+    if not start or not first_sale or not p0:
+        return start, None
+    high = [d for d in seller if start <= d < first_sale
+            and p0 <= seller[d] * (1 - float(rules["promo_drop_pct"]) / 100)]
+    if not high:
+        return start, None
+    last = max(high)
+    return (date.fromisoformat(last) + timedelta(days=1)).isoformat(), seller[last]
+
+
+SHORT_BAND_K = 1.5          # дней с новой ценой мало: коридор шире — медиана дня по 2–5 заказам прыгает
+
+
+def price_weights(prices, orders, rules, seller=None):
     """Вес дней по цене для покупателя: текущая — цена последнего дня с заказами; дни, где «платит» отличается
-    больше чем на price_band_pct %, — × price_off_weight. В коридоре меньше 7 дней — без веса, с пометкой.
+    больше чем на price_band_pct %, — × price_off_weight. В коридоре меньше 7 дней — без веса, с пометкой; но если
+    история короткая и дней с новой ценой в ней не меньше, чем со старой (и не меньше 3), — с весом, коридор × 1,5.
+    seller {дата: цена продавца} — для дней без заказов: была выше нынешней больше коридора — тот же вес.
     Возвращает ({дата: множитель}, сводка) или ({}, None), если цен нет."""
     sold = {d for d, *_r, q in orders if float(q or 0) > 0}
     days = sorted(d for d in prices if d in sold)
@@ -614,14 +644,23 @@ def price_weights(prices, orders, rules):
     off = [d for d in days if abs(prices[d] / now - 1) > band + 1e-9]
     info = {"now": round(now), "day": days[-1], "band_pct": rules["price_band_pct"],
             "weight": float(rules["price_off_weight"]), "in_band": len(days) - len(off), "off": len(off)}
-    if not off:
-        return {}, info
-    if len(days) - len(off) < 7:
-        avg = sum(prices[d] for d in days) / len(days)
-        info.update(applied=False, change_pct=round((now / avg - 1) * 100))
+    if off and len(days) - len(off) < 7:
+        band *= SHORT_BAND_K
+        wide = [d for d in days if abs(prices[d] / now - 1) > band + 1e-9]
+        n_in = len(days) - len(wide)
+        if n_in < 3 or n_in < len(wide):
+            avg = sum(prices[d] for d in days) / len(days)
+            info.update(applied=False, change_pct=round((now / avg - 1) * 100))
+            return {}, info
+        off = wide
+        info.update(short=True, band_pct=round(band * 100), in_band=n_in, off=len(off))
+    # дни без заказов: цена покупателя неизвестна — по цене продавца (только выше нынешней: ноль продаж по высокой цене)
+    s_now = (seller or {}).get(days[-1])
+    idle = [d for d, p in (seller or {}).items() if d not in sold and s_now and p / s_now - 1 > band + 1e-9]
+    if not off and not idle:
         return {}, info
     info["applied"] = True
-    return {d: float(rules["price_off_weight"]) for d in off}, info
+    return {d: float(rules["price_off_weight"]) for d in off + idle}, info
 
 
 def excluded(rules, sku, day):
@@ -1034,26 +1073,31 @@ def _num(v):
 
 
 def plan_sku(prod, clusters, rules, orders, daily_stock, stock_rows, today, warnings, skip=(), by_cluster=None,
-             prices=None, est=None, inflows=None, undated=None, stock_state_=None, sku_last=None, shop_last=None):
+             prices=None, est=None, inflows=None, undated=None, stock_state_=None, sku_last=None, shop_last=None,
+             seller=None):
     """Расчёт одного товара. prod: {sku, qty, box_size, multiple, name, full_name, returns_factor}.
     skip — id кластеров, куда не везём; prices {дата: цена для покупателя}; est — оценка надбавки кластеров;
     inflows — свои заявки с датой [{cluster_id, date, qty, stage, number}] (load_inflows); undated — допущение о
-    «в пути» без даты (now / never, иначе rules["undated_transit"]); stock_state_ — ok / stale / none (stock_state)."""
+    «в пути» без даты (now / never, иначе rules["undated_transit"]); stock_state_ — ok / stale / none (stock_state);
+    seller {дата: цена продавца} — load_seller_prices."""
     sku, qty = str(prod["sku"]), int(prod.get("qty") or 0)
     label = prod.get("name") or sku
     # начало продаж: раньше первого заказа и первого дня с остатком товара ещё не было — эти дни не нули
     sold = sorted(d for d, *_r, q in orders if float(q or 0) > 0)
     had = sorted(d for d, v in (daily_stock or {}).items() if (v or 0) > 0)
     start = min(sold[:1] + had[:1]) if sold or had else None
+    start, stub = real_start(start, sold[0] if sold else None, seller, rules)
     W = int(rules["demand_window_days"])
     first_day = (today - timedelta(days=W)).isoformat()
     before = start if start and start > first_day else None
     if before:
-        warnings.append(f"{label}: в продаже с {'.'.join(reversed(before.split('-')))} — дни до этого не учитывались")
+        warnings.append(f"{label}: в продаже с {'.'.join(reversed(before.split('-')))} — дни до этого не учитывались"
+                        + (f" (стояла цена {round(stub):,} ₽)".replace(",", " ") if stub else ""))
     # цена для покупателя: не для товаров партиями (карты памяти, флешки)
     mult, pinfo = {}, None
     if prices and not is_batch_kind(prod.get("full_name") or prod.get("name") or ""):
-        mult, pinfo = price_weights({d: v for d, v in prices.items() if not before or d >= before}, orders, rules)
+        mult, pinfo = price_weights({d: v for d, v in prices.items() if not before or d >= before}, orders, rules,
+                                    {d: v for d, v in (seller or {}).items() if not before or d >= before})
         if pinfo and pinfo.get("applied") is False:
             warnings.append(f"{label}: цена для покупателя недавно менялась на {pinfo['change_pct']:+d}% "
                             f"(сейчас {pinfo['now']:,} ₽, с такой ценой {pinfo['in_band']} дн.) — спрос по старой "
@@ -1308,7 +1352,8 @@ def plan(profile, products, clusters, rules=None, today=None, path=None, skip=No
             state = stock_state(last, shop_last)
             res = plan_sku(p, clusters, rules, orders, daily, stock, today, w, skip | set(blocked), by_cl,
                            prices, est, inflows=(inflows or {}).get(str(p["sku"])), undated=undated or None,
-                           stock_state_=state, sku_last=last, shop_last=shop_last)
+                           stock_state_=state, sku_last=last, shop_last=shop_last,
+                           seller=load_seller_prices(c, shop, p["sku"], since, until))
             res["stock_date"] = last
             res["warnings"] = w
             warnings += w
