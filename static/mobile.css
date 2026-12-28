@@ -2,7 +2,7 @@
    951×620 — раскрытый в альбомной. Правила с html.m действуют там же, где mobile.js. */
 html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }   /* Safari на большом экране Duo сам увеличивал текст */
 
-.m-q, .m-row-btn, .m-more-td { display: none; }
+.m-q, .m-row-btn, .m-more-td, .matrix .cls, .matrix tr.m-act, .p-lbl { display: none; }
 details.m-more > summary { display: none; }
 
 html.m .m-hint:not(.on) { display: none !important; }
@@ -26,23 +26,123 @@ html.m .m-fold.m-open > .card-h h2::after { content: " ⌄"; }
 html.m .pr-grid tr:not(.m-open) :is(span, div).pr-x { display: none !important; }
 @media (max-width: 700px) { html.m .pr-grid tr:not(.m-open) td.pr-x { display: none !important; } }
 
+/* без пояснений и предупреждающих плашек: всё это есть на компьютере */
+html.m .m-q, html.m .m-hint:not(.on), html.m .card-h p.sub:not(#aboutSub):not(:has(#draftNote:not(:empty))),
+html.m #demoNote, html.m #distWarn { display: none !important; }
+
 @media (max-width: 700px) {
   /* новая поставка: товар — название и «Закуплено», остальное по «Ещё» */
   #prodTable tr[data-mk]:not(.m-open) > td:nth-child(1),
   #prodTable tr[data-mk]:not(.m-open) > td:nth-child(3),
   #prodTable tr[data-mk]:not(.m-open) > td:nth-child(4),
   #prodTable tr[data-mk]:not(.m-open) > td:nth-child(5) { display: none; }
-  #prodTable tr { gap: 8px 10px; padding: 10px; margin-bottom: 8px; }
-  #prodTable tr[data-mk] > td.full { order: -1; padding-right: 30px !important; font-weight: 600; font-size: 14px; }
-  #prodTable tr[data-mk]:not(.m-open) > td:nth-child(6) { flex: 1 1 60%; }
-  #prodTable td.m-more-td { display: block; align-self: flex-start; margin-left: auto; padding-top: 18px !important; }
+  /* товар — одна строка: имя, «Закуплено», ⋯, × */
+  #prodTable tr { gap: 8px; padding: 6px 8px; margin-bottom: 6px; }
+  #prodTable tr[data-mk]:not(.m-open) { flex-wrap: nowrap; align-items: center; padding-right: 34px; }
+  #prodTable tr[data-mk]:not(.m-open) > td.full { order: -1; flex: 1 1 0; font-weight: 600; font-size: 14px; }
+  #prodTable tr[data-mk]:not(.m-open) .p-full { display: none; }
+  #prodTable tr[data-mk]:not(.m-open) .p-lbl { display: inline; }
+  #prodTable tr[data-mk]:not(.m-open) > td:nth-child(6) { flex: 0 0 116px; }
+  #prodTable tr[data-mk]:not(.m-open) > td:nth-child(6)::before { display: none; }
+  #prodTable tr[data-mk]:not(.m-open) .qty-sub > div:has(.p-rec) { display: none; }
+  #prodTable tr[data-mk] > td.full { padding-right: 0 !important; }
+  #prodTable tr[data-mk].m-open > td.full { order: -1; flex-basis: 100%; padding-right: 30px !important; }
+  #prodTable td input { padding: 5px 8px; }
+  #prodTable td.m-more-td { display: block; flex: none; margin-left: auto; }
+  #prodTable tr[data-mk] .m-row-btn { padding: 6px 9px; font-size: 12px; }
+  #prodTable tr[data-mk] .x { top: 50%; transform: translateY(-50%); right: 0; }
+  #prodTable tr[data-mk].m-open .x { top: 4px; transform: none; }
   #prodTable tr:not([data-mk]) td.m-more-td { display: none; }
   #prodTable td.full:has(.pname:empty) { display: none; }
 
-  /* распределение: по четыре объёма в ряд вместо трёх */
-  .matrix tr { gap: 8px; padding: 10px; }
-  .matrix td[data-l] { flex: 1 1 calc(25% - 8px); min-width: 70px; max-width: calc(50% - 4px); }
-  .matrix td input, .matrix td input.share { padding: 8px 6px; }
+  /* распределение — настоящая таблица: кластер, доля, штуки, всего */
+  .scroll:has(#dist) { overflow-x: auto; }
+  #dist { display: table; width: 100%; border-collapse: collapse; }
+  #dist thead { display: table-header-group; }
+  #dist tbody { display: table-row-group; }
+  #dist tfoot { display: table-footer-group; }
+  #dist tr { display: table-row; border: 0; padding: 0; margin: 0; background: none; }
+  #dist th, #dist td { display: table-cell; width: auto; min-width: 0; padding: 0 1px !important; vertical-align: middle;
+                       text-align: right !important; border: 0; border-bottom: 1px solid var(--line) !important; border-radius: 0; }
+  #dist th { font-size: 10px; letter-spacing: 0; text-transform: none; white-space: normal; line-height: 1.2; padding: 4px 1px !important; }
+  #dist td[data-l]::before { content: none; }
+  #dist td:empty { display: table-cell; }
+  #dist th:first-child, #dist td:first-child { text-align: left !important; position: sticky; left: 0; background: var(--card); z-index: 1; padding-left: 0 !important; }
+  #dist td.cl { max-width: none; font-size: 13px; padding-right: 2px !important; white-space: nowrap; }
+  #dist th:first-child { border-left: 0; }
+  #dist th:last-child, #dist td:last-child, #dist th:nth-last-child(2), #dist td.boxes, #dist .mv, #dist .cln, #dist .manual { display: none; }
+  #dist tfoot td:last-child, #dist tfoot td:nth-last-child(2) { display: none; }
+  #dist .cls { display: inline-block; max-width: 84px; overflow: hidden; text-overflow: ellipsis; vertical-align: middle;
+               border: 0; background: none; padding: 7px 0; font: inherit; font-weight: 500; color: var(--ink); text-align: left; }
+  #dist .cls.man { color: var(--warn); }
+  #dist .muted.small { display: none; }
+  #dist td input, #dist td input.share, #dist tfoot input { width: 100%; min-width: 29px; padding: 5px 0; text-align: right; border-color: transparent; background: transparent; }
+  #dist td input.share { max-width: 36px; padding-right: 2px; background: var(--field); border-color: var(--line); }
+  #dist td input.off { background: var(--warn-soft); }
+  #dist .tot { font-size: 13px; }
+  #dist tr.m-act { display: table-row; }
+  #dist tr.m-act td { text-align: left !important; position: static; padding: 4px 0 8px !important; white-space: nowrap; }
+  #dist tr.m-act td:last-child { display: table-cell; }
+  #dist tr.m-act .btn { margin-right: 4px; padding: 6px 10px; font-size: 13px; }
+  #dist tfoot td { padding: 6px 1px !important; font-size: 13px; font-weight: 600; text-transform: none; }
+  #dist tfoot td.lbl { font-size: 12px; text-transform: none; letter-spacing: 0; }
+  #dist.many th:nth-last-child(3), #dist.many td.tot, #dist.many tfoot td:nth-last-child(3) { display: none; }
+  #dist tr.f-buy, #dist tr.f-sum.f-ok, #dist tr.f-chk.f-ok { display: none; }
+
+  /* кнопки над таблицами — мелкие, в ряд */
+  #tab-new .m-cut { display: none; }
+  #tab-new .card:has(#dist) { padding-left: 6px; padding-right: 6px; }
+  #tab-new .card { padding: 10px; margin-bottom: 8px; }
+  #tab-new .card-h { gap: 6px; margin-bottom: 8px; }
+  #tab-new .card-h .actions { gap: 4px; }
+  #tab-new .card-h .actions > * { padding: 6px 8px; font-size: 13px; }
+  #tab-new .card-h .actions select { font-size: 16px; min-width: 0; }
+  #tab-new .step { width: 20px; height: 20px; font-size: 11px; }
+  #tab-new .card-h .actions > .ghost { padding-top: 2px; padding-bottom: 2px; }
+  #tab-new .opts { margin: 0; gap: 4px; }
+  #tab-new #editedNote { display: none; }
+  #tab-new #editedNote.hidden ~ #recalc { display: none; }
+  #tab-new .row { gap: 6px; margin-top: 8px; }
+  #tab-new .row select { font-size: 16px; padding-top: 5px; padding-bottom: 5px; }
+
+  /* грузоместа (свёрнуты) и отгрузка */
+  #groupList { gap: 6px; }
+  #groupList .gbox { padding: 6px 10px; }
+  #tab-new .modes { flex-direction: row; grid-template-columns: 1fr 1fr; gap: 6px; }
+  #tab-new .modes em { display: none; }
+  #tab-new .modes span { padding-top: 8px; padding-bottom: 8px; font-size: 13px; }
+  #tab-new .form3 { gap: 6px; }
+  #tab-new .tile { padding: 8px 10px; min-width: 0; }
+  #tab-new .form3 { grid-template-columns: minmax(0, 1fr); }
+  #tab-new .tile-h { margin-bottom: 4px; }
+  #dropoffChips .dchip { padding: 6px 10px; }
+  #dropoffChips .dchip span, #tsNoneHint, #tsManualHint, #tsAuto > .muted { display: none; }
+  #dropoffChange { padding: 4px 0; }
+  #passInfo { font-size: 12px; }
+
+  /* партия: поставка — две строки (кластер и статус; заявка, коробки, штуки, слот) */
+  .ships tr { gap: 2px 10px; padding: 7px 40px 7px 10px; margin-bottom: 5px; align-items: baseline; font-size: 13px; }
+  .ships td[data-l] { flex: 0 0 auto; }
+  .ships td[data-l]::before { content: none; }
+  .ships td[data-l="Коробок"]::after { content: " кор"; color: var(--muted); }
+  .ships td[data-l="Шт"]::after { content: " шт"; color: var(--muted); }
+  .ships td.ttl { padding-right: 0 !important; flex: 1 1 55%; font-size: 14px; }
+  .ships td.full:not(.ttl):not(.r) { flex-basis: 100%; }
+  .ships td.full:not(.ttl):not(.r):not(:has(.err-text, .warn-text)) { display: none; }
+  .ships td.r.full { position: absolute; top: 2px; right: 4px; }
+  .ships td.r.full:has(.row-acts) { position: static; flex-basis: 100%; }
+  .ships td.r.full .btn { padding: 4px 8px; }
+  #batchView .card { padding: 10px; margin-bottom: 8px; }
+  #batchView .card-h { gap: 6px; margin-bottom: 8px; }
+  #batchView .card-h .actions { gap: 4px; }
+  #batchView .card-h .actions .btn { padding: 6px 8px; font-size: 13px; }
+  #batchView .meta { gap: 6px 12px; font-size: 13px; }
+  .bitem { display: flex; flex-wrap: wrap; padding: 8px 12px; gap: 2px 10px; align-items: baseline; }
+  .bitem:not(.nc) > div:first-child { flex: 1 1 100%; }
+  .bitem:not(.nc) > div:nth-child(n+3) { display: flex; gap: 4px; align-items: baseline; }
+  .bitem:not(.nc) > div:nth-child(n+3) .t { font-weight: 500; font-size: 13px; }
+  .bitem:not(.nc) > div:nth-child(5) .m, .bitem:not(.nc) .arrow, .bitem:not(.nc) > div:empty { display: none; }
+  .bitem.nc { display: grid; }
 
   /* цены */
   #tab-prices .pr-set { gap: 8px; }
@@ -51,22 +151,33 @@ html.m .pr-grid tr:not(.m-open) :is(span, div).pr-x { display: none !important; 
   #tab-prices .pr-kpi .pl-k b { font-size: 16px; }
   #tab-prices .pr-kpi .pl-k span { font-size: 11px; }
   .pr-grid tr { gap: 8px 12px; padding: 10px; margin-bottom: 8px; }
+  .pr-grid tr { display: grid; grid-template-columns: .8fr 1.1fr 1.5fr 1.3fr; align-items: start; }
+  .pr-grid td.full, .pr-grid td.pr-act { grid-column: 1 / -1; }
+  .pr-grid td[data-l] { white-space: nowrap; }
+  .pr-grid td[data-l]::before { font-size: 10px; letter-spacing: 0; }
+  .pr-grid td[data-l] div { white-space: normal; font-size: 11px; }
+  .pr-grid td[data-l="Почему"] { white-space: normal; }
+  .pr-grid tr:not(.m-open) td.pr-act { padding-top: 0 !important; }
+  .pr-grid .m-row-btn { padding: 3px 9px; font-size: 12px; }
   .pr-grid td.pr-act { flex-basis: 100%; display: flex; justify-content: space-between; align-items: center; }
   [data-prh] { flex: 1; }
 
   /* нижняя панель ниже */
-  .actionbar-in { gap: 6px; padding: 6px 12px 8px; }
+  .actionbar-in { flex-direction: row; align-items: center; gap: 10px; padding: 6px 12px 8px; }
+  .actionbar .summary { flex: 1; min-width: 0; width: auto; justify-content: flex-start; }
+  .actionbar .btn { width: auto; flex: none; }
   .summary { flex-wrap: nowrap; gap: 8px; }
+  .summary .k:nth-child(4) { display: none; }
   .summary .k b { font-size: 14px; }
   .summary .k span { font-size: 10.5px; }
-  .actionbar .btn { padding-top: 9px; padding-bottom: 9px; }
-  main { padding-bottom: calc(120px + env(safe-area-inset-bottom)); }
+  .actionbar .btn { padding: 9px 12px; }
+  main { padding-bottom: calc(80px + env(safe-area-inset-bottom)); }
 }
 
 /* раскрытый Duo в портрете (669 px): карточки в две колонки, шрифт меньше */
 @media (min-width: 600px) and (max-width: 700px) {
   html.m, html.m body { font-size: 14px; }
-  #prodTable tbody, .matrix tbody, .pr-grid tbody { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; align-items: start; }
+  #prodTable tbody, .matrix:not(#dist) tbody, .pr-grid tbody { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; align-items: start; }
   #prodTable tbody tr, .matrix tbody tr, .pr-grid tbody tr { margin-bottom: 0; }
   #prodTable tr.empty { grid-column: 1 / -1; }
   .groups, .files-grid { grid-template-columns: 1fr 1fr; }
