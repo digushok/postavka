@@ -901,7 +901,8 @@ def plan_card(c, shop, sku, name, prod, clusters, rules, today, last, stale, war
     w = []
     est = None
     p = dict(prod or {}, sku=sku, qty=0, name=(prod or {}).get("short") or name or sku, full_name=name)
-    res = DM.plan_sku(p, clusters, rules, orders, daily, stock, today, w, set(), by_cl, prices, est)
+    res = DM.plan_sku(p, clusters, rules, orders, daily, stock, today, w, set(), by_cl, prices, est,
+                      seller=DM.load_seller_prices(c, shop, sku, since, until))
     rf = res["returns_factor"]
     rows = res["rows"]
     dem = sum(r["demand"] for r in rows.values())
@@ -994,7 +995,8 @@ def plan_card(c, shop, sku, name, prod, clusters, rules, today, last, stale, war
             if end < arr:
                 warnings.append(f"{x['name']}: кончится {_dm(end)}, заявка {got[0].get('number') or ''} приедет "
                                 f"{_dm(arr)} — разрыв {_days_between(end, arr)} дн.".replace("  ", " "))
-    need30 = sum(max(0.0, r["demand"] * 30 - r["arrival"]) for r in rows.values() if r["demand"] > 0)
+    skip = DM.blocked_clusters(rules, clusters, today)   # куда не возим — туда и не закупаем (как «По спросу»)
+    need30 = sum(max(0.0, r["demand"] * 30 - r["arrival"]) for k, r in rows.items() if r["demand"] > 0 and k not in skip)
     step = DM.buy_step(p, rules)
     hist = sorted((d, v) for d, v in daily.items())[-30:]
     return {
