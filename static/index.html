@@ -41,12 +41,12 @@
     <div id="keyNote" class="banner warn hidden">Чтобы начать, укажите Client-Id и API-ключ во вкладке «Настройки».</div>
 
     <div class="card">
-      <div class="card-h"><span class="step">1</span><div><h2>Товары закупки</h2><p class="sub">SKU Ozon (или артикул продавца) и сколько штук закуплено<span id="draftNote"></span></p></div>
+      <div class="card-h"><span class="step">1</span><div><h2>Товары закупки</h2><p class="sub"><span id="draftNote"></span></p></div>
         <div class="actions"><button class="btn soft hidden" id="findSku" title="Карточки новой партии созданы — привязать их SKU к объёмам черновика (группа SKU «Статистики Ozon» или поиск в Озоне)">Привязать SKU</button><button class="btn soft hidden" id="nbRecalc" title="Пересчитать новую партию на сегодня: свежие продажи и образцы — показать разницу с черновиком, применить только по подтверждению">Пересчитать на сегодня</button><button class="btn soft" id="draftsBtn" title="Черновики на сервере: открыть, сохранить, начать новый">Черновики</button><button class="btn soft" id="mxBtn" title="Загрузить готовую таблицу: кластеры × SKU × количество. Можно просто перетащить файл на окно программы">Импорт<span class="m-cut"> таблицы</span></button><button class="btn soft" id="pasteBtn">Вставить<span class="m-cut"> из Excel</span></button><button class="btn soft" id="addProd">+ Товар</button></div>
       </div>
       <div id="mxBox" class="paste hidden">
         <div class="mx-row">
-          <div class="muted small">Готовая таблица Excel: строки — кластеры, столбцы — SKU, в ячейках — сколько штук в кластер. Заполнит товары и распределение целиком. Файл можно просто перетащить на окно программы.</div>
+          <div class="muted small expl">Строки — кластеры, столбцы — SKU, в ячейках — штуки.</div>
           <div class="row"><button class="btn primary sm" id="mxPick">Выбрать файл…</button><button class="btn soft sm" id="mxTpl">Скачать шаблон</button><button class="btn ghost sm" id="mxClose">Закрыть</button></div>
         </div>
         <input type="file" id="mxFile" accept=".xlsx,.csv,.txt,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv" class="hidden">
@@ -62,7 +62,7 @@
     </div>
 
     <div class="card">
-      <div class="card-h"><span class="step">2</span><div><h2>Распределение по кластерам</h2><p class="sub" id="distSub">Доли и количество — всё можно менять прямо в таблице</p></div>
+      <div class="card-h"><span class="step">2</span><div><h2>Распределение по кластерам</h2></div>
         <div class="actions">
           <button class="btn soft" id="calcDemand" title="Распределить по спросу и остаткам из «Статистики Ozon»">По спросу</button>
           <button class="btn soft" id="calcNew" title="Новая партия: сколько закупить и куда отправить — по прошлым партиям из «Статистики Ozon»">Новая партия</button>
@@ -87,15 +87,15 @@
     </div>
 
     <div class="card" id="boxCard">
-      <div class="card-h"><span class="step">3</span><div><h2>Грузоместа</h2><p class="sub" id="boxTotal">Одинаковые коробки — один файл этикеток</p></div></div>
+      <div class="card-h"><span class="step">3</span><div><h2>Грузоместа</h2><p class="sub" id="boxTotal"></p></div></div>
       <div id="groupList" class="groups"></div>
     </div>
 
     <div class="card">
-      <div class="card-h"><span class="step">4</span><div><h2>Отгрузка</h2><p class="sub">Как оформить заявки, точка, таймслот и пропуск</p></div></div>
+      <div class="card-h"><span class="step">4</span><div><h2>Отгрузка</h2></div></div>
       <div class="modes" id="modeSeg">
-        <label><input type="radio" name="multi" value="0"><span><b>Отдельно на каждый город</b><em>Своя заявка на каждый город. Слоты обычно ближе.</em></span></label>
-        <label><input type="radio" name="multi" value="1"><span><b>Одна заявка на все города</b><em>Как «отгрузить в общей точке»: один таймслот, один пропуск, один номер заявки. Слоты обычно позже.</em></span></label>
+        <label><input type="radio" name="multi" value="0"><span><b>Отдельно на каждый город</b><em>Слоты обычно ближе</em></span></label>
+        <label><input type="radio" name="multi" value="1"><span><b>Одна заявка на все города</b><em>Один слот и пропуск, слоты позже</em></span></label>
       </div>
       <div class="form3">
         <div class="tile">
@@ -114,11 +114,11 @@
             <label><input type="radio" name="tsmode" value="manual"><span>Выберу из списка</span></label>
             <label><input type="radio" name="tsmode" value="none"><span>Без таймслота</span></label>
           </div>
-          <div id="tsNoneHint" class="muted small">Заявки создаются сразу без таймслота — как «Создать без таймслота» в кабинете. Слоты у Озона не запрашиваются; таймслот выберете потом в кабинете Озона.</div>
-          <div id="tsManualHint" class="muted small">После создания черновиков покажем свободные слоты — выберете один для всех городов. У кого его нет, возьмём ближайший.</div>
+          <div id="tsNoneHint" class="muted small">Таймслот выберете потом в кабинете Озона.</div>
+          <div id="tsManualHint" class="muted small">Свободные слоты покажем после черновиков.</div>
           <div id="tsAuto">
             <div class="row tsrange"><input type="date" id="tsD1"><input type="time" id="tsT1"></div>
-            <div class="muted small">Каждому городу — свободный слот в этот день, ближайший по времени. Если в этот день у города слотов нет — ближайший день.</div>
+            <div class="muted small expl">Нет слота в этот день — возьмём ближайший.</div>
           </div>
         </div>
         <div class="tile">
@@ -146,7 +146,7 @@
   <!-- ======================= ПЛАНИРОВАНИЕ ======================= -->
   <section id="tab-plan" class="tab hidden">
     <div class="card">
-      <div class="card-h"><div><h2>Планирование</h2><p class="sub">Что отправить и когда — по данным «Статистики Ozon». Нажмите на строку — график, все кластеры и ручной ввод следующей поставки</p></div>
+      <div class="card-h"><div><h2>Планирование</h2></div>
         <div class="actions"><span class="pl-sort" id="plSort" title="Порядок строк"><button type="button" data-plsort="urgent">По срочности</button><button type="button" data-plsort="sales">По продажам</button><button type="button" data-plsort="profit">По прибыли</button></span><button class="btn soft" id="plRefresh" title="Посчитать заново сейчас (сам считает каждый час)">↻ Пересчитать</button></div></div>
       <div id="plStatus" style="margin:0 0 8px"></div>
       <div id="plInfo" class="muted small"></div>
@@ -163,13 +163,13 @@
   <!-- ======================= ЦЕНЫ ======================= -->
   <section id="tab-prices" class="tab hidden">
     <div class="card">
-      <div class="card-h"><div><h2>Цены</h2><p class="sub">Какие цены поставить, чтобы остаток партии или товара разошёлся к нужной дате. Сама программа цены не меняет: только по кнопке «Применить цены» и после подтверждения</p></div>
+      <div class="card-h"><div><h2>Цены</h2></div>
         <div class="actions"><select id="prSel" class="pill-select" title="Партия"></select><button class="btn soft" id="prFresh" title="«Статистика Ozon» соберёт свежие заказы, остатки и цены, затем расчёт">↻ Обновить данные</button></div></div>
       <div id="prInfo"></div>
       <div id="prHead"></div>
     </div>
     <div class="card hidden" id="prCard">
-      <div class="card-h"><div><h2>Было → станет</h2><p class="sub">Нажмите ⚙ в строке, чтобы закрепить цену, сдвинуть дату или вписать себестоимость</p></div></div>
+      <div class="card-h"><div><h2>Было → станет</h2></div></div>
       <div id="prTable"></div>
     </div>
     <div class="card hidden" id="prMore"></div>
@@ -179,7 +179,7 @@
   <section id="tab-settings" class="tab hidden">
     <div class="settings">
       <div class="card">
-        <div class="card-h"><div><h2>Магазин</h2><p class="sub">Ключ берётся в кабинете Ozon: Настройки → Seller API. Какие роли выбрать — ниже, «Как получить ключ»</p></div></div>
+        <div class="card-h"><div><h2>Магазин</h2></div></div>
         <div class="form2">
           <label class="fld">Название<input id="sName"></label>
           <label class="fld">Client-Id<input id="sClient" autocomplete="off"></label>
@@ -205,7 +205,7 @@
       </div>
 
       <div class="card">
-        <div class="card-h"><div><h2>Точки отгрузки</h2><p class="sub">Избранные точки выбираются в новой поставке одним нажатием. Основная подставляется сама.</p></div></div>
+        <div class="card-h"><div><h2>Точки отгрузки</h2></div></div>
         <div id="sDropoffs" class="shops"></div>
         <div id="sPending"></div>
         <div class="row"><input id="sDropQ" class="grow" placeholder="Добавить точку: название или адрес, например «Хоругвино»"><button class="btn soft" id="sDropFind">Найти</button></div>
@@ -235,14 +235,14 @@
       </div>
 
       <div class="card">
-        <div class="card-h"><div><h2>Товары</h2><p class="sub">Запоминаются сами, когда вы вводите их в новой поставке. Наведите на заголовок — подсказка</p></div>
+        <div class="card-h"><div><h2>Товары</h2></div>
           <div class="actions"><input id="spFind" class="hidden" type="search" placeholder="Найти: SKU, артикул, название" style="width:240px"></div></div>
         <table class="grid" id="sProducts"></table>
         <div class="row" style="margin-top:10px"><input id="spPlanSku" placeholder="SKU товара" style="max-width:200px" inputmode="numeric"><button class="btn soft" id="spPlanAdd" title="Добавить товар в список и отметить «В планировании»">+ В планирование</button></div>
       </div>
 
       <div class="card hidden" id="tgCard">
-        <div class="card-h"><div><h2>Telegram-бот</h2><p class="sub">Присылает рост расхода на рекламу и утреннюю сводку по всем магазинам: что сделать, когда кончатся партии и каждый объём, основные товары</p></div></div>
+        <div class="card-h"><div><h2>Telegram-бот</h2><p class="sub">Расход на рекламу и утренняя сводка</p></div></div>
         <div id="tgState" class="muted" style="margin-bottom:10px"></div>
         <div class="form2">
           <label class="fld">Токен бота<input id="tgToken" type="password" autocomplete="new-password"></label>
@@ -251,7 +251,7 @@
           <label class="switch"><input type="checkbox" id="tgSum"><span class="sw"></span>Утренняя сводка</label>
         </div>
         <details class="changes" id="tgNet"><summary>Если сервер не видит Telegram</summary>
-          <p class="muted small">Заполните что-то одно. Посредник видит токен и сообщения, поэтому берите только свой.</p>
+          <p class="muted small">Заполните одно. Посредник видит токен — берите только свой.</p>
           <div class="form2">
             <label class="fld">HTTP-прокси<input id="tgProxy" placeholder="http://логин:пароль@адрес:порт" autocomplete="off"></label>
             <label class="fld">Адрес посредника вместо api.telegram.org<input id="tgApi" placeholder="https://…" autocomplete="off"></label>
@@ -277,7 +277,7 @@
       </div>
 
       <div class="card">
-        <div class="card-h"><div><h2>Данные программы</h2><p class="sub">Ключи, настройки, товары и партии хранятся в постоянной папке и не пропадают при замене .exe</p></div></div>
+        <div class="card-h"><div><h2>Данные программы</h2></div></div>
         <div class="dropoff big"><span class="muted" id="dataDir"></span></div>
         <div class="row">
           <button class="btn soft" id="dExport">Сохранить копию настроек</button>
@@ -287,11 +287,11 @@
           <input type="file" id="dFile" accept=".json,application/json" class="hidden">
         </div>
         <div id="dFound" class="list"></div>
-        <p class="muted small">Копия настроек содержит API-ключи — храните файл в надёжном месте. По нему же можно перенести программу на другой компьютер.</p>
+        <p class="muted small">В копии настроек есть API-ключи — храните надёжно.</p>
       </div>
 
       <div class="card">
-        <div class="card-h"><div><h2>Расчёт по спросу</h2><p class="sub">Кнопка «По спросу» в новой поставке берёт заказы и остатки из программы «Статистика Ozon». Здесь — откуда брать данные и правила расчёта</p></div></div>
+        <div class="card-h"><div><h2>Расчёт по спросу</h2></div></div>
         <div id="dmStatus"></div>
         <div class="form2">
           <label class="fld">База «Статистики Ozon» (ozon.db)<input id="dmPath" placeholder="/ozon_data/ozon.db"></label>
@@ -300,17 +300,17 @@
         <div class="row"><button class="btn soft" id="dmSaveSrc">Сохранить</button></div>
         <h3 style="margin:16px 0 6px">Закупка и кластеры</h3>
         <label class="fld" style="max-width:340px">Кратность закупки, шт<input id="dmStep" type="number" min="1" step="1"></label>
-        <p class="muted small" style="margin:4px 0 8px">«Новая партия» округляет количество каждого объёма до кратного этому числу (флешки и карты памяти продаются по 10 шт — впишите 10). У товаров, которые в «Товарах» отмечены «Кратно» коробке, — кратно коробке.</p>
+        <p class="muted small expl" style="margin:4px 0 8px">Для «Кратно» — по коробке.</p>
         <label class="fld" style="max-width:340px">Рекомендованное количество — на сколько дней<input id="dmRecDays" type="number" min="1" max="365" step="1"></label>
-        <p class="muted small" style="margin:4px 0 8px">Когда в новой поставке вписываете SKU, под «Закуплено» появляется, сколько купить, чтобы после прихода поставки в каждом кластере хватило на столько дней (как «По спросу» на N дней). Нажмите на число — оно встанет в «Закуплено». Для каждой категории можно своё число дней, пусто — как выше.</p>
+        <p class="muted small expl" style="margin:4px 0 8px">Пусто у категории — как выше.</p>
         <div id="dmRecCats" class="form2" style="margin-bottom:8px"></div>
         <label class="fld" style="max-width:340px">Меньше скольких штук товара в кластер не отправлять<input id="dmMinUnits" type="number" min="0" step="1"></label>
-        <p class="muted small" style="margin:4px 0 8px">0 — отправлять любое количество. Если кластеру выходит меньше, его штуки уходят в остальные кластеры.</p>
-        <div class="fld">Не возить в кластеры <span class="muted small">— отмеченные убираются из каждого расчёта «По спросу» и «Новая партия»; снимите галочку, чтобы снова возить</span></div>
+        <p class="muted small expl" style="margin:4px 0 8px">0 — любое количество.</p>
+        <div class="fld">Не возить в кластеры </div>
         <div id="dmSkip" class="dm-skip"></div>
         <div class="row"><button class="btn soft" id="dmSaveCl">Сохранить</button></div>
         <details class="changes"><summary>Правила расчёта</summary>
-          <p class="muted small">Меняйте числа и названия кластеров. Названия правил не трогайте. Подсказки — ниже.</p>
+          <p class="muted small">Названия правил не меняйте.</p>
           <textarea id="dmRules" rows="18" spellcheck="false" style="width:100%;font:12.5px/1.45 ui-monospace,monospace"></textarea>
           <div class="row"><input id="dmWhy" class="grow" placeholder="Почему меняете (попадёт в журнал правил)"><button class="btn primary" id="dmSaveRules">Сохранить правила</button><button class="btn ghost" id="dmReset">Как по умолчанию</button></div>
           <div id="dmHelp" class="muted small"></div>
@@ -319,7 +319,7 @@
       </div>
 
       <div class="card">
-        <div class="card-h"><div><h2>Планирование</h2><p class="sub">Вкладка «Планирование»: когда кончится товар, когда отправлять следующую поставку. Срок доставки — «lead_time_days» в правилах расчёта</p></div></div>
+        <div class="card-h"><div><h2>Планирование</h2></div></div>
         <div class="form2">
           <label class="fld">Запас дней в «Отправить до»<input id="plB" type="number" min="0" step="1"></label>
           <label class="fld">Жёлтый статус — за сколько дней до «Отправить до»<input id="plW" type="number" min="0" step="1"></label>
@@ -329,15 +329,15 @@
           <label class="fld">Только товары, принятые на склад Озона за последние, календарных месяцев<input id="plSM" type="number" min="1" step="1"></label>
           <label class="fld">Партия приехала, когда в продаже столько % её штук (срок доставки)<input id="plAP" type="number" min="1" max="100" step="1"></label>
         </div>
-        <p class="muted small" style="margin:4px 0 8px">«Отправить до» = день, когда товар кончится, − срок доставки − запас дней. Срок доставки — по своим поставкам за 60 дней: от «принято на точке отгрузки» до появления в продаже (без 11.11–30.11); у карт и флешек — среднее по всем магазинам. Красный — уже поздно или следующая поставка приедет после того, как кончится текущая; жёлтый — до «Отправить до» осталось не больше указанного.</p>
+        <p class="muted small expl" style="margin:4px 0 8px">Красный — уже поздно, жёлтый — скоро «Отправить до».</p>
         <div class="row"><button class="btn soft" id="plSave">Сохранить</button></div>
         <h3 style="margin-top:20px">Линейки</h3>
-        <p class="muted small" style="margin:2px 0 8px">В «Планировании» только три линейки: Микро (карты памяти), Юсб (флешки), ПБ (повербанки партиями). Группа SKU попадает в линейку по шаблону ключа группы или по вашему выбору ниже; группа без линейки («—») в планировании не участвует. Шаблон — регулярное выражение по ключу группы (без учёта регистра): «^\s*\d+\s*(микро|сд)» — в начале число, потом «микро» или «сд»; пусто — по умолчанию.</p>
+        <p class="muted small expl" style="margin:2px 0 8px">Микро, Юсб, ПБ. Шаблон — по ключу группы SKU.</p>
         <div id="plLineSet" class="pl-lset"></div>
       </div>
 
       <div class="card">
-        <div class="card-h"><div><h2>Журнал запросов к Озону</h2><p class="sub">Файл api.log партии: что программа отправляла в Озон и что он отвечал. Пригодится, чтобы разобраться в ошибке</p></div></div>
+        <div class="card-h"><div><h2>Журнал запросов к Озону</h2></div></div>
         <div id="sLogs" class="shops"></div>
       </div>
 
