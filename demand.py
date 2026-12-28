@@ -1020,10 +1020,11 @@ def allocate(prod, sup, at_arrival, rules, clusters, skip=(), later=None):
     L, ideal = fill_level(dmd, at_arrival, qty, later)
     for _ in range(len(dmd)):
         small = [k for k, v in ideal.items() if 0 < v < thr]
-        if not small:
+        if not small or sum(1 for v in ideal.values() if v > 0) == 1:   # всё количество меньше порога — в один кластер
             break
-        for k in small:
-            dmd.pop(k, None)
+        # по одному, с самого малого: штуки убранного достаются остальным, и те могут набрать порог. Убрать всех сразу —
+        # отправить партию туда, где товара и так много, а кластеры без остатка оставить пустыми (фены 28.12.2026)
+        dmd.pop(min(small, key=lambda k: (ideal[k], dmd[k], k)), None)
         L, ideal = fill_level(dmd, at_arrival, qty, later)
     if rules["small_cluster"] == "box" and step > 1:
         for k, v in list(ideal.items()):
