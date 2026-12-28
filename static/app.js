@@ -92,6 +92,7 @@ function confirmBox(html, yes = "Да", okOnly = false) {
     $("#modalBody").innerHTML = html; $("#modalYes").textContent = yes;
     $("#modalNo").classList.toggle("hidden", okOnly);
     $("#modal").classList.remove("hidden");
+    $("#modal .modal-box").scrollTop = 0;
     const done = (v) => { $("#modal").classList.add("hidden"); $("#modalYes").onclick = $("#modalNo").onclick = null; res(v); };
     $("#modalYes").onclick = () => done(true); $("#modalNo").onclick = () => done(false);
   });
@@ -622,6 +623,9 @@ const layoutText = (l) => (l || []).map(([n, q]) => (n > 1 ? `${q}×${n}` : `${q
 const cellLayout = (r, sku, qty) => { const l = r.fixed && r.layout && r.layout[sku]; return l && layoutTotal(l) === qty ? l : null; };
 /* окно «Коробки»: по каждому товару строки «коробок × по шт». Возвращает {sku: [[n, q], …]} или null */
 // opts.add — можно добавить товар (список opts.products: [{sku, name, box}]) и убрать товар целиком; opts.top — поля над товарами
+// В мобильных окнах оставляем результат и последствия действия, без описания процесса.
+const dialogText = (full, brief = "") => document.documentElement.classList.contains("m") ? brief : full;
+
 async function boxEditor(title, items, note, opts = {}) {
   const row = (n, q) => `<div class="bx-r"><input type="number" min="0" class="bx-n" value="${n}"><span>коробок по</span><input type="number" min="0" class="bx-q" value="${q}"><span>шт</span><button class="x bx-del" title="Убрать строку">×</button></div>`;
   const sec = (it) => `<div class="bx-s" data-sku="${esc(it.sku)}">
@@ -655,7 +659,7 @@ async function boxEditor(title, items, note, opts = {}) {
     }
   };
   setTimeout(() => { $("#modalBody").addEventListener("click", onClick); $("#modalBody").addEventListener("input", total); total(); }, 0);
-  const ok = await confirmBox(html, "Сохранить");
+  const ok = await confirmBox(html, opts.confirm || "Сохранить");
   $("#modalBody").removeEventListener("click", onClick); $("#modalBody").removeEventListener("input", total);
   if (!ok) return null;
   const out = {};
@@ -804,6 +808,19 @@ const FIXED_SRC = { demand: ["по спросу", "Количество из р�
 const DIST_OPEN = new Set();   // телефон: у каких кластеров открыты кнопки (порядок, коробки, убрать)
 // телефон: короткое имя кластера, чтобы таблица влезала в экран («Москва, МО и Дальние регионы» → «Москва»)
 const cityShort = (n) => String(n).split(",")[0].replace(/^Санкт-Петербург.*/, "СПб").trim();
+// Скрытые столбцы не входят в colspan. Иначе при раскрытии действий
+// браузер добавит пустые столбцы справа и сожмёт поля товаров.
+const narrowDist = matchMedia("(max-width: 599px)");
+function alignDistActions() {
+  const table = $("#dist");
+  if (!table.tHead) return;
+  const visible = table.tHead.rows[0].cells.length - 1 -
+    (narrowDist.matches ? (table.classList.contains("many") ? 2 : 1) : 0);
+  table.querySelectorAll("tr.m-act td").forEach(cell => cell.colSpan = visible);
+  const normalize = table.querySelector(".f-sum .normalize");
+  if (normalize) normalize.colSpan = visible - 2;
+}
+narrowDist.addEventListener("change", alignDistActions);
 function renderDist() {
   renderDistControls();
   const prods = prodsOf();
@@ -830,7 +847,7 @@ function renderDist() {
     const shareShown = r.fixed ? shownArr[i] : +r.share || 0;
     const factNote = !r.fixed && uSum > 0 && Math.abs(shownArr[i] - shareShown) >= 0.5
       ? `<div class="muted small" title="Сколько вышло штук от всех распределённых — после округления">факт ${pct(shownArr[i])}%</div>` : "";
-    h += `<tr data-k="${esc(k)}"><td class="cl" title="${esc(rowName(r))}"><div class="clw"><span class="mv"><span class="grip" draggable="true" title="Перетащите, чтобы поменять порядок">⠿</span><span class="ud"><button data-up="${esc(k)}" ${i ? "" : "disabled"} title="Выше">▲</button><button data-dn="${esc(k)}" ${i < D.rows.length - 1 ? "" : "disabled"} title="Ниже">▼</button></span></span><span class="cln">${esc(rowName(r))}</span><button type="button" class="cls${r.fixed ? " man" : ""}" data-open="${esc(k)}">${esc(cityShort(rowName(r)))}</button>${r.cluster_id ? "" : ' <span class="err-text">не найден в Озоне</span>'}${r.fixed ? `<span class="manual" data-reset="${esc(k)}" title="${esc(FIXED_SRC[r.src] ? FIXED_SRC[r.src][1] : "Количество задано вручную")}. Нажмите, чтобы снова считать от доли">${FIXED_SRC[r.src] ? FIXED_SRC[r.src][0] : "вручную"} ↺</span>` : ""}</div></td>
+    h += `<tr data-k="${esc(k)}"><td class="cl" title="${esc(rowName(r))}"><div class="clw"><span class="mv"><span class="grip" draggable="true" title="Перетащите, чтобы поменять порядок">⠿</span><span class="ud"><button data-up="${esc(k)}" ${i ? "" : "disabled"} title="Выше">▲</button><button data-dn="${esc(k)}" ${i < D.rows.length - 1 ? "" : "disabled"} title="Ниже">▼</button></span></span><span class="cln">${esc(rowName(r))}</span><button type="button" class="cls${r.fixed ? " man" : ""}" data-open="${esc(k)}" aria-expanded="${DIST_OPEN.has(k)}" aria-label="${esc(rowName(r))}, действия">${esc(cityShort(rowName(r)))}</button>${r.cluster_id ? "" : ' <span class="err-text">не найден в Озоне</span>'}${r.fixed ? `<span class="manual" data-reset="${esc(k)}" title="${esc(FIXED_SRC[r.src] ? FIXED_SRC[r.src][1] : "Количество задано вручную")}. Нажмите, чтобы снова считать от доли">${FIXED_SRC[r.src] ? FIXED_SRC[r.src][0] : "вручную"} ↺</span>` : ""}</div></td>
       <td data-l="Доля, %"><input class="share" type="number" min="0" step="0.5" value="${+shareShown.toFixed(1)}" data-share="${esc(k)}">${factNote}</td>`;
     for (const p of prods) {
       const v = row[p.sku] ?? 0;
@@ -842,19 +859,23 @@ function renderDist() {
       h += `<td data-l="${esc(prodLabel(p))}"><input type="text" inputmode="numeric" value="${v}" data-c="${esc(k)}" data-s="${esc(p.sku)}" ${lay ? `data-lay="${esc(layoutText(lay))}"` : ""} class="${off ? "off" : ""} ${lay ? "lay" : ""}" title="${lay ? `Свои коробки: ${esc(layoutText(lay))} (${layoutCount(lay)} кор.). Можно ввести раскладку, например 24×10+14+10 (10 коробок по 24)` : off ? `Доля по этому SKU ${pct(skuShare)}%, а по кластеру ${pct(actual)}%` : "Число или раскладка по коробкам: 24×10+14+10 — 10 коробок по 24, одна на 14, одна на 10"}"></td>`;
     }
     h += `<td class="tot" data-l="Всего">${fmt(rt)}</td><td class="boxes" data-l="Коробок"><button class="bx-open" data-bx="${esc(k)}" title="Коробки этого кластера: задать свои размеры">${fmt((PLAN?.boxes || {})[k] || 0)}</button></td><td><button class="x" data-del="${esc(k)}" title="Убрать кластер">×</button></td></tr>`;
-    if (DIST_OPEN.has(k)) h += `<tr class="m-act"><td colspan="${prods.length + 5}"><button type="button" class="btn soft sm" data-up="${esc(k)}" ${i ? "" : "disabled"}>▲</button><button type="button" class="btn soft sm" data-dn="${esc(k)}" ${i < D.rows.length - 1 ? "" : "disabled"}>▼</button><button type="button" class="btn soft sm" data-bx="${esc(k)}">Коробки: ${fmt((PLAN?.boxes || {})[k] || 0)}</button>${r.fixed ? `<button type="button" class="btn soft sm" data-reset="${esc(k)}">↺ по доле</button>` : ""}<button type="button" class="btn danger sm" data-del="${esc(k)}">Убрать</button></td></tr>`;
+    if (DIST_OPEN.has(k)) h += `<tr class="m-act"><td colspan="${prods.length + 5}"><div class="cluster-actions"><strong>${esc(rowName(r))} · ${fmt(rt)} шт.</strong><button type="button" class="btn soft sm" data-up="${esc(k)}" ${i ? "" : "disabled"}>▲</button><button type="button" class="btn soft sm" data-dn="${esc(k)}" ${i < D.rows.length - 1 ? "" : "disabled"}>▼</button><button type="button" class="btn soft sm" data-bx="${esc(k)}">Коробки: ${fmt((PLAN?.boxes || {})[k] || 0)}</button>${r.fixed ? `<button type="button" class="btn soft sm" data-reset="${esc(k)}">↺ по доле</button>` : ""}<button type="button" class="btn danger sm" data-del="${esc(k)}">Убрать</button></div></td></tr>`;
   }
   const allTot = prods.reduce((a, p) => a + (col[p.sku] || 0), 0);
   const shSum = D.rows.reduce((a, r, i) => a + (r.fixed ? shownArr[i] : +r.share || 0), 0);
   const shOk = Math.abs(shSum - 100) < 0.05 || !D.rows.some((r) => !r.fixed);
   h += `</tbody><tfoot>
-    <tr class="f-sum${shOk ? " f-ok" : ""}"><td class="lbl">Сумма долей</td><td class="${shOk ? "ok-mark" : "bad-mark"}" data-l="Сумма долей" title="${shOk ? "" : "Не 100% — каждая доля считается от суммы (40 из 130 = 31%)"}">${pct(shSum)}%${shOk ? "" : ` <button class="link" id="shareNorm" title="Пропорционально изменить доли строк «по доле», чтобы вместе было 100%">→ 100%</button>`}</td><td colspan="${prods.length + 3}"></td></tr>
+    <tr class="f-sum${shOk ? " f-ok" : ""}"><td class="lbl">Сумма долей</td><td class="${shOk ? "ok-mark" : "bad-mark"}" data-l="Сумма долей" title="${shOk ? "" : "Не 100% — каждая доля считается от суммы (40 из 130 = 31%)"}">${pct(shSum)}%</td><td class="normalize" colspan="${prods.length + 3}">${shOk ? "" : `<button class="link" id="shareNorm" title="Пропорционально изменить доли строк «по доле», чтобы вместе было 100%">→ 100%</button>`}</td></tr>
     <tr class="f-dist"><td class="lbl">Распределено</td><td class="${tot && allTot === tot ? "ok-mark" : "bad-mark"}" title="Распределено штук от закупленного" data-l="Доли">${pct(tot ? allTot / tot * 100 : 0)}%</td>${prods.map((p) => `<td data-l="${esc(prodLabel(p))}">${fmt(col[p.sku] || 0)}</td>`).join("")}<td data-l="Всего">${fmt(allTot)}</td><td data-l="Коробок">${fmt(Object.values(PLAN?.boxes || {}).reduce((a, b) => a + b, 0))}</td><td></td></tr>
     <tr class="f-buy"><td class="lbl">Закуплено</td><td></td>${prods.map((p) => `<td data-l="${esc(prodLabel(p))}"><input type="number" min="0" value="${p.qty || 0}" data-buy="${esc(p.sku)}"></td>`).join("")}<td class="sub" data-l="Всего">${fmt(tot)}</td><td></td><td></td></tr>
     <tr class="f-chk${prods.every((p) => (col[p.sku] || 0) === (p.qty || 0)) ? " f-ok" : ""}"><td class="lbl">Проверка</td><td></td>${prods.map((p) => { const d = (col[p.sku] || 0) - (p.qty || 0); return `<td class="${d ? "bad-mark" : "ok-mark"}" data-l="${esc(prodLabel(p))}">${d ? (d > 0 ? "+" : "") + fmt(d) : "✓"}</td>`; }).join("")}<td class="${allTot - tot ? "bad-mark" : "ok-mark"}" data-l="Всего">${allTot - tot ? (allTot - tot > 0 ? "+" : "") + fmt(allTot - tot) : "✓"}</td><td></td><td></td></tr>
   </tfoot>`;
+  $("#dist").style.setProperty("--products", prods.length);
+  const digits = Math.max(3, ...Object.values(col).map(n => String(n).length));
+  $("#dist").style.setProperty("--qty-width", (digits * 8 + 2) + "px");
   $("#dist").innerHTML = h;
   $("#dist").classList.toggle("many", prods.length > 5);   // телефон: при 6+ товарах «Всего» не показываем — не влезает
+  alignDistActions();
   const diffs = prods.some((p) => (col[p.sku] || 0) !== (p.qty || 0));
   $("#restBtn").classList.toggle("hidden", !diffs);
   const manualRows = D.rows.filter((r) => r.fixed).length;
@@ -863,7 +884,7 @@ function renderDist() {
   for (const r of D.rows) if (r.fixed) { const l = FIXED_SRC[r.src] ? FIXED_SRC[r.src][0] : "вручную"; bySrc[l] = (bySrc[l] || 0) + 1; }
   $("#editedNote").textContent = Object.entries(bySrc).map(([l, n]) => `${l}: ${n} кластер.`).join(" · ");
   let warn = "";
-  if (offCells) warn += `<div class="banner warn" style="margin-top:10px">Доля кластера уже не одинакова по всем SKU — такие ячейки подсвечены (наведите, чтобы увидеть долю по SKU).</div>`;
+  if (offCells) warn += `<div class="banner warn" style="margin-top:10px">Подсвечены ячейки, где доля по SKU отличается от доли кластера.</div>`;
   $("#distWarn").innerHTML = warn;
   renderSummary();
 }
@@ -907,7 +928,7 @@ $("#dist").addEventListener("click", async (e) => {
       return { sku: p.sku, name: prodLabel(p), qty: q, lines: lay || auto };
     });
     if (!items.length) return toast("В этом кластере нет товаров");
-    const res = await boxEditor(`Коробки: ${esc(rowName(r))}`, items, "Сколько коробок и по сколько штук. Количество в кластере станет равным сумме коробок.");
+    const res = await boxEditor(`Коробки: ${esc(rowName(r))}`, items, dialogText("Сколько коробок и по сколько штук. Количество в кластере станет равным сумме коробок.", "Итог по коробкам заменит количество в кластере."));
     if (!res) return;
     if (!r.fixed) r.share_before = r.share;
     r.fixed = { ...row }; r.layout = r.layout || {}; delete r.src;
@@ -1095,7 +1116,7 @@ function renderSummary() {
   const boxes = Object.values(PLAN?.boxes || {}).reduce((a, b) => a + b, 0);
   const units = D.products.reduce((a, p) => a + (p.qty || 0), 0);
   const min = D.multi ? 2 : Math.ceil(n * 0.55) * 2;
-  $("#summary").innerHTML = n ? `<div class="k"><b>${D.multi ? 1 : n}</b><span>${D.multi ? `заявка на ${n} кластеров` : "заявок"}</span></div><div class="k"><b>${fmt(boxes)}</b><span>коробок</span></div><div class="k"><b>${fmt(units)}</b><span>штук</span></div><div class="k"><b>~${min}–${min + 5} мин</b><span>займёт создание</span></div>`
+  $("#summary").innerHTML = n ? `<div class="k"><b>${D.multi ? "1 заявка" : n}</b><span>${D.multi ? `${n} класт.` : "заявок"}</span></div><div class="k"><b>${fmt(boxes)}</b><span>коробок</span></div><div class="k"><b>${fmt(units)}</b><span>штук</span></div><div class="k"><b>~${min}–${min + 5} мин</b><span>займёт создание</span></div>`
     : `<span class="muted">Добавьте товары, чтобы увидеть итог</span>`;
 }
 
@@ -1348,8 +1369,9 @@ function renderBatch(b) {
                lines: Object.entries(m).sort((a, z) => z[0] - a[0]).map(([q, n]) => [n, +q]) };
     });
     const res = await boxEditor(`Изменить поставку: ${esc(s.name)}`, items, s.order_id
-      ? "Заявка уже создана: грузоместа этой поставки будут созданы в Озоне заново — <b>все её этикетки нужно перепечатать</b>. Если изменится количество или товары, программа изменит и состав заявки в Озоне (можно не позже чем за 2 дня до отгрузки курьером или за час до таймслота; новый товар склад может не принять). Если Озон не даст — ничего не поменяется, будет ошибка с причиной."
-      : "Заявка ещё не создана — состав и коробки просто заменятся.", { add: true, products: addableProducts(b) });
+      ? dialogText("Заявка уже создана: грузоместа этой поставки будут созданы в Озоне заново — <b>все её этикетки нужно перепечатать</b>. Если изменится количество или товары, программа изменит и состав заявки в Озоне (можно не позже чем за 2 дня до отгрузки курьером или за час до таймслота; новый товар склад может не принять). Если Озон не даст — ничего не поменяется, будет ошибка с причиной.",
+        "<b>Перепечатайте все этикетки после изменения.</b> Срок изменения состава — не позднее чем за 2 дня до сдачи курьеру или за час до таймслота. Склад может отклонить новый товар.")
+      : dialogText("Заявка ещё не создана — состав и коробки просто заменятся."), { add: true, products: addableProducts(b) });
     if (!res) return;
     try {
       const r = await api("/api/batch/relayout", { id: b.id, key: skey(s), layout: res });
@@ -1361,8 +1383,8 @@ function renderBatch(b) {
   $("#bNewSup") && ($("#bNewSup").onclick = async () => {
     const pick = await choiceBox(`<h3>Новая поставка в партию</h3>
       <div class="choice">
-        <button class="btn soft" data-choice="create" ${canCreate ? "" : "disabled"}><b>Создать новую</b><span>${canCreate ? "выбрать кластер, товары и коробки — программа создаст заявку в Озоне, грузоместа и этикетки" : "станет доступно, когда партия создаст заявки (после выбора таймслота)"}</span></button>
-        <button class="btn soft" data-choice="number"><b>Добавить по номеру</b><span>поставка уже создана в Озоне — её грузоместа, этикетки и штрихкоды войдут в партию</span></button>
+        <button class="btn soft" data-choice="create" ${canCreate ? "" : "disabled"}><b>Создать новую</b><span class="${canCreate ? "expl" : ""}">${canCreate ? "выбрать кластер, товары и коробки — программа создаст заявку в Озоне, грузоместа и этикетки" : "станет доступно, когда партия создаст заявки (после выбора таймслота)"}</span></button>
+        <button class="btn soft" data-choice="number"><b>Добавить по номеру</b><span class="expl">поставка уже создана в Озоне — её грузоместа, этикетки и штрихкоды войдут в партию</span></button>
       </div>`);
     if (pick === "create") return askNewSupply(b);
     if (pick === "number") return addByNumber();
@@ -1523,8 +1545,8 @@ async function askFillSlots(b) {
   const bad = r.orders.filter((o) => !o.count);
   const many = total > 1;
   const html = `<h3>Заполнить таймслоты</h3>
-    <p class="muted small">Заявок без таймслота: ${r.orders.length}${bad.length ? `, из них без свободных слотов: ${bad.length}` : ""}. Заявки, где таймслот уже стоит, не меняются.</p>
-    ${total ? `<div class="row" style="gap:16px;margin:8px 0;flex-wrap:wrap"><label class="small" style="display:flex;gap:6px;align-items:center"><input type="radio" name="fsMode" value="auto" checked style="width:auto;margin:0"> Автоматически — желаемый день и время</label>
+    <p class="muted small">Заявок без таймслота: ${r.orders.length}${bad.length ? `, из них без свободных слотов: ${bad.length}` : ""}. <span class="expl">Заявки, где таймслот уже стоит, не меняются.</span></p>
+    ${total ? `<div class="row" style="gap:16px;margin:8px 0;flex-wrap:wrap"><label class="small" style="display:flex;gap:6px;align-items:center"><input type="radio" name="fsMode" value="auto" checked style="width:auto;margin:0"> Автоматически<span class="expl"> — желаемый день и время</span></label>
       <label class="small" style="display:flex;gap:6px;align-items:center"><input type="radio" name="fsMode" value="pick" style="width:auto;margin:0"> Выбрать из списка</label></div>
     <div id="fsAuto"><div class="row" style="gap:8px;align-items:center;flex-wrap:wrap"><label class="small">Желаемый день</label><input type="date" id="fsD1" value="${esc(d1)}" min="${esc(today)}" style="max-width:170px"><label class="small">время</label><input type="time" id="fsT1" value="${esc(t1)}" style="max-width:110px"></div>
       </div>
@@ -1559,10 +1581,10 @@ async function askNewSupply(b) {
       <optgroup label="Нет в партии">${all.filter((c) => !inBatch.has(String(c.id))).map(opt).join("")}</optgroup>
       <optgroup label="Уже есть в партии — будет ещё одна заявка">${all.filter((c) => inBatch.has(String(c.id))).map(opt).join("")}</optgroup>
     </select></div>
-    ${noSlotBatch ? '<p class="muted small">Заявка тоже без таймслота.</p>' : `<label class="small" style="display:flex;gap:6px;align-items:center;margin-top:8px"><input type="checkbox" id="nsNoSlot" style="width:auto;margin:0"> Без таймслота (слот выбрать потом в кабинете Озона)</label>
-    <p class="muted small">Иначе таймслот — ${b.chosen_slot ? `как у партии (${esc(humanSlot(b.chosen_slot))}) или ближайший к нему свободный` : "по правилам партии"}.</p>`}`;
-  const res = await boxEditor("Новая поставка в партию", [], "Добавьте товары и коробки. Программа создаст заявку в Озоне, грузоместа и этикетки — поставка войдёт в «Этикетки», «По товарам» и лист сборки.",
-    { add: true, products: addableProducts(b), top });
+    ${noSlotBatch ? '<p class="muted small">Заявка тоже без таймслота.</p>' : `<label class="small" style="display:flex;gap:6px;align-items:center;margin-top:8px"><input type="checkbox" id="nsNoSlot" style="width:auto;margin:0"> Без таймслота<span class="expl"> (слот выбрать потом в кабинете Озона)</span></label>
+    <p class="muted small ns-slot">${b.chosen_slot ? `${esc(humanSlot(b.chosen_slot))} или ближайший свободный` : "Таймслот по правилам партии"}</p>`}`;
+  const res = await boxEditor("Новая поставка в партию", [], dialogText("Добавьте товары и коробки. Программа создаст заявку в Озоне, грузоместа и этикетки — поставка войдёт в «Этикетки», «По товарам» и лист сборки."),
+    { add: true, products: addableProducts(b), top, confirm: "Создать поставку" });
   if (!res) return;
   const cid = $("#nsCl") && $("#nsCl").value;
   if (!cid) return toast("Не выбран кластер — поставка не создана", true);
@@ -1592,7 +1614,7 @@ async function askReplace(b, s) {
   const opt = (c) => `<option value="${esc(c.id)}"${String(c.id) === recId ? " selected" : ""}>${String(c.id) === recId ? "★ " : ""}${esc(c.name)}${String(c.id) === recId ? " — рекомендуется" : ""}</option>`;
   const failed = s.status === "error" || s.excluded;
   const ok = await confirmBox(`<h3>${failed ? `Озон не принимает поставку в «${esc(s.name)}»` : `Заменить кластер «${esc(s.name)}»`}</h3>
-    ${failed ? `<p class="err-text">${esc(s.error || "Озон отказал")}</p>` : `<p class="muted">${s.status === "new" ? "Заявка сюда ещё не создавалась" : esc(s.error || "Заявка сюда сейчас создаётся")} — создание в «${esc(s.name)}» остановится, черновик Озона просто не пригодится.</p>`}
+    ${failed ? `<p class="err-text">${esc(s.error || "Озон отказал")}</p>` : `<p class="muted">${s.status === "new" ? "Заявка сюда ещё не создавалась" : esc(s.error || "Заявка сюда сейчас создаётся")} — создание в «${esc(s.name)}» остановится<span class="expl">, черновик Озона просто не пригодится</span>.</p>`}
     <p>Куда отправить эти товары (${s.boxes.length} кор., ${fmt(s.boxes.reduce((a, x) => a + x.qty, 0))} шт)?</p>
     ${recNote ? `<p class="muted small">${recNote}</p>` : ""}
     <select id="replSel" style="width:100%">
@@ -1611,7 +1633,7 @@ async function askReplace(b, s) {
       <p>Добавить товары «${esc(s.name)}» (${s.boxes.length} кор., ${fmt(units(s))} шт) в поставку «${esc(d.name)}» (${d.boxes.length} кор., ${fmt(units(d))} шт)${d.order_id ? ` — заявка ${esc(d.order_number || d.order_id)} уже создана, программа изменит её состав в Озоне` : ""}?</p>
       <div class="choice">
         <button class="btn soft" data-choice="keep"><b>Грузоместа как есть</b><span>коробки «${esc(s.name)}» добавляются к «${esc(d.name)}» без изменений — допечатать только их этикетки</span></button>
-        <button class="btn soft" data-choice="sum"><b>Сложить одинаковые товары</b><span>одинаковый товар из двух кластеров — в одно новое грузоместо (32 ГБ: 10 + 5 = 15 шт в одной коробке); этикетки «${esc(d.name)}» печатаются заново</span></button>
+        <button class="btn soft" data-choice="sum"><b>Сложить одинаковые товары</b><span>одинаковый товар из двух кластеров — в одно новое грузоместо<span class="expl"> (32 ГБ: 10 + 5 = 15 шт в одной коробке)</span>; этикетки «${esc(d.name)}» печатаются заново</span></button>
         <button class="btn ghost" data-choice="separate"><b>Отдельной заявкой</b><span>в «${esc(c.name)}» уйдёт ещё одна заявка, как раньше</span></button>
       </div>
       ${d.order_id ? `<p class="muted small">Если Озон не даст изменить заявку «${esc(d.name)}», она будет создана заново: новый номер, таймслот и этикетки.</p>` : ""}`);
@@ -1639,8 +1661,8 @@ async function askLimit(b, s) {
   const got = Object.entries(s.items).reduce((a, [sku, q]) => a + Math.min(+q, +(s.limit[sku] || 0)), 0);
   const pick = await choiceBox(`<h3>Озон пускает в «${esc(s.name)}» не всё</h3>
     ${s.limit_reason ? `<p class="muted small">${esc(s.limit_reason)}</p>` : ""}
-    <table class="grid"><thead><tr><th>Товар</th><th class="r">План</th><th class="r">Пускает</th></tr></thead><tbody>${rows}</tbody></table>
-    <p>Создать поставку на <b>${fmt(got)} шт</b> из ${fmt(plan)}? Заявка и грузоместа — по тому, что пускает Озон.</p>
+    <div class="scroll"><table class="grid m-tbl"><thead><tr><th>Товар</th><th class="r">План</th><th class="r">Пускает</th></tr></thead><tbody>${rows}</tbody></table></div>
+    <p>Создать поставку на <b>${fmt(got)} шт</b> из ${fmt(plan)}?<span class="expl"> Заявка и грузоместа — по тому, что пускает Озон.</span></p>
     <div class="choice">
       <button class="btn soft" data-choice="new"><b>Да, этикетки по новому составу</b><span>штрихкоды товаров — на ${fmt(got)} шт, как в заявке</span></button>
       <button class="btn soft" data-choice="plan"><b>Да, штрихкоды как планировали</b><span>штрихкоды товаров — на все ${fmt(plan)} шт; грузоместа всё равно по заявке (${fmt(got)} шт)</span></button>
@@ -1664,6 +1686,7 @@ function choiceBox(html) {
     $("#modalBody").addEventListener("click", on);
     $("#modalNo").onclick = () => done(null);
     $("#modal").classList.remove("hidden");
+    $("#modal .modal-box").scrollTop = 0;
   }).finally(() => $("#modalYes").classList.remove("hidden"));
 }
 async function showCancelResult(b) {
@@ -3152,17 +3175,18 @@ function plChart(series, vlines = [], { w = 640, h = 190, xfmt = (x) => x } = {}
   if (!xs.length) return "";
   const x0 = Math.min(...xs), x1 = Math.max(...xs, x0 + 1);
   const ymax = Math.max(1, ...series.flatMap((s) => s.pts.map((p) => p[1])));
-  const L = 44, R = 10, T = 14, B = 22;
+  const L = 44, R = 24, T = 14, B = 22;
   const X = (x) => L + (x - x0) / (x1 - x0) * (w - L - R), Y = (y) => h - B - y / ymax * (h - T - B);
-  const grid = [0, 0.5, 1].map((k) => `<line x1="${L}" x2="${w - R}" y1="${Y(ymax * k)}" y2="${Y(ymax * k)}" stroke="#eceef3"/><text x="${L - 4}" y="${Y(ymax * k) + 4}" text-anchor="end" font-size="10" fill="#8a8fa3">${fmt(Math.round(ymax * k))}</text>`).join("");
-  const step = Math.max(1, Math.ceil((x1 - x0) / 8));
+  const grid = [0, 0.5, 1].map((k) => `<line x1="${L}" x2="${w - R}" y1="${Y(ymax * k)}" y2="${Y(ymax * k)}" stroke="#eceef3"/><text x="${L - 4}" y="${Y(ymax * k) + 4}" text-anchor="end" font-size="12" fill="#656b78">${fmt(Math.round(ymax * k))}</text>`).join("");
+  const step = Math.max(1, Math.ceil((x1 - x0) / Math.max(1, Math.floor((w - L - R) / 56))));
   const ticks = [];
-  for (let x = x0; x <= x1; x += step) ticks.push(`<text x="${X(x)}" y="${h - 6}" text-anchor="middle" font-size="10" fill="#8a8fa3">${esc(xfmt(x))}</text>`);
+  for (let x = x0; x <= x1; x += step) ticks.push(`<text x="${X(x)}" y="${h - 6}" text-anchor="middle" font-size="12" fill="#656b78">${esc(xfmt(x))}</text>`);
   const bw = Math.max(2, (w - L - R) / (x1 - x0 + 1) * 0.6);
   const ser = series.map((s) => s.bars ? s.pts.map((p) => `<rect x="${X(p[0]) - bw / 2}" y="${Y(p[1])}" width="${bw}" height="${h - B - Y(p[1])}" fill="${s.color}" opacity=".55"/>`).join("")
     : `<polyline fill="none" stroke="${s.color}" stroke-width="2" ${s.dash ? 'stroke-dasharray="5 4"' : ""} points="${s.pts.map((p) => `${X(p[0])},${Y(p[1])}`).join(" ")}"/>`).join("");
-  const vl = vlines.map((v) => `<line x1="${X(v.x)}" x2="${X(v.x)}" y1="${T}" y2="${h - B}" stroke="${v.color}" stroke-dasharray="3 3"/><text x="${X(v.x) + 3}" y="${T + 8}" font-size="10" fill="${v.color}">${esc(v.label)}</text>`).join("");
-  return `<svg viewBox="0 0 ${w} ${h}" class="pl-chart" preserveAspectRatio="none">${grid}${ticks.join("")}${ser}${vl}</svg>`;
+  const vl = vlines.map((v) => `<line x1="${X(v.x)}" x2="${X(v.x)}" y1="${T}" y2="${h - B}" stroke="${v.color}" stroke-dasharray="3 3"/>`).join("");
+  const legend = vlines.map((v) => `<span><i style="background:${v.color}"></i>${esc(v.label)} ${esc(xfmt(v.x))}</span>`).join("");
+  return `<svg viewBox="0 0 ${w} ${h}" class="pl-chart">${grid}${ticks.join("")}${ser}${vl}</svg><div class="pl-legend">${legend}</div>`;
 }
 function planCard(it, sp) {
   const b = it.kind === "batch", t0 = PLN.today;
@@ -3170,17 +3194,17 @@ function planCard(it, sp) {
   const vl = [{ x: 0, label: "сегодня", color: "#5b5bd6" }];
   if (it.order_by) vl.push({ x: dx(it.order_by), label: "отправить до", color: it.status === "green" ? "#138a52" : "#d43b30" });
   if (it.next) vl.push({ x: dx(it.next.date), label: b ? "партия" : "поставка", color: "#b26a00" });
-  const chart = plChart([{ pts: (it.history || []).map(([d, v]) => [dx(d), v]), color: "#138a52" }, { pts: (it.forecast || []).map(([d, v]) => [dx(d), v]), color: "#5b5bd6", dash: true }], vl, { xfmt: xd });
-  const curve = b && it.curve.length ? plChart([{ pts: it.actual.map((v, i) => [i, v]), color: "#138a52", bars: true }, { pts: it.curve.map((v, i) => [i, v]).filter((p) => p[1] != null), color: "#5b5bd6", dash: true }],
-    [{ x: it.age ?? it.day, label: "сегодня", color: "#5b5bd6" }], { h: 160, xfmt: (x) => "д" + (it.age != null ? x + 1 : x) }) : "";
+  const chart = (w) => plChart([{ pts: (it.history || []).map(([d, v]) => [dx(d), v]), color: "#138a52" }, { pts: (it.forecast || []).map(([d, v]) => [dx(d), v]), color: "#5b5bd6", dash: true }], vl, { w, xfmt: xd });
+  const curve = b && it.curve.length ? (w) => plChart([{ pts: it.actual.map((v, i) => [i, v]), color: "#138a52", bars: true }, { pts: it.curve.map((v, i) => [i, v]).filter((p) => p[1] != null), color: "#5b5bd6", dash: true }],
+    [{ x: it.age ?? it.day, label: "сегодня", color: "#5b5bd6" }], { w, h: 160, xfmt: (x) => "д" + (it.age != null ? x + 1 : x) }) : "";
   const cl = !b ? `<h3>По кластерам</h3><div class="scroll"><table class="grid small"><thead><tr><th>Кластер</th><th class="r">Спрос, шт/д</th><th class="r">Есть, шт</th><th class="r">Хватит</th><th class="r">Срок поставки</th><th class="r">Отправить до</th><th>Что там</th></tr></thead><tbody>${it.clusters.filter((x) => x.demand > 0 || x.have > 0).map((x) => `<tr><td class="full">${esc(x.name)} <span class="muted small">${plN(x.share, 0)}%</span></td><td class="r" data-l="Спрос, шт/д">${plN(x.demand)}</td><td class="r" data-l="Есть, шт">${fmt(x.now)}${x.way ? ` <span class="muted">+${fmt(x.way)}</span>` : ""}</td><td class="r" data-l="Хватит">${x.days == null ? "—" : plN(x.days) + " дн. · " + plD(x.runout)}</td><td class="r" data-l="Срок поставки">${plN(x.lead)} дн. <span class="muted small">${esc(x.lead_src)}</span></td><td class="r" data-l="Отправить до">${x.order_by && x.status !== "frozen" ? `<span class="${x.order_by < PLN.today ? "err-text" : ""}">${plD(x.order_by)}</span>` : "—"}</td><td data-l="Что там">${{ none: `<span class="err-text">своего товара нет${x.own_off >= 2 ? ` ${x.own_off} дн.` : ""}</span>`, frozen: '<span class="muted">❄ заморожено — можно не возить</span>', low: '<span class="warn-text">кончится раньше, чем доедет поставка</span>', ok: "" }[x.status]}</td></tr>`).join("")}</tbody></table></div>`
     : `<h3>${it.pb ? "По цветам" : "По объёмам"}</h3><p class="muted small">Доли — ${esc(it.share_src)}; кривая — образцы ${esc((it.refs || []).join(", ") || "—")}${it.k ? `, партия идёт ×${plN(it.k, 2)} к ним` : ""}. Старт ${plD(it.start)} (${esc(it.start_how || "")})${it.age != null ? " = д1" : ""}.</p>${plDataLine(it)}<div class="scroll"><table class="grid small"><thead><tr><th>${it.pb ? "Цвет" : "Объём"}</th><th class="r">Остаток, шт</th><th class="r">Доля</th><th class="r">Продаётся, шт/д</th><th class="r">Кончится</th><th class="r">&lt; ${esc(sp.rules.plan_low_units)} шт</th></tr></thead><tbody>${it.volumes.map((v) => `<tr><td class="full"><b>${esc(v.variant)}</b>${v.sinks ? ' <span class="warn-text small">проседает в поиске</span>' : ""}</td><td class="r" data-l="Остаток, шт">${fmt(v.now)}${v.way ? ` <span class="muted">+${fmt(v.way)}</span>` : ""}${v.ret ? ` <span class="muted">+${fmt(v.ret)} возвр.</span>` : ""}</td><td class="r" data-l="Доля">${plN(v.share, 0)}%</td><td class="r" data-l="Продаётся, шт/д">${plN(v.rate, 0)}${v.bulk ? ` <span class="muted small" title="Опт (от ${esc(sp.rules.plan_bulk_units ?? 3)} шт одного артикула в заказе): уменьшает остаток, в доли спроса не входит">в т.ч. опт ${plN(v.bulk, 0)}</span>` : ""}</td><td class="r" data-l="Кончится">${v.days == null ? "—" : `${plD(v.runout)} <span class="muted">(${plN(v.days)} дн.)</span>`}</td><td class="r" data-l="Меньше порога">${plD(v.low)}</td></tr>`).join("")}</tbody></table></div>`;
   const warns = [...(it.warnings || []), ...(it.demand_warnings || []).filter((w) => !/распродажи Озона|в продаже с/.test(w))];
   const m = it.next || {};
   confirmBox(`<h3 class="dm-wide">${PL_ST[it.status]} ${esc(it.title)} <span class="muted small">${esc(sp.profile)}${b ? ` · партия, д${it.day}, продано ${plN(it.sold_pct, 0)}%` : ""}</span></h3>
-    <p class="small">${it.slow ? `Хватит больше чем на ${PL_SLOW} дн.` : it.days_left == null ? "Продаж нет" : `Хватит на <b>${plN(it.days_left)} дн.</b> — до <b>${plD(it.runout)}</b>`}${it.days_all != null && !it.slow && Math.abs(it.days_all - it.days_left) >= 0.5 ? ` (весь остаток — на ${plN(it.days_all)} дн., но лишнее в одних кластерах не закрывает другие)` : ""}${it.fact ? `; по факту 3 дн. (${plN(it.fact.rate)} шт/д после смены цены) — до <b>${plD(it.fact.runout)}</b>` : ""}; отправить до <b>${plOb(it)}</b>${it.pct_note ? ` (${esc(it.pct_note)})` : ""}${it.why ? ` — ${esc(it.why)}` : ""}.${it.lost ? ` Упущено за разрыв ≈ <b>${fmt(it.lost.units)} шт</b>${it.lost.rub ? ` / ${fmt(it.lost.rub)} ₽` : ""}.` : ""}</p>
-    <div class="small muted">Остаток по дням <span class="expl">(пунктир — прогноз)</span></div>${chart}
-    ${curve ? `<div class="small muted">Продажи по дням от старта<span class="expl"> (пунктир — образцы)</span></div>${curve}` : ""}
+    <p class="small">${it.slow ? `Хватит больше чем на ${PL_SLOW} дн.` : it.days_left == null ? "Продаж нет" : `Хватит на <b>${plN(it.days_left)} дн.</b> — до <b>${plD(it.runout)}</b>`}${it.days_all != null && !it.slow && Math.abs(it.days_all - it.days_left) >= 0.5 ? ` <span class="expl">(весь остаток — на ${plN(it.days_all)} дн., но лишнее в одних кластерах не закрывает другие)</span>` : ""}${it.fact ? `; по факту 3 дн. (${plN(it.fact.rate)} шт/д после смены цены) — до <b>${plD(it.fact.runout)}</b>` : ""}; отправить до <b>${plOb(it)}</b>${it.pct_note ? ` (${esc(it.pct_note)})` : ""}${it.why ? ` — ${esc(it.why)}` : ""}.${it.lost ? ` Упущено за разрыв ≈ <b>${fmt(it.lost.units)} шт</b>${it.lost.rub ? ` / ${fmt(it.lost.rub)} ₽` : ""}.` : ""}</p>
+    <div class="small muted">Остаток по дням (пунктир — прогноз)</div><div id="plStockChart"></div>
+    ${curve ? `<div class="small muted">Продажи по дням от старта (пунктир — образцы)</div><div id="plCurveChart"></div>` : ""}
     ${cl}
     ${warns.length ? `<div class="banner warn" style="margin:10px 0"><ul style="margin:0">${warns.map((w) => `<li>${esc(w)}</li>`).join("")}</ul></div>` : ""}
     <h3>Что едет</h3><div class="small">${plNextTxt(it, false)}</div>
@@ -3190,6 +3214,18 @@ function planCard(it, sp) {
     <div class="row" style="flex-wrap:wrap;align-items:flex-end"><label class="fld" style="max-width:170px">Дата<input type="date" id="plmDate" value="${esc(m.date || "")}"></label><label class="fld" style="max-width:120px">Штук<input type="number" id="plmQty" min="0" value="${m.qty || ""}"></label>${b ? "" : `<label class="fld" style="max-width:220px">Кластер<select id="plmCl"><option value="">— любой —</option>${it.clusters.map((x) => `<option value="${esc(x.id)}" ${String(m.cluster || "") === String(x.id) ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select></label>`}<label class="fld grow">Заметка<input id="plmNote" value="${esc(m.note || "")}" placeholder="${b ? "например, 7сд" : ""}"></label>
       <button class="btn soft" id="plmSave">Сохранить</button>${it.next ? '<button class="btn ghost" id="plmDel">Убрать</button>' : ""}</div>
     <div class="row" style="margin-top:12px"><button class="btn primary" id="plmMake">${b ? "Новая партия…" : "Создать поставку — «По спросу»"}</button></div>`, "Закрыть", true);
+  // Меняем только графики при повороте или раскрытии экрана, сохраняя ввод в форме.
+  const stock = $("#plStockChart"), sales = $("#plCurveChart");
+  let lastWidth = 0;
+  const draw = () => {
+    const w = Math.min(stock.clientWidth, 960);
+    if (!w || w === lastWidth) return;
+    lastWidth = w;
+    stock.innerHTML = chart(w);
+    if (sales) sales.innerHTML = curve(w);
+  };
+  draw();
+  if (window.ResizeObserver) new ResizeObserver(draw).observe(stock);
   const save = async (del) => {
     try { await api("/api/plan/manual", { profile_id: sp.profile_id, key: it.key, date: del ? "" : $("#plmDate").value, qty: $("#plmQty").value, note: $("#plmNote").value, cluster: $("#plmCl") ? $("#plmCl").value : "" }); }
     catch (e) { return toast(e.message, true); }

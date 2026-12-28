@@ -2,7 +2,7 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Печать — Поставки Ozon</title>
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <style>
@@ -17,6 +17,13 @@
   iframe.pf { position: absolute; width: 0; height: 0; border: 0; visibility: hidden; }
   .msg { margin: 40px auto; max-width: 560px; padding: 16px 20px; background: #fff; border-radius: 12px; border: 1px solid #e7e9f0; }
   .msg.err { border-color: #f3c3bf; color: #d43b30; }
+  @media screen and (max-width: 1000px) {
+    body { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); box-sizing: border-box; }
+    .bar { gap: 6px; padding: 8px; }
+    .bar b { flex-basis: 100%; }
+    .btn, label { min-height: 40px; display: inline-flex; align-items: center; box-sizing: border-box; }
+    .msg { margin: 12px; overflow-wrap: anywhere; }
+  }
 </style>
 </head>
 <body>

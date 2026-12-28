@@ -100,11 +100,15 @@ def write_packing(batch, path):
         kits_html = (f"<h2>Наборы</h2><table><tr><th>Набор</th>{head}<th class=r>Наборов</th></tr>{''.join(krows)}</table>"
                      f"<table><tr><th>Кластер</th><th>Наборы</th><th>✓</th></tr>{''.join(crows)}</table>")
     slot = batch.get("chosen_slot_human") or ""
-    doc = f"""<!doctype html><html lang=ru><meta charset=utf-8><title>Лист сборки {e(batch['id'])}</title>
+    doc = f"""<!doctype html><html lang=ru><meta charset=utf-8><meta name="viewport" content="width=device-width, initial-scale=1"><title>Лист сборки {e(batch['id'])}</title>
 <style>body{{font:13px/1.4 system-ui,Segoe UI,Arial;margin:24px;color:#111}}h1{{font-size:18px;margin:0 0 4px}}
 .m{{color:#666;font-size:11px}}table{{border-collapse:collapse;width:100%;margin:12px 0 24px}}
 td,th{{border:1px solid #bbb;padding:6px 8px;text-align:left;vertical-align:top}}th{{background:#f2f2f2;font-weight:600}}
 .r{{text-align:right;white-space:nowrap}}.n{{width:28px;color:#666}}.chk{{width:40px}}h2{{font-size:15px;margin:16px 0 0}}
+@media screen and (max-width:1000px){{
+body{{margin:10px;overflow-wrap:anywhere}}table{{display:block;overflow-x:auto}}
+td,th{{padding:5px;overflow-wrap:normal}}td:first-child,th:first-child{{position:sticky;left:0;background:#f2f2f2;max-width:32vw;overflow-wrap:anywhere}}
+}}
 @media print{{body{{margin:8mm}}}}</style>
 <h1>Лист сборки — партия {e(batch['id'])}</h1>
 <div class=m>Точка отгрузки: {e((batch.get('dropoff') or {}).get('name') or '—')} · Таймслот: {e(slot)}</div>

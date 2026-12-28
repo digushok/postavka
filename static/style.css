@@ -776,3 +776,6 @@ thead.stuck th { background: var(--card, #fff); box-shadow: 0 1px 0 var(--line, 
   .pl-sort { display: flex; width: 100%; }
   .pl-sort button { flex: 1; padding: 8px 4px; }
 }
+.pl-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0 0 16px; color: var(--ink2); font-size: 12px; }
+.pl-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.pl-legend i { width: 9px; height: 9px; border-radius: 50%; }
