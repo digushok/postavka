@@ -67,6 +67,7 @@ ADD = {}                     # batch_id -> [(поставки, товары)] �
 MERGE = {}                   # batch_id -> [(ключ несозданной, ключ поставки-получателя, "keep"|"sum")]
 RELAYOUT = {}                # batch_id -> [(ключ поставки, {sku: [[коробок, шт], …]}, {sku: товар})] — свои коробки / состав
 NEWSUP = {}                  # batch_id -> [(поставка, {sku: товар})] — новая поставка, созданная из партии
+SWAP = {}                    # batch_id -> [{old, new, prods, keys, recreate}] — заменить товар во всей партии; new None — убрать (6.13.0)
 LIMIT = {}                   # batch_id -> [(ключ поставки, "new"|"plan")] — создать на сколько пускает Озон
 
 
@@ -135,6 +136,57 @@ def apply_replacement(batch, key, cluster_id, cluster_name, retry=False):
     s.setdefault("warn", []).append(note)
     batch.setdefault("log", []).append({"t": time.strftime("%H:%M:%S"), "city": cluster_name, "msg": note, "lvl": "info"})
     return s
+
+
+def swap_affects(s, old, keys=None):
+    """Есть ли в поставке товар old, который меняем во всей партии (keys — только эти поставки).
+    Пока заявки нет, считается и товар, который Озон не принял (items_orig): новый он может принять."""
+    if s.get("cancelled") or s.get("status") == "merged" or (keys and skey(s) not in keys):
+        return False
+    src = s.get("items") if s.get("order_id") else (s.get("items_orig") or s.get("items"))
+    return int((src or {}).get(str(old)) or 0) > 0
+
+
+def swap_items(items, old, new):
+    """Состав с товаром new вместо old (new уже был в поставке — количества складываются). new None — без old."""
+    out = {}
+    for k, q in (items or {}).items():
+        k = (str(new) if new else None) if str(k) == str(old) else str(k)
+        if k is None:
+            continue
+        out[k] = out.get(k, 0) + int(q)
+    return out
+
+
+def swap_boxes(boxes, old, new, tag):
+    """Те же коробки с товаром new вместо old (new None — без коробок old). Ключи новые у всех: грузоместа создаются заново."""
+    out = []
+    for n, b in enumerate(boxes or [], 1):
+        sku = (str(new) if new else None) if str(b["sku"]) == str(old) else str(b["sku"])
+        if sku is None:
+            continue
+        out.append(dict(b, sku=sku, key=f"{tag}{n:03d}-{sku}-{b['qty']}"))
+    return out
+
+
+def swap_source(src, old, new, info):
+    """Форма партии (для «Создать заново») с новым товаром. None — новый товар в ней уже был: форма
+    соберётся из поставок."""
+    if not isinstance(src, dict):
+        return src
+    prods = src.get("products") or []
+    if new and any(str(p.get("sku")) == new for p in prods):
+        return None
+    if not new:
+        src["products"] = prods = [p for p in prods if str(p.get("sku")) != old]
+    for p in prods:
+        if str(p.get("sku")) == old:
+            p.update({"sku": new, "name": info.get("name") or new, "short": info.get("short") or ""})
+    for r in src.get("rows") or []:
+        for f in ("fixed", "layout"):
+            if isinstance(r.get(f), dict):
+                r[f] = {(new if str(k) == old else k): v for k, v in r[f].items() if new or str(k) != old}
+    return src
 
 
 def trim_boxes(boxes, sku, qty):
@@ -395,11 +447,16 @@ class Run:
         """Для поставки выбрана замена кластера (или объединение с другой), ещё не применённая."""
         key = skey(s)
         return any(x[0] == key for x in REPLACE.get(self.bid, [])) or \
-            any(x[0] == key for x in MERGE.get(self.bid, []))
+            any(x[0] == key for x in MERGE.get(self.bid, [])) or self.swap_wanted(s)
+
+    def swap_wanted(self, s):
+        """Товар этой ещё не созданной поставки меняют во всей партии — замена ещё не применена."""
+        return not s.get("order_id") and any(swap_affects(s, x["old"], x.get("keys")) for x in SWAP.get(self.bid, []))
 
     def check_redirect(self, s):
         if self.redirect_wanted(s):
-            raise Redirected(f"Создание в «{s['name']}» остановлено — кластер заменяется")
+            raise Redirected(f"Создание в «{s['name']}» остановлено — "
+                             + ("меняется товар" if self.swap_wanted(s) else "кластер заменяется"))
 
     def create_draft(self, s):
         self.check_stop()
@@ -742,7 +799,8 @@ class Run:
     # по файлам составов (файлы обновляются сразу, их можно печатать не дожидаясь конца).
 
     def pipe_add(self, s):
-        if s["status"] == "done" or skey(s) in self.failed_now or any(it["s"] is s for it in self.pipe):
+        if s["status"] == "done" or s.get("cancelled") or skey(s) in self.failed_now \
+                or any(it["s"] is s for it in self.pipe):
             return
         self.pipe.append({"s": s, "stage": "order", "op": None, "chunks": None, "t": time.time()})
 
@@ -766,6 +824,8 @@ class Run:
 
     def pipe_drain(self):
         while self.pipe or self.take_replacements():
+            if SWAP.get(self.bid):               # товар меняют — не делаем этикетки на старый
+                self.take_replacements()
             self.pipe_tick()
             if self.pipe:
                 self.api.sleep(2 * self.api.speed)
@@ -808,6 +868,8 @@ class Run:
             self.log(f"Новая поставка: {sum(s['items'].values())} шт, {len(s['boxes'])} кор."
                      + (", без таймслота" if s.get("want_noslot") else ""), s)
             queue.append((skey(s), None, None, "limit"))   # «limit» — состав готов, только создать заявку
+        if self.take_swaps():
+            started = True
         todo = []
         for key, cid, name, retry in queue:     # сначала все в «ждёт очереди» — видно сразу, а не по одному
             try:
@@ -979,6 +1041,195 @@ class Run:
         self.pipe_add(s)
         return True
 
+    # --------------------------------------------------------- заменить товар во всей партии (6.13.0)
+    def take_swaps(self):
+        """Замены и удаления товара во всей партии: сначала недоделанная (программу остановили посреди неё), потом новые из очереди.
+        Ход хранится в batch["swap"], поэтому «Продолжить» доделывает оставшиеся поставки."""
+        b, started = self.batch, False
+        if b.get("swap"):
+            started = self.run_swap()
+        while SWAP.get(self.bid):
+            x = SWAP[self.bid].pop(0)
+            keys = [skey(s) for s in self.active() if swap_affects(s, x["old"], x.get("keys"))]
+            if not keys:
+                self.log("Менять нечего: этого товара уже нет в поставках партии", lvl="warn")
+                continue
+            add_products(b, x.get("prods") or {})
+            b["swap"] = {"old": x["old"], "new": x["new"], "todo": keys, "total": len(keys), "done": [],
+                         "failed": [], "recreate": bool(x.get("recreate"))}
+            self.save()
+            started = self.run_swap() or started
+        SWAP.pop(self.bid, None)
+        return started
+
+    def run_swap(self):
+        b, started = self.batch, False
+        sw = b["swap"]
+        old, new = sw["old"], sw["new"]
+        info = {p["sku"]: p for p in b["products"]}
+        name = lambda k: (info.get(k) or {}).get("short") or (info.get(k) or {}).get("name") or k   # noqa: E731
+        what = f"Товар заменён: «{name(old)}» → «{name(new)}»" if new else f"Товар убран: «{name(old)}»"
+        self.log((f"Меняю «{name(old)}» на «{name(new)}»" if new else f"Убираю «{name(old)}»")
+                 + f" во всей партии: поставок {len(sw['todo'])}")
+        while sw["todo"]:
+            self.check_stop()
+            key = sw["todo"][0]
+            s = next((x for x in self.active() if skey(x) == key), None)
+            if s is not None:
+                try:
+                    if swap_affects(s, old):     # уже заменён (программу остановили сразу после замены) — пропуск
+                        started = self.swap_one(s, old, new, sw["recreate"], what) or started
+                    sw["done"].append(s["name"])
+                except OzonError as e:
+                    if self.stop.is_set():
+                        raise
+                    sw["failed"].append({"key": key, "name": s["name"], "why": str(e), "order": bool(s.get("order_id"))
+                                         and not self.common_order(s)})
+                    self.log(f"Товар не {'заменён' if new else 'убран'}: {e}", s, "error")
+            sw["todo"].pop(0)
+            self.save()
+        if b.get("source"):
+            b["source"] = swap_source(b["source"], old, new, info.get(new) or {}) if not sw["failed"] else None
+        act = self.active()
+        b["groups"] = P.group_boxes({skey(s): s["boxes"] for s in act}, b["products"],
+                                    [skey(s) for s in act], {skey(s): s["name"] for s in act})
+        rest = [x for x in b.get("swap_results") or [] if x["failed"] and (x["old"], x["new"]) != (old, new)]
+        b["swap_results"] = rest + [{"old": old, "new": new, "old_name": name(old), "new_name": name(new) if new else "",
+                                     "done": sw["done"], "failed": sw["failed"], "at": time.strftime("%d.%m %H:%M")}]
+        b.pop("swap", None)
+        self.log(f"{what} — поставок {len(sw['done'])} из {sw['total']}",
+                 lvl="warn" if sw["failed"] else "info")
+        return started
+
+    def common_order(self, s):
+        """Поставка внутри общей заявки на все кластеры — пересоздать её отдельно нельзя."""
+        b = self.batch
+        return bool(b.get("multi")) and str(s.get("order_id")) == str((b.get("order") or {}).get("order_id"))
+
+    def swap_one(self, s, old, new, recreate, what):
+        """Товар old → new в одной поставке: штуки и коробки те же. Заявки ещё нет — новый состав и новый
+        черновик. Заявка есть — меняем состав в Озоне и создаём грузоместа заново; Озон отказал — поставка
+        остаётся как была (или, если пользователь разрешил recreate, заявка отменяется и создаётся заново).
+        new None — товар убирается; кроме него в поставке ничего не было — поставка (и её заявка) отменяется.
+        Возвращает True, если поставка пошла в конвейер."""
+        b = self.batch
+        M = b.get("order") or {}
+        if not s.get("order_id") and (s.get("submitting") or (b.get("multi") and M.get("submitting"))):
+            raise OzonError("заявка уже отправлена в Озон, но ответа ещё нет — нажмите «Продолжить», потом повторите замену")
+        s["swaps"] = int(s.get("swaps") or 0) + 1
+        tag = f"w{s['swaps']}-"
+
+        def count(q):
+            for p in b["products"]:
+                if p["sku"] in (old, new):
+                    p["qty"] = max(0, int(p.get("qty") or 0) + (q if p["sku"] == new else -q))
+
+        def close():
+            s.update({"cancelled": True, "status": "cancelled", "error": None})
+            s.pop("queued", None)
+            s.setdefault("warn", []).append(f"{what}. Больше в поставке ничего не было — она отменена")
+            count(q)
+            self.log(s["warn"][-1], s, "warn")
+
+        if not s.get("order_id"):
+            src, boxes = s.get("items_orig") or s["items"], s.get("boxes_orig") or s["boxes"]
+            q = int(src.get(old) or 0)
+            if not swap_items(src, old, new):
+                close()
+                return False
+            s["items"], s["boxes"] = swap_items(src, old, new), swap_boxes(boxes, old, new, tag)
+            for f in ("items_orig", "boxes_orig", "items_plan", "boxes_plan", "limit", "limit_reason", "draft_id",
+                      "draft_at", "slots", "slots_at", "storage_wh", "tried_slots"):
+                s.pop(f, None)
+            if b.get("multi") and not M.get("order_id"):     # общий черновик был со старым товаром
+                for f in ("draft_id", "draft_at", "slots", "slots_at"):
+                    M.pop(f, None)
+            if not s.get("excluded"):
+                s.update({"status": "new", "error": None})
+                self.failed_now.discard(skey(s))
+            count(q)
+            self.log(f"{what}, {q} шт", s)
+            return False
+
+        self.unpipe(s)
+        groups = list(self.groups_of(s))
+        q = int(s["items"].get(old) or 0)
+        items, boxes = swap_items(s["items"], old, new), swap_boxes(s["boxes"], old, new, tag)
+        if not items and self.common_order(s):
+            self.pipe_add(s)
+            raise OzonError("в этом кластере других товаров нет, а заявка общая на все кластеры — отменить в ней "
+                            "один кластер программа не может. Уберите его в кабинете Озона")
+        try:
+            if items and not s.get("supply_id"):
+                self.fetch_order(s["order_id"], [s])
+            # от отправки до ответа — без остановки: иначе в Озоне новый товар, а в программе старый
+            flag, self.api.stop_flag = self.api.stop_flag, None
+            try:
+                if items:
+                    self.update_content(s, items)
+                else:
+                    self.cancel_order(s)
+            except OzonError as e:
+                if not items or not recreate or self.common_order(s):
+                    raise
+                self.log(f"Озон не дал изменить состав ({e}) — отменяю заявку и создаю новую", s, "warn")
+                self.recreate_order(s, items, boxes)
+            finally:
+                self.api.stop_flag = flag
+        except OzonError:
+            if s["status"] not in ("done", "error"):
+                self.pipe_add(s)                 # поставка осталась со старым товаром — доделываем её
+            raise
+        self.failed_now.discard(skey(s))
+        for g in groups:                         # этикетки этих составов будут новые — отметки «Готово» снимаем
+            ST.set_label_done(self.pid, self.bid, g, False)
+        if not items:
+            close()
+            return False
+        count(q)
+        if not s.get("order_id"):                # прежняя заявка отменена — создаём новую
+            for f in ("items_plan", "boxes_plan", "offers", "items_synced"):
+                s.pop(f, None)
+            s.setdefault("warn", []).append(f"{what}. Заявка создана заново: новый номер, таймслот "
+                                            f"и все этикетки — старые не годятся")
+            self.save()
+            self.safe(s, self.supply_fn(s))
+            if s.get("order_id"):
+                self.pipe_add(s)
+            return bool(s.get("order_id"))
+        s["items"], s["boxes"] = items, boxes
+        if s.get("items_plan"):
+            s["items_plan"] = swap_items(s["items_plan"], old, new)
+            s["boxes_plan"] = swap_boxes(s.get("boxes_plan"), old, new, tag + "p")
+        for f in ("items_orig", "boxes_orig", "labels", "cargo_pdf", "verified", "labels_per_cargo"):
+            s.pop(f, None)
+        (s.get("offers") or {}).pop(old, None)
+        s["items_synced"] = True                 # состав только что задан нами — сверять со старым ответом не нужно
+        s["cargo_ids"] = {}
+        s.setdefault("warn", []).append(f"{what} — перепечатайте все этикетки этой поставки")
+        self.set(s, "cargo")
+        self.log(f"{what}, {q} шт. Состав заявки в Озоне изменён, грузоместа создаются заново", s)
+        self.pipe_add(s)
+        return True
+
+    def unpipe(self, s):
+        """Убрать поставку из конвейера: её грузоместа и этикетки будут другие. Грузоместа, которые Озон
+        создаёт прямо сейчас, дожидаемся — иначе он не даст изменить состав."""
+        it = next((x for x in self.pipe if x["s"] is s), None)
+        if it is None:
+            return
+        while it["stage"] == "cargo_wait":
+            self.check_stop()
+            try:
+                self._pipe_step(it)
+            except OzonError:
+                if self.stop.is_set():
+                    raise
+                break
+            if it["stage"] == "cargo_wait":
+                self.api.sleep(2 * self.api.speed)
+        self.pipe.remove(it)
+
     def update_content(self, s, items):
         body = {"order_id": int(s["order_id"]), "supply_id": int(s["supply_id"]),
                 "items": [{"sku": int(k), "quantity": int(v), "quant": 1} for k, v in items.items() if int(v) > 0]}
@@ -1019,14 +1270,23 @@ class Run:
             out += ". " + _content_errors(errs)
         return out
 
+    def cancel_order(self, s):
+        """Отменяет заявку поставки в Озоне. «Занята другой операцией» — повторяем: обычно проходит со второго раза."""
+        for attempt in range(3):
+            r = self.api.post("/v1/supply-order/cancel", {"order_id": int(s["order_id"])})
+            st = self.api.poll("/v1/supply-order/cancel/status", {"operation_id": r.get("operation_id")},
+                               lambda x: x.get("status") not in ("IN_PROGRESS", None, ""), interval=3, timeout=300)
+            if st.get("status") == "SUCCESS" or (st.get("result") or {}).get("is_order_cancelled"):
+                return
+            errs = st.get("error_reasons") or [str(st.get("status"))]
+            if attempt == 2 or not set(errs) & RETRY_CANCEL:
+                raise OzonError("Не удалось отменить прежнюю заявку: " + _reasons(errs))
+            self.api.sleep(15 * self.api.speed)
+
     def recreate_order(self, s, items, boxes):
         """Отменяет заявку поставки и готовит её к созданию заново с новым составом."""
         oid = int(s["order_id"])
-        r = self.api.post("/v1/supply-order/cancel", {"order_id": oid})
-        st = self.api.poll("/v1/supply-order/cancel/status", {"operation_id": r.get("operation_id")},
-                           lambda x: x.get("status") not in ("IN_PROGRESS", None, ""), interval=3, timeout=300)
-        if not (st.get("status") == "SUCCESS" or (st.get("result") or {}).get("is_order_cancelled")):
-            raise OzonError("Не удалось отменить прежнюю заявку: " + ", ".join(st.get("error_reasons") or [str(st.get("status"))]))
+        self.cancel_order(s)
         s.setdefault("replaced_orders", []).append(oid)
         for f in ("order_id", "order_number", "order_state", "supply_id", "storage_name", "cargo_ids", "labels",
                   "cargo_pdf", "verified", "labels_per_cargo", "slot", "no_slot", "draft_id", "draft_at", "slots",
@@ -1860,9 +2120,12 @@ class Run:
             fn(s)
         except Redirected as e:
             s.pop("no_slots_at", None)
+            swap = self.swap_wanted(s)
             self.set(s, "new")
             self.log(str(e), s)
             self.take_replacements()             # сразу в новый кластер (или к выбранной поставке)
+            if swap and not s.get("cancelled") and not s.get("order_id") and skey(s) not in self.failed_now:
+                self.safe(s, fn, later, quiet)   # кластер тот же, товар новый — создаём заново
         except NoSlots as e:
             if later is None or self.stop.is_set():
                 self.failed_now.add(skey(s))
@@ -1925,7 +2188,8 @@ def start(pid, bid):
         finally:
             if r:
                 r._apilog.close()
-            if (REPLACE.get(bid) or ADD.get(bid) or MERGE.get(bid) or RELAYOUT.get(bid) or NEWSUP.get(bid)) \
+            if (REPLACE.get(bid) or ADD.get(bid) or MERGE.get(bid) or RELAYOUT.get(bid) or NEWSUP.get(bid)
+                    or SWAP.get(bid)) \
                     and not stop.is_set():
                 # замену выбрали, когда работа уже заканчивалась — запускаем ещё раз
                 threading.Timer(0.3, lambda: start(pid, bid)).start()
