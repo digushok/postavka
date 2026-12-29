@@ -36,6 +36,11 @@ def oz(s):
                    for c in sup["cargoes"].values()))
 
 
+def cids(s, sku):
+    """Номера грузомест товара в поставке."""
+    return sorted(int(s["cargo_ids"][str(b["key"])]) for b in s["boxes"] if b["sku"] == sku)
+
+
 def load(bid):
     b = A.ST.load_batch(PID, bid)
     return b, {s["name"]: s for s in b["shipments"] if not s.get("cancelled")}
@@ -58,6 +63,7 @@ wait(bid)
 b, sh = load(bid)
 check(b["phase"] == "done", f"партия {b['phase']}")
 before = {n: (s["order_id"], s["slot"]) for n, s in sh.items()}
+s2_cargo, s2_pdf = cids(sh["Москва"], S2), open(os.path.join(A.ST.batch_dir(PID, bid), sh["Москва"]["labels"][f"{S2}x10"]), "rb").read()
 for g in (f"{S1}x24", f"{S2}x10"):
     A.api_batch_label_done({"id": bid, "group": g, "done": True})
 r = A.api_batch_swap({"id": bid, "old": S1, "new": S3})
@@ -72,7 +78,10 @@ qty = {p["sku"]: p["qty"] for p in b["products"]}
 check(qty == {S1: 0, S2: 20, S3: 72}, f"итоги по товарам: {qty}")
 check({g["id"] for g in b["groups"]} == {f"{S3}x24", f"{S2}x10"}, f"составы этикеток: {[g['id'] for g in b['groups']]}")
 check((b.get("labels_check") or {}).get("ok"), f"проверка этикеток: {(b.get('labels_check') or {}).get('summary')}")
-check(not A.ST.load_labels_done(PID, bid), "отметки «Готово» у переделанных этикеток сняты")
+check(list(A.ST.load_labels_done(PID, bid)) == [f"{S2}x10"], "«Готово» снято только у заменённого товара")
+check(cids(sh["Москва"], S2) == s2_cargo, f"грузоместа нетронутого товара те же: {s2_cargo}")
+check(open(os.path.join(A.ST.batch_dir(PID, bid), sh["Москва"]["labels"][f"{S2}x10"]), "rb").read() == s2_pdf, "и этикетки те же")
+check("Остальные прежние" in sh["Москва"]["warn"][-1] and not sh["Москва"].get("reprint_all"), sh["Москва"]["warn"][-1])
 check([p["sku"] for p in b["source"]["products"]] == [S3, S2] and b["source"]["rows"][0]["fixed"] == {S3: 48, S2: 20},
       "«Создать заново» возьмёт новый товар")
 res = b["swap_results"][0]
@@ -167,12 +176,13 @@ print("== 8. убрать товар из всей партии: где был �
 bid = make()
 wait(bid)
 b, sh = load(bid)
-msk, kzn_order = sh["Москва"]["order_id"], sh["Казань"]["order_id"]
+msk, kzn_order, s2_cargo = sh["Москва"]["order_id"], sh["Казань"]["order_id"], cids(sh["Москва"], S2)
 A.api_batch_swap({"id": bid, "old": S1, "remove": True})
 wait(bid)
 b, sh = load(bid)
 check(b["phase"] == "done" and list(sh) == ["Москва"] and sh["Москва"]["order_id"] == msk, f"партия {b['phase']}, остались: {list(sh)}")
 check(oz(sh["Москва"]) == ({S2: 20}, [("2", 10), ("2", 10)]), f"Москва в Озоне: {oz(sh['Москва'])}")
+check(cids(sh["Москва"], S2) == s2_cargo and "прежние" in sh["Москва"]["warn"][-1], f"грузоместа остального те же: {s2_cargo}")
 check(MOCK.orders[int(kzn_order)]["state"] == "CANCELLED", "заявка Казани отменена")
 check([g["id"] for g in b["groups"]] == [f"{S2}x10"] and b["labels_check"]["ok"], f"этикетки: {[g['id'] for g in b['groups']]}")
 check([p["sku"] for p in b["source"]["products"]] == [S2] and b["source"]["rows"][0]["fixed"] == {S2: 20}, "«Создать заново» — без него")
@@ -205,7 +215,57 @@ f = b["swap_results"][-1]["failed"]
 check([x["name"] for x in f] == ["Казань"] and "общая" in f[0]["why"] and not f[0]["order"], f"отказ: {f}")
 check(oz(sh["Москва"])[0] == {S2: 20} and oz(sh["Казань"])[0] == {S1: 24} and b["phase"] == "done", f"Москва пересобрана, партия {b['phase']}")
 
-print("== 11. ошибки ввода")
+print("== 11. Озон занят, потом удаляет; не даёт удалить; сам удалил прежние грузоместа")
+r_del, r_upd = MOCK.m_v1_cargoes_delete, MOCK.m_v1_supply_order_content_update
+busy = []
+
+
+def locked(body):
+    busy.append(1)
+    return {"errors": {"supply_error_reasons": ["SUPPLY_CARGOES_LOCKED"]}} if len(busy) < 3 else r_del(body)
+
+
+def wiped(body):
+    MOCK.supplies[int(body["supply_id"])]["cargoes"] = {}
+    return r_upd(body)
+
+
+for title, dele, upd, kept in [("занят, со второго-третьего раза удалил", locked, r_upd, True),
+                               ("удалять нельзя", lambda b: {"errors": {"supply_error_reasons": ["SUPPLY_CARGOES_IS_FINALIZED"]}}, r_upd, False),
+                               ("метода нет", lambda b: {}["нет"], r_upd, False),
+                               ("при смене состава грузоместа пропали", r_del, wiped, False)]:
+    MOCK.m_v1_cargoes_delete, MOCK.m_v1_supply_order_content_update = r_del, r_upd
+    bid = make()
+    wait(bid)
+    s2_cargo = cids(load(bid)[1]["Москва"], S2)
+    MOCK.m_v1_cargoes_delete, MOCK.m_v1_supply_order_content_update = dele, upd
+    A.api_batch_swap({"id": bid, "old": S1, "new": S3})
+    wait(bid)
+    b, sh = load(bid)
+    m = sh["Москва"]
+    check(b["phase"] == "done" and oz(m) == ({S3: 48, S2: 20}, [("2", 10), ("2", 10), ("3", 24), ("3", 24)])
+          and (cids(m, S2) == s2_cargo) == kept and bool(m.get("reprint_all")) == (not kept) and b["labels_check"]["ok"],
+          f"{title}: {b['phase']}, прежние {'сохранены' if kept else 'созданы заново'}, {m['warn'][-1]}")
+MOCK.m_v1_cargoes_delete, MOCK.m_v1_supply_order_content_update = r_del, r_upd
+
+print("== 12. «Изменить состав» одной поставки: меняются только изменённые коробки")
+bid = make()
+wait(bid)
+m = load(bid)[1]["Москва"]
+one, s2_cargo = cids(m, S1), cids(m, S2)
+A.api_batch_relayout({"id": bid, "key": W.skey(m), "layout": {S1: [[1, 24], [2, 12]], S2: [[2, 10]], S3: [[1, 5]]}})
+wait(bid)
+b, sh = load(bid)
+m = sh["Москва"]
+check(b["phase"] == "done" and oz(m) == ({S1: 48, S2: 20, S3: 5}, [("1", 12), ("1", 12), ("1", 24), ("2", 10), ("2", 10), ("3", 5)]), f"{oz(m)}")
+check(cids(m, S2) == s2_cargo and len(set(cids(m, S1)) & set(one)) == 1, "нетронутые грузоместа те же")
+A.api_batch_relayout({"id": bid, "key": W.skey(m), "layout": {S1: [[1, 24], [2, 12]], S2: [[3, 10]], S3: [[1, 5]]}})
+wait(bid)
+b, sh = load(bid)
+m = sh["Москва"]
+check(b["phase"] == "done" and set(s2_cargo) < set(cids(m, S2)) and b["labels_check"]["ok"], f"добавлена одна коробка: {m['warn'][-1]}")
+
+print("== 13. ошибки ввода")
 for body, want in [({"old": S1, "new": S1}, "тот же"), ({"old": S1, "new": ""}, "Выберите"), ({"old": "5", "new": S1}, "нет в поставках")]:
     try:
         A.api_batch_swap(dict(body, id=bid))

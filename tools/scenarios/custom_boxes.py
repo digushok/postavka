@@ -69,7 +69,7 @@ m = next(s for s in b["shipments"] if s["name"] == "Москва")
 items, cargo = oz(m)
 check(m["status"] == "done" and cargo == sorted([24] * 11 + [10] * 3) and items == {S1: 264, S2: 30},
       f"Москва {m['status']}: в Озоне {cargo}, состав {items}")
-check(len(MOCK.orders) == n_orders and any("перепечатайте" in w for w in m.get("warn", [])), "заявка та же, есть предупреждение о перепечатке")
+check(len(MOCK.orders) == n_orders and any("напечатайте" in w for w in m.get("warn", [])), "заявка та же, есть предупреждение о перепечатке")
 
 print("== 3. «Коробки» с другим количеством (S1 264 → 250: 10×24+10) — меняется состав заявки")
 A.api_batch_relayout({"id": bid, "key": W.skey(m), "layout": {S1: [[10, 24], [1, 10]], S2: [[3, 10]]}})

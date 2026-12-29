@@ -15,9 +15,16 @@ class Swap(unittest.TestCase):
         boxes = [{"key": "a", "sku": "1", "qty": 24}, {"key": "b", "sku": "2", "qty": 10}]
         out = W.swap_boxes(boxes, "1", "3", "w1-")
         self.assertEqual([(b["sku"], b["qty"]) for b in out], [("3", 24), ("2", 10)])
-        self.assertFalse({b["key"] for b in out} & {"a", "b"})                         # ключи новые у всех
+        self.assertNotIn(out[0]["key"], ("a", "b"))
+        self.assertEqual(out[1]["key"], "b")                                          # нетронутая — прежнее грузоместо
         self.assertEqual([b["sku"] for b in W.swap_boxes(boxes, "1", None, "w1-")], ["2"])
         self.assertEqual(boxes[0]["sku"], "1")                                        # исходные не меняются
+
+    def test_keep_boxes(self):
+        old = [{"key": "a", "sku": "1", "qty": 24}, {"key": "b", "sku": "1", "qty": 24}, {"key": "c", "sku": "2", "qty": 10}]
+        new = [{"key": "n1", "sku": "1", "qty": 24}, {"key": "n2", "sku": "1", "qty": 12}, {"key": "n3", "sku": "2", "qty": 10},
+               {"key": "n4", "sku": "2", "qty": 10}]
+        self.assertEqual([b["key"] for b in W.keep_boxes(old, new)], ["a", "n2", "c", "n4"])
 
     def test_affects(self):
         s = {"cluster_id": 5, "items": {"2": 10}, "items_orig": {"1": 24, "2": 10}}
