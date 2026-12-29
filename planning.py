@@ -9,6 +9,7 @@
 """
 import bisect
 import calendar
+import json
 import math
 import re
 import sqlite3
@@ -68,10 +69,9 @@ def active_skus(c, shop, today, last):
                             "AND date_msk >= ?", (shop, since)):
         out[str(sku)] = ""
     if "name" in DM._columns(c, "hist_posting_item") and out:
-        q = ",".join("?" * len(out))
-        for sku, name in c.execute(f"SELECT sku, MAX(name) FROM hist_posting_item WHERE shop = ? AND sku IN ({q}) "
-                                   "GROUP BY sku", (shop, *[int(s) for s in out])):
-            out[str(sku)] = name or ""
+        names = NB.order_names(c, shop)
+        for sku in out:
+            out[sku] = names.get(sku) or ""
     return out
 
 
@@ -298,6 +298,12 @@ def seller_price(c, shop, skus, since):
     """Средняя цена продавца за шт по заказам с since — для оценки упущенной выручки."""
     if "price" not in DM._columns(c, "hist_posting_item") or not skus:
         return None
+    if len(skus) == 1:                              # по одному товару — одним чтением на все товары магазина
+        got = NB._memo_get(("seller_price", shop, since), lambda: {str(s): (a, b) for s, a, b in c.execute(
+            "SELECT sku, SUM(price * quantity), SUM(quantity) FROM hist_posting_item WHERE shop = ? AND "
+            "scheme = 'FBO' AND date_msk >= ? AND price > 0 GROUP BY sku", (shop, since))}, NB._same)
+        a, b = got.get(str(skus[0])) or (None, None)
+        return a / b if b else None
     q = ",".join("?" * len(skus))
     row = c.execute(f"SELECT SUM(price * quantity), SUM(quantity) FROM hist_posting_item WHERE shop = ? AND "
                     f"scheme = 'FBO' AND date_msk >= ? AND price > 0 AND sku IN ({q})",
@@ -362,6 +368,12 @@ def _col(cols, name, alias, fallback="NULL"):
 
 
 def supply_data(c, shop, today, clusters, skip=None, pct=None):
+    """_supply_data; в memo() — один раз на магазин (свои заявки нужны и плану, и общему сроку). Результат не менять."""
+    return NB._memo_get(("supply", shop, today, json.dumps([[x["id"], x["name"]] for x in clusters]),
+                         json.dumps(skip), pct), lambda: _supply_data(c, shop, today, clusters, skip, pct), NB._same)
+
+
+def _supply_data(c, shop, today, clusters, skip=None, pct=None):
     """Заявки FBO из «Статистики Ozon» 1.9: что едет (mart_supply_eta, иначе незакрытые поставки), срок поставки по
     кластеру (supply_lead_time, orders ≥ 3; иначе медиана created_date_msk → accepted_date за 60 дн. по поставкам)
     и все поставки (номера заявок, «ручная поставка появилась в Озоне»). Таблиц нет — None."""
@@ -371,12 +383,14 @@ def supply_data(c, shop, today, clusters, skip=None, pct=None):
     if any(x not in oc for x in SUPPLY_NEED) or any(x not in ic for x in ITEM_NEED):
         return None
     names = {x["id"]: x["name"] for x in clusters}
+    by_name = {}
 
     def cid_of(cl_id, cl_name):
         if cl_id and str(cl_id) in names:
             return str(cl_id)
-        m = DM.match_cluster(cl_name, clusters) if cl_name else None
-        return m["id"] if m else (str(cl_id) if cl_id else None)
+        if cl_name not in by_name:
+            by_name[cl_name] = (DM.match_cluster(cl_name, clusters) if cl_name else None) or {}
+        return by_name[cl_name].get("id") or (str(cl_id) if cl_id else None)
 
     eta = _col(oc, "eta_date", "o", _col(oc, "arrival_date", "o"))
     rows = c.execute(
@@ -510,6 +524,21 @@ def _hm(dt):
     return dt.strftime("%d.%m %H:%M") if dt else ""
 
 
+def _last_order(c, shop):
+    """(время последнего заказа FBO,). День заказа — тот же created_at по Москве, поэтому хватает двух последних дней."""
+    day = c.execute("SELECT MAX(date_msk) FROM hist_posting_item WHERE shop = ?", (shop,)).fetchone()[0]
+    try:
+        since = _add(day, -1)
+        row = c.execute("SELECT MAX(created_at) FROM hist_posting_item WHERE shop = ? AND scheme = 'FBO' AND "
+                        "date_msk >= ?", (shop, since)).fetchone()
+        if row[0]:
+            return row
+    except (TypeError, ValueError):
+        pass
+    return c.execute("SELECT MAX(created_at) FROM hist_posting_item WHERE shop = ? AND scheme = 'FBO'",
+                     (shop,)).fetchone()
+
+
 def data_times(c, shop, skus=None):
     """По какое время загружены заказы и остатки (время МСК): заказы — последний успешный сбор «postings»
     (runs/run_methods «Статистики Ozon»), а если его нет или он раньше — последний заказ; остатки — snapshot_at
@@ -517,8 +546,7 @@ def data_times(c, shop, skus=None):
     → (заказы, остатки), None — неизвестно."""
     orders = stock = None
     if "created_at" in DM._columns(c, "hist_posting_item"):
-        row = NB._memo_get(("last_order", shop), lambda: c.execute(
-            "SELECT MAX(created_at) FROM hist_posting_item WHERE shop = ? AND scheme = 'FBO'", (shop,)).fetchone(), tuple)
+        row = NB._memo_get(("last_order", shop), lambda: _last_order(c, shop), tuple)
         orders = _msk_dt(row[0]) if row else None
     if NB._has_table(c, "run_methods") and {"collector", "started_at", "status"} <= DM._columns(c, "run_methods"):
         row = c.execute("SELECT MAX(started_at) FROM run_methods WHERE shop = ? AND collector = 'postings' "
@@ -576,8 +604,9 @@ def recent_rates(c, shop, skus, var, s0, until, rules, stock_at=None):
     pf = end - timedelta(days=7)
     # «платит» есть не у всех заказов (отчёт ЛК догружается позже) — у остальных: цена продавца × доля «платит»
     # ближайшего заказа того же объёма, где она есть (иначе цена продавца у всех — одна шкала)
-    parsed = sorted((dt, var.get(str(sku)), qty, price, cprice, canc) for sku, ts, qty, price, cprice, canc in rows
-                    for dt in [_msk_dt(ts)] if dt is not None and var.get(str(sku)) is not None)
+    parsed = sorted(((dt, var.get(str(sku)), qty, price, cprice, canc) for sku, ts, qty, price, cprice, canc in rows
+                     for dt in [_msk_dt(ts)] if dt is not None and var.get(str(sku)) is not None),
+                    key=lambda r: [(x is not None, x) for x in r])     # «платит» известно не у всех: None — не число
     ratios = {}
     for dt, v, _q, price, cprice, _c in parsed:
         if price and cprice:
@@ -1717,10 +1746,10 @@ def shop_plan(profile, clusters=None, manual=None, inbound=None, today=None, pat
         missing = [s_ for s_ in set(cards) | {x["skus"][0] for x in hidden if x["kind"] == "card"}
                    if not skus.get(s_)]
         if missing:
-            for s_, nm in c.execute(f"SELECT sku, MAX(name) FROM hist_posting_item WHERE shop = ? AND sku IN "
-                                    f"({','.join('?' * len(missing))}) GROUP BY sku",
-                                    (shop, *[int(x) for x in missing if str(x).isdigit()])):
-                skus[str(s_)] = nm or ""
+            names = NB.order_names(c, shop)
+            for s_ in missing:
+                if s_ in names:
+                    skus[s_] = names[s_] or ""
         gone = {x["key"][2:]: x["reason"] for x in hidden if x["key"].startswith("g:")}
         steps = len(batches) + len(cards)
         step = 0
@@ -1734,9 +1763,10 @@ def shop_plan(profile, clusters=None, manual=None, inbound=None, today=None, pat
             tick()
             ln = gline[key]
             G_names = {}
-            for s_, nm in c.execute(f"SELECT sku, MAX(name) FROM hist_posting_item WHERE shop = ? AND sku IN "
-                                    f"({','.join('?' * len(ss))}) GROUP BY sku", (shop, *[int(x) for x in ss])):
-                G_names[str(s_)] = nm or ""
+            names = NB.order_names(c, shop)
+            for s_ in ss:
+                if str(s_) in names:
+                    G_names[str(s_)] = names[str(s_)] or ""
             no_name = [x for x in ss if not G_names.get(str(x)) and str(x).isdigit()]
             if no_name and {"sku", "name"} <= DM._columns(c, "dim_product"):
                 # SKU без продаж (новая или запасная карточка) — объём по названию из справочника товаров

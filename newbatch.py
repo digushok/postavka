@@ -27,9 +27,11 @@
 """
 import copy
 import json
+import os
 import re
 import sqlite3
 import threading
+import time
 from datetime import date, datetime, timedelta
 
 import demand as DM
@@ -111,12 +113,12 @@ def groups(profile, path=None, _conn=None, _shop=None, with_empty=False):
         if not _has_table(c, "sku_groups"):
             raise DM.DemandError("В базе «Статистики Ozon» нет групп SKU — обновите «Статистику Ozon»")
         # with_empty — и группы без продаж (только что созданные карточки): для привязки SKU к черновику
-        rows = c.execute(
-            "SELECT g.group_key, g.sku, MAX(i.name), COALESCE(MIN(i.date_msk), MAX(substr(g.collected_at, 1, 10)), ''), "
-            "COALESCE(MAX(i.date_msk), MAX(substr(g.collected_at, 1, 10)), ''), COALESCE(SUM(i.quantity), 0) "
-            f"FROM sku_groups g {'LEFT ' if with_empty else ''}JOIN hist_posting_item i ON i.shop = g.shop "
-            "AND i.sku = g.sku AND i.scheme = 'FBO' "
-            "WHERE g.shop = ? AND g.group_key IS NOT NULL GROUP BY 1, 2", (shop,)).fetchall()
+        stats, rows = sku_stats(c, shop), []
+        for key, sku, made in c.execute("SELECT group_key, sku, MAX(substr(collected_at, 1, 10)) FROM sku_groups "
+                                        "WHERE shop = ? AND group_key IS NOT NULL GROUP BY 1, 2", (shop,)):
+            name, first, last, units, n = stats.get(str(sku), {}).get("FBO") or (None, None, None, None, 0)
+            if n or with_empty:
+                rows.append((key, sku, name, first or made or "", last or made or "", units or 0))
         offers = dict(((k, str(s)), o) for k, s, o in c.execute(
             "SELECT group_key, sku, offer_id FROM sku_groups WHERE shop = ?", (shop,)))
     except sqlite3.Error as e:
@@ -165,6 +167,56 @@ class memo:
         _MEMO.d = self.prev
 
 
+def _same(x):
+    return x
+
+
+STATS = {}                  # (файл базы, магазин) → (отпечаток базы, sku_stats): база не менялась — второй раз не читаем
+
+
+def _db_sig(path):
+    """Время и размер файла базы и его журнала -wal; менялась меньше 2 секунд назад — None (может меняться сейчас)."""
+    sig = []
+    for f in (path, path + "-wal"):
+        try:
+            st = os.stat(f)
+        except OSError:
+            sig.append(None)
+            continue
+        if time.time() - st.st_mtime < 2:
+            return None
+        sig.append((st.st_mtime_ns, st.st_size))
+    return tuple(sig) if sig[0] else None
+
+
+def sku_stats(c, shop):
+    """Итоги заказов по товарам — одно чтение на все расчёты, пока база не изменилась (названия, первые и последние
+    продажи нужны «Планированию», «Ценам», группам и подбору образцов). Не менять результат!
+    {sku: {схема: (название, первый день, последний день, штук, заказов)}}."""
+    def read():
+        path = next((r[2] for r in c.execute("PRAGMA database_list") if r[1] == "main"), "")
+        sig = _db_sig(path) if path else None      # отпечаток — до чтения: изменится во время него — прочитаем снова
+        hit = STATS.get((path, shop))
+        if sig and hit and hit[0] == sig:
+            return hit[1]
+        out = {}
+        for sku, scheme, *r in c.execute("SELECT sku, scheme, MAX(name), MIN(date_msk), MAX(date_msk), SUM(quantity), "
+                                         "COUNT(*) FROM hist_posting_item WHERE shop = ? GROUP BY sku, scheme", (shop,)):
+            out.setdefault(str(sku), {})[scheme] = tuple(r)
+        if sig:
+            STATS[(path, shop)] = (sig, out)
+        return out
+    return _memo_get(("sku_stats", shop), read, _same)
+
+
+def order_names(c, shop):
+    """{sku: название из заказов} (любая схема); None — в заказах названия нет."""
+    out = {}
+    for sku, by in sku_stats(c, shop).items():
+        out[sku] = max((r[0] for r in by.values() if r[0] is not None), default=None)
+    return out
+
+
 def _memo_get(key, fn, cp=copy.deepcopy):
     d = getattr(_MEMO, "d", None)
     if d is None:
@@ -210,8 +262,9 @@ def _load_group_db(c, shop, key):
         f"FROM hist_posting_item i LEFT JOIN hist_posting p ON p.shop = i.shop AND p.posting_number = i.posting_number "
         f"WHERE i.shop = ? AND i.scheme = 'FBO' AND i.sku IN ({q}) ORDER BY 3", (shop, *skus)).fetchall()
     stock, by_cl = {}, {}
+    cond, days = DM.snap_days(c, shop)
     for sku, d, cl, a in c.execute(f"SELECT sku, date_msk, cluster_name, SUM(available) FROM snap_stock_cluster "
-                                   f"WHERE shop = ? AND sku IN ({q}) GROUP BY 1, 2, 3", (shop, *skus)):
+                                   f"WHERE shop = ? AND sku IN ({q}) {cond}GROUP BY 1, 2, 3", (shop, *skus, *days)):
         stock.setdefault(str(sku), {})
         stock[str(sku)][d] = stock[str(sku)].get(d, 0) + (a or 0)
         by_cl.setdefault(str(sku), {}).setdefault(d, {})[cl] = a or 0
@@ -299,10 +352,23 @@ def black_friday(year):
     return d - timedelta(days=(d.weekday() - 4) % 7)
 
 
+_CAL = {}                   # год → (календарь, его распродажи): спрашивают на каждый день каждого товара
+
+
 def _cal_spans(rules, year):
-    """Распродажи Озона из sale_calendar на этот год: [(с, по, affects, название)]."""
+    """Распродажи Озона из sale_calendar на этот год: [(с, по, affects, название)]. Результат не менять."""
+    cal = rules.get("sale_calendar") or []
+    hit = _CAL.get(year)
+    if hit and hit[0] == cal:
+        return hit[1]
+    out = _cal_spans_of(cal, year)
+    _CAL[year] = (copy.deepcopy(cal), out)
+    return out
+
+
+def _cal_spans_of(cal, year):
     out = []
-    for e in rules.get("sale_calendar") or []:
+    for e in cal:
         if "black_friday" in e:
             a = black_friday(year) - timedelta(days=int(e.get("black_friday") or 0))
             b = a + timedelta(days=max(1, int(e.get("days") or 1)) - 1)
@@ -326,8 +392,14 @@ def sale_event(rules, day):
 
 
 def _spans(rules, group, sku, year):
-    """Исключения для товара группы: календарь Озона + exclusions (по группе — ключ или название группы, по SKU)."""
-    out = _cal_spans(rules, year)
+    """Исключения для товара группы: календарь Озона + exclusions (по группе — ключ или название группы, по SKU).
+    Спрашивают на каждый заказ — в memo() считаются один раз (правила во время расчёта не меняются на месте)."""
+    return _memo_get(("spans", id(rules), group, str(sku), year),
+                     lambda: (rules, _spans_of(rules, group, sku, year)), _same)[1]     # rules — чтобы id не достался другим
+
+
+def _spans_of(rules, group, sku, year):
+    out = list(_cal_spans(rules, year))
     names = (_norm(group), _norm(rules.get("_gname")))
     for e in rules["exclusions"]:
         g = e.get("group")
@@ -761,10 +833,15 @@ def _words(name):
 
 def _first_days(c, shop):
     """[(группа, первый день заказов)] всех групп магазина — в memo() читается один раз на расчёт."""
-    return _memo_get(("first_days", shop), lambda: c.execute(
-        "SELECT g.group_key, MIN(i.date_msk) FROM sku_groups g JOIN hist_posting_item i ON i.shop = g.shop "
-        "AND i.sku = g.sku AND i.scheme = 'FBO' WHERE g.shop = ? AND g.group_key IS NOT NULL GROUP BY 1",
-        (shop,)).fetchall(), list)
+    def read():
+        out = {}
+        for key, sku in c.execute("SELECT group_key, sku FROM sku_groups WHERE shop = ? AND group_key IS NOT NULL "
+                                  "ORDER BY 1", (shop,)):
+            r = sku_stats(c, shop).get(str(sku), {}).get("FBO")
+            if r:
+                out[key] = min(x for x in (out.get(key), r[1]) if x) if out.get(key) or r[1] else None
+        return list(out.items())
+    return _memo_get(("first_days", shop), read, list)
 
 
 def next_batch(c, shop, G, key, start, rules, D):
@@ -1276,6 +1353,12 @@ def plan(profile, products, clusters, refs, rules=None, today=None, path=None, s
     refs — ключи групп-образцов из ozon_data; share_refs / size_refs — какие из них брать в доли и в размер (None — все);
     refs пусто — образцы подбираются сами (auto_refs); days — «на сколько дней партия» (только для этого расчёта);
     kind — вид товара новой партии (card / flash), если по названиям товаров не понять."""
+    with memo():                            # группы и профили образцов читаются из базы один раз
+        return _plan(profile, products, clusters, refs, rules, today, path, skip, total, share_refs, size_refs, days,
+                     kind)
+
+
+def _plan(profile, products, clusters, refs, rules, today, path, skip, total, share_refs, size_refs, days, kind):
     raw_rules = rules if rules is not None else (profile or {}).get("calc_rules") or {}
     rules = DM.check_rules(raw_rules)
     if days:

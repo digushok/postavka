@@ -492,7 +492,7 @@ def _names(c, shop):
     """{sku: название}: карточка, иначе последний заказ."""
     out = {}
     if NB._has_table(c, "hist_posting_item"):
-        out = {str(s): n for s, n in c.execute("SELECT sku, MAX(name) FROM hist_posting_item WHERE shop = ? GROUP BY sku", (shop,))}
+        out = NB.order_names(c, shop)
     if {"sku", "name"} <= DM._columns(c, "dim_product"):
         out.update({str(s): n for s, n in c.execute(
             "SELECT sku, MAX(name) FROM dim_product WHERE shop = ? AND sku IS NOT NULL GROUP BY sku", (shop,)) if n})
