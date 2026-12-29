@@ -23,6 +23,7 @@
 
 Все правила — в DEFAULT_RULES, у магазина хранится своя копия (правится в «Настройках»).
 """
+import functools
 import json
 import math
 import os
@@ -211,8 +212,13 @@ class DemandError(ValueError):
     pass
 
 
+@functools.lru_cache(maxsize=8192)
+def _norm(s):
+    return re.sub(r"[^0-9a-zа-я]+", "", s.lower().replace("ё", "е"))
+
+
 def norm(name):
-    return re.sub(r"[^0-9a-zа-я]+", "", str(name or "").lower().replace("ё", "е"))
+    return _norm(str(name or ""))
 
 
 def match_cluster(name, clusters):
@@ -365,6 +371,7 @@ def connect(path):
     uri = "file:" + urllib.request.pathname2url(os.path.abspath(path)) + "?mode=ro"
     c = sqlite3.connect(uri, uri=True, timeout=15)
     c.execute("PRAGMA query_only=1")
+    c.execute("PRAGMA cache_size=-65536")       # 64 МБ на время расчёта (по умолчанию 2): страницы не читаются с диска снова
     return c
 
 
@@ -379,7 +386,12 @@ def shops_of(path):
         pass
     c = connect(path)
     try:
-        codes = [r[0] for r in c.execute("SELECT DISTINCT shop FROM hist_posting_item WHERE scheme='FBO'")]
+        # от магазина к магазину по индексу, а не DISTINCT по всем заказам базы
+        codes, x = [], c.execute("SELECT MIN(shop) FROM hist_posting_item").fetchone()[0]
+        while x is not None:
+            if c.execute("SELECT 1 FROM hist_posting_item WHERE shop = ? AND scheme = 'FBO' LIMIT 1", (x,)).fetchone():
+                codes.append(x)
+            x = c.execute("SELECT MIN(shop) FROM hist_posting_item WHERE shop > ?", (x,)).fetchone()[0]
     except sqlite3.Error as e:
         raise DemandError(f"База «Статистики Ozon» не читается: {e}")
     finally:
@@ -402,6 +414,22 @@ def pick_shop(path, profile):
     raise DemandError("Не понятно, какой магазин «Статистики Ozon» брать — выберите его в «Настройках» → «Расчёт по спросу»")
 
 
+def snap_days(c, shop, since=None, until=None):
+    """Условие «AND date_msk IN (…)» со всеми днями снимков остатков магазина (с since по until) и его параметры.
+    Индекс таблицы — (магазин, день, товар, …): со списком дней SQLite сразу берёт строки товара, а без него
+    перебирает снимки всех товаров магазина за всё время. Дни не разобрать — без условия."""
+    lo, hi = c.execute("SELECT (SELECT MIN(date_msk) FROM snap_stock_cluster WHERE shop = ?), "
+                       "(SELECT MAX(date_msk) FROM snap_stock_cluster WHERE shop = ?)", (shop, shop)).fetchone()
+    try:
+        a, b = date.fromisoformat(max(lo, since or lo)), date.fromisoformat(min(hi, until or hi))
+    except (TypeError, ValueError):
+        return "", []
+    days = [(a + timedelta(days=i)).isoformat() for i in range((b - a).days + 1)]
+    if len(days) > 5000:
+        return "", []
+    return f"AND date_msk IN ({','.join('?' * len(days))}) ", days
+
+
 def load_sku(c, shop, sku, since, until, asof=None):
     """Заказы по дням и кластерам и остатки SKU из базы ozon_data. asof — дата расчёта: снимки позже неё не берутся
     (расчёт «на прошлую дату» видит только то, что было известно тогда).
@@ -413,9 +441,11 @@ def load_sku(c, shop, sku, since, until, asof=None):
         "WHERE i.shop = ? AND i.sku = ? AND i.scheme = 'FBO' AND +i.date_msk >= ? AND +i.date_msk <= ? "
         "GROUP BY 1, 2, 3, 4", (shop, int(sku), since, until)).fetchall()
     top = asof or "9999-12-31"
+    cond, days = snap_days(c, shop, since, top)
     by_cluster = c.execute(
-        "SELECT date_msk, cluster_name, SUM(available) FROM snap_stock_cluster WHERE shop = ? AND sku = ? "
-        "AND +date_msk >= ? AND +date_msk <= ? GROUP BY +date_msk, cluster_name", (shop, int(sku), since, top)).fetchall()
+        f"SELECT date_msk, cluster_name, SUM(available) FROM snap_stock_cluster WHERE shop = ? AND sku = ? {cond}"
+        "AND +date_msk >= ? AND +date_msk <= ? GROUP BY +date_msk, cluster_name",
+        (shop, int(sku), *days, since, top)).fetchall()
     daily_stock = {}
     for d, _, v in by_cluster:
         daily_stock[d] = daily_stock.get(d, 0) + (v or 0)
@@ -579,7 +609,8 @@ def load_prices(c, shop, sku, since, until):
         per = {}
         for d, p, q in c.execute(
                 "SELECT date_msk, customer_price, SUM(quantity) FROM hist_posting_item WHERE shop = ? AND sku = ? "
-                "AND scheme = 'FBO' AND date_msk >= ? AND date_msk <= ? AND customer_price > 1 GROUP BY 1, 2",
+                "AND scheme = 'FBO' AND +date_msk >= ? AND +date_msk <= ? AND customer_price > 1 "
+                "GROUP BY +date_msk, customer_price",
                 (shop, int(sku), since, until)):
             per.setdefault(d, []).append((float(p), float(q or 0)))
         for d, lst in per.items():
@@ -689,17 +720,19 @@ def blocked_clusters(rules, clusters, today):
 
 def cluster_stock(by_cluster, clusters):
     """Остатки по дням в кластерах отгрузки: {дата: {cluster_id: шт}}."""
-    cst = {}
+    cst, ids = {}, {}                           # ids — кластер каждого названия: строк тысячи, названий десятки
     for d, name, v in by_cluster or []:
-        cl = match_cluster(name, clusters)
-        if cl:
-            cst.setdefault(d, {})
-            cst[d][cl["id"]] = cst[d].get(cl["id"], 0) + (v or 0)
+        if name not in ids:
+            ids[name] = (match_cluster(name, clusters) or {}).get("id")
+        k = ids[name]
+        if k is not None:
+            x = cst.setdefault(d, {})
+            x[k] = x.get(k, 0) + (v or 0)
     return cst
 
 
 def demand_by_cluster(orders, daily_stock, rules, sku, today, clusters=None, by_cluster=None, day_mult=None,
-                      before=None):
+                      before=None, cst=None):
     """Спрос по кластерам доставки, шт/день (взвешенно по давности), доля отмен, откуда возили.
     clusters + by_cluster (остатки по дням и кластерам) — чтобы не учитывать неполные дни кластера.
     Возвращает (спрос {кластер_доставки: шт/день}, отмены {кластер: (отменено, всего)},
@@ -708,7 +741,7 @@ def demand_by_cluster(orders, daily_stock, rules, sku, today, clusters=None, by_
     дни в расчёте до первого снимка остатков — дефицит в них не проверен (пропущенный снимок — «нет данных», не 0),
     кластеры, где своего товара почти не было: полных дней < 7 {кластер_доставки: полных дней}).
     day_mult {дата: множитель} — вес дня по цене для покупателя; before — дни раньше этой даты не в счёт
-    (товара ещё не было в продаже)."""
+    (товара ещё не было в продаже); cst — уже посчитанный cluster_stock(by_cluster, clusters)."""
     W = int(rules["demand_window_days"])
     hl = float(rules["half_life_days"]) or 1e9
     days = [(today - timedelta(days=i)).isoformat() for i in range(1, W + 1)]
@@ -738,19 +771,22 @@ def demand_by_cluster(orders, daily_stock, rules, sku, today, clusters=None, by_
             continue
         qd.setdefault(to, {})
         qd[to][d] = qd[to].get(d, 0.0) + q
-    cst = cluster_stock(by_cluster, clusters) if clusters and by_cluster else {}
+    if not (clusters and by_cluster):
+        cst = {}
+    elif cst is None:
+        cst = cluster_stock(by_cluster, clusters)
+    nxt_day = {d: (date.fromisoformat(d) + timedelta(days=1)).isoformat() for d in use} if cst else {}
     thr_k = float(rules["partial_day_pct"]) / 100
     dem, partial, low_own, few = {}, {}, {}, {}
     for to, per in qd.items():
         days_to = dict(use)
         if cst and use:
             serve = serve_of(to, src, rules, clusters, [])
-
-            def left(d):
-                return sum(cst[d].get(k, 0) for k in serve) if d in cst else None
+            own = {d: sum(x.get(k, 0) for k in serve) for d, x in cst.items()}   # свой товар по дням
+            left = own.get                         # дня нет в снимках — None
 
             def ran_out(d):
-                nxt = left((date.fromisoformat(d) + timedelta(days=1)).isoformat())
+                nxt = left(nxt_day[d])
                 return nxt is not None and nxt <= 0
             # средний спрос для порога — взвешенный, по дням, когда свой товар был и не кончился за день
             full = [d for d in use if left(d) is None or (left(d) > 0 and not ran_out(d))]
@@ -1106,8 +1142,9 @@ def plan_sku(prod, clusters, rules, orders, daily_stock, stock_rows, today, warn
             warnings.append(f"{label}: цена для покупателя недавно менялась на {pinfo['change_pct']:+d}% "
                             f"(сейчас {pinfo['now']:,} ₽, с такой ценой {pinfo['in_band']} дн.) — спрос по старой "
                             "цене, проверьте".replace(",", " "))
+    cst = cluster_stock(by_cluster, clusters)
     dem, canc, src, ndays, no_stock, partial, low_own, no_snap, few = demand_by_cluster(
-        orders, daily_stock, rules, sku, today, clusters, by_cluster, mult, before)
+        orders, daily_stock, rules, sku, today, clusters, by_cluster, mult, before, cst)
     win = [(today - timedelta(days=i)).isoformat() for i in range(1, W + 1)]
     sales = sorted(d for d in win if (not before or d >= before) and sale_days(rules, d))
     if sales and float(rules["sale_day_weight"]) < 1:
@@ -1162,7 +1199,6 @@ def plan_sku(prod, clusters, rules, orders, daily_stock, stock_rows, today, warn
                 warnings.append(f"{label}: в кластере «{to or 'не указан'}» отмен {100 * c / t:.0f}% из {t:.0f} шт — "
                                 f"больше среднего по товару ({avg_c:.0f}%)")
     sup = to_supply(dem, src, rules, clusters, warnings)
-    cst = cluster_stock(by_cluster, clusters)
     snap_days = [d for d in ((today - timedelta(days=i)).isoformat() for i in range(1, W + 1)) if d in cst]
     own_out = {c["id"]: sum(1 for d in snap_days if cst[d].get(c["id"], 0) <= 0) / len(snap_days)
                for c in clusters} if snap_days else None

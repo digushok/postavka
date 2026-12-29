@@ -341,14 +341,17 @@ def api_dropoff_fav(b):
     return {"profile": pub_profile(p)}
 
 
+INFO_MAX = 1000          # товаров в одном запросе /v3/product/info/list (предел Озона; «Статистика» берёт столько же)
+
+
 def lookup_products(skus):
     skus = [str(s).strip() for s in skus if str(s).strip().isdigit()]
     if not skus:
         return {}
     out = {}
     c = client()
-    for i in range(0, len(skus), 100):
-        part = skus[i:i + 100]
+    for i in range(0, len(skus), INFO_MAX):
+        part = skus[i:i + INFO_MAX]
         r = c.post("/v3/product/info/list", {"sku": [int(s) for s in part]})
         for it in r.get("items") or []:
             ids = {str(it.get("sku") or "")} | {str(x.get("sku")) for x in it.get("sources") or [] if x.get("sku")}
@@ -524,6 +527,7 @@ def api_batches(_):
         ships = b["shipments"]
         if all(s.get("cancelled") for s in ships):      # отменённая партия — показываем её состав
             ships = [dict(s, cancelled=False) for s in ships]
+        done = ST.load_labels_done(pid, b["id"]) if b.get("files") else {}
         out.append({"id": b["id"], "created": b["created"], "title": b.get("title") if b.get("renamed") else "",
                     "name": batch_name(b), "phase": b["phase"],
                     "cities": len([s for s in ships if not s.get("cancelled")]),
@@ -533,8 +537,7 @@ def api_batches(_):
                     "demo": b.get("demo"),
                     "api_log": os.path.isfile(os.path.join(ST.batch_dir(pid, b["id"]), "api.log")),
                     "labels": len(b.get("groups") or []) if b.get("files") else 0,
-                    "labels_done": len([g for g in b.get("groups") or []
-                                        if g["id"] in ST.load_labels_done(pid, b["id"])]) if b.get("files") else 0})
+                    "labels_done": len([g for g in b.get("groups") or [] if g["id"] in done])})
     return {"batches": out}
 
 
@@ -998,12 +1001,23 @@ def _plan_file(pid):
     return os.path.join(ST.DATA, "plan", f"{pid}.json")
 
 
+PLAN_READ = {}           # {id магазина: (время и размер файла, расчёт)}: расписание и бот смотрят его каждую минуту
+
+
 def _plan_cached(pid):
+    """Сохранённый расчёт магазина; файл не менялся — из памяти. Результат не менять на месте."""
     try:
+        st = os.stat(_plan_file(pid))
+        sig, hit = (st.st_mtime_ns, st.st_size, st.st_ino), PLAN_READ.get(pid)
+        if hit and hit[0] == sig:
+            return hit[1]
         with open(_plan_file(pid), "r", encoding="utf-8") as f:
-            return json.load(f)
+            res = json.load(f)
     except (OSError, ValueError):
+        PLAN_READ.pop(pid, None)
         return None
+    PLAN_READ[pid] = (sig, res)
+    return res
 
 
 def _plan_one(p, today, progress=None):
@@ -1373,9 +1387,9 @@ def recent_cards(limit=400):
             break
     ids = sorted(set(ids), reverse=True)[:limit]
     out = []
-    for i in range(0, len(ids), 100):
+    for i in range(0, len(ids), INFO_MAX):
         PR.report(4 + 6 * i / max(len(ids), 1), 10, f"Названия и даты карточек: {i} из {len(ids)}")
-        r = c.post("/v3/product/info/list", {"product_id": ids[i:i + 100]})
+        r = c.post("/v3/product/info/list", {"product_id": ids[i:i + INFO_MAX]})
         for it in r.get("items") or []:
             sku = it.get("sku") or next((x.get("sku") for x in it.get("sources") or [] if x.get("sku")), None)
             if sku:

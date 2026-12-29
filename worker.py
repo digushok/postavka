@@ -2795,14 +2795,31 @@ def slot_waiting(s):
             and not s.get("slot_watch_off"))
 
 
+_SLOT_IDLE = {}              # {(магазин, партия): время batch.json}, где таймслота никто не ждёт — до изменения не читаем
+
+
+def _batch_mtime(pid, bid):
+    try:
+        return os.stat(os.path.join(ST.batch_dir(pid, bid), "batch.json")).st_mtime_ns
+    except OSError:
+        return None
+
+
 def pull_slots(pid, bid, force=False, now=None):
     """Поставки партии, созданные без таймслота: спрашиваем Озон (/v3/supply-order/get), не выбран ли таймслот
     в кабинете. Выбран — записываем его в партию (у общей заявки — всем её поставкам). Возвращает, сколько подтянули."""
     now = now or time.time()
     if is_running(bid) or filling(bid):
         return 0                         # партия сохраняется своим потоком — проверим в следующий раз
+    at = _batch_mtime(pid, bid)          # до чтения: сохранят во время него — прочитаем снова
+    if at and _SLOT_IDLE.get((pid, bid)) == at:
+        return 0
     b = ST.load_batch(pid, bid)
     if not b:
+        return 0
+    if not any(slot_waiting(s) for s in b["shipments"]):
+        if at and time.time_ns() - at > 2e9:        # только что сохранённую — ещё раз: время файла могло совпасть
+            _SLOT_IDLE[(pid, bid)] = at
         return 0
     due = [s for s in b["shipments"] if slot_waiting(s)
            and (force or now - float(s.get("slot_checked_at") or 0) >= SLOT_CHECK_EVERY)]
