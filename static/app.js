@@ -1322,7 +1322,7 @@ function renderBatch(b) {
     ${b.phase !== "cancelling" && ships.some(waiting) ? `<div class="banner" style="margin:14px 0 0"><b>Ждут создания: ${ships.filter(waiting).map((s) => esc(s.name)).join(", ")}.</b> ${b.running ? "Заявки будут созданы по очереди — Озон не даёт создавать их все сразу. Делать ничего не нужно." : "Нажмите «Продолжить», чтобы создать заявки."}</div>` : ""}
     ${b.filling ? `${pgHtml({ title: "Ставлю таймслоты в Озоне", text: `${b.filling.done} из ${b.filling.total} заявок`, pct: 100 * b.filling.done / Math.max(b.filling.total, 1) || null, note: "Можно не ждать: итог появится в строках поставок и в журнале." })}` : ""}
     ${b.swap && busy ? pgHtml({ title: b.swap.new ? "Меняю товар во всей партии" : b.swap.old ? "Убираю товар из всей партии" : "Состав партии изменится", text: b.swap.total ? `${b.swap.total - b.swap.todo.length} из ${b.swap.total} поставок` : "жду текущий запрос к Озону", pct: b.swap.total ? 100 * (b.swap.total - b.swap.todo.length) / b.swap.total || null : null, note: "" }) : ""}
-    ${!b.swap && b.phase !== "cancelling" ? (b.swap_results || []).map((r, i) => swapResult(r, i, busy)).join("") : ""}
+    ${!b.swap && b.phase !== "cancelling" ? (b.swap_results || []).map((r, i) => swapResult(b, r, i, busy)).join("") : ""}
     ${b.phase === "cancelling" ? (() => { const all = ships.filter((s) => s.order_id && (s.status === "cancelled" || s.status === "cancelling")); const ok = all.filter((s) => s.status === "cancelled").length; return pgHtml({ title: "Отменяю заявки в Озоне", text: all.length ? `отменено ${ok} из ${all.length}` : "", pct: all.length ? 100 * ok / all.length || null : null, note: "Это займёт до пары минут. Можно не ждать: итог появится здесь." }); })() : ""}
     ${b.phase === "cancelled" ? `<div class="banner" style="margin:14px 0 0">Все заявки этой партии отменены${b.cancel_result?.at ? " " + esc(b.cancel_result.at) : ""}. Чтобы отправить те же товары снова, нажмите «Создать заново».</div>` : ""}
     ${b.error && b.phase !== "cancelled" ? `<div class="banner err" style="margin:14px 0 0">${esc(b.error)}</div>` : ""}
@@ -1400,8 +1400,8 @@ function renderBatch(b) {
                lines: Object.entries(m).sort((a, z) => z[0] - a[0]).map(([q, n]) => [n, +q]) };
     });
     const res = await boxEditor(`Изменить поставку: ${esc(s.name)}`, items, s.order_id
-      ? dialogText("Заявка уже создана: грузоместа этой поставки будут созданы в Озоне заново — <b>все её этикетки нужно перепечатать</b>. Если изменится количество или товары, программа изменит и состав заявки в Озоне (можно не позже чем за 2 дня до отгрузки курьером или за час до таймслота; новый товар склад может не принять). Если Озон не даст — ничего не поменяется, будет ошибка с причиной.",
-        "<b>Перепечатайте все этикетки после изменения.</b> Срок изменения состава — не позднее чем за 2 дня до сдачи курьеру или за час до таймслота. Склад может отклонить новый товар.")
+      ? dialogText("Заявка уже создана: в Озоне поменяются грузоместа только тех коробок, которые вы измените, — <b>их этикетки нужно напечатать заново</b>, у остальных они прежние. Если изменится количество или товары, программа изменит и состав заявки в Озоне (можно не позже чем за 2 дня до отгрузки курьером или за час до таймслота; новый товар склад может не принять). Если Озон не даст — ничего не поменяется, будет ошибка с причиной.",
+        "<b>Напечатайте этикетки изменённых коробок.</b> Срок изменения состава — не позднее чем за 2 дня до сдачи курьеру или за час до таймслота. Склад может отклонить новый товар.")
       : dialogText("Заявка ещё не создана — состав и коробки просто заменятся."), { add: true, products: addableProducts(b) });
     if (!res) return;
     try {
@@ -1569,8 +1569,11 @@ function swapList(b) {
   }).filter((x) => x.ships.length);
 }
 const shipsN = (n) => `${n} ${n % 10 === 1 && n % 100 !== 11 ? "поставке" : "поставках"}`;
-const swapResult = (r, i, busy) => `<div class="banner ${r.failed.length ? "warn" : ""}" style="margin:14px 0 0">
-  ${r.done.length ? `<b>${r.new ? `«${esc(r.old_name)}» заменён на «${esc(r.new_name)}»` : `«${esc(r.old_name)}» убран`} в ${shipsN(r.done.length)}.</b> Старые этикетки этих поставок не годятся — напечатайте новые.` : ""}
+// поставки, где прежние грузоместа сохранить не вышло
+const reprintAll = (b, r) => b.shipments.filter((s) => s.reprint_all && !s.cancelled && r.done.includes(s.name)).map((s) => s.name);
+const swapResult = (b, r, i, busy) => `<div class="banner ${r.failed.length ? "warn" : ""}" style="margin:14px 0 0">
+  ${r.done.length ? `<b>${r.new ? `«${esc(r.old_name)}» заменён на «${esc(r.new_name)}»` : `«${esc(r.old_name)}» убран`} в ${shipsN(r.done.length)}.</b> ${r.new ? "Напечатайте этикетки нового товара, у остальных они прежние." : "У остальных товаров этикетки прежние."}` : ""}
+  ${reprintAll(b, r).length ? `<div class="warn-text">Перепечатайте все этикетки: ${reprintAll(b, r).map(esc).join(", ")}.</div>` : ""}
   ${r.failed.length ? `<div><b>${r.new ? "Не заменён" : "Не убран"} «${esc(r.old_name)}»:</b></div>${r.failed.map((x) => `<div class="small">${esc(x.name)} — ${esc(x.why)}</div>`).join("")}` : ""}
   ${busy ? "" : `<div class="actions" style="margin-top:8px">${r.failed.length ? `<button class="btn soft sm" data-swapretry="${i}">Повторить</button>${r.failed.some((x) => x.order) ? `<button class="btn soft sm" data-swapnew="${i}">Создать заявки заново…</button>` : ""}` : ""}<button class="btn ghost sm" data-swapok="1">Скрыть</button></div>`}</div>`;
 async function sendSwap(b, body) {
@@ -1618,7 +1621,7 @@ async function askSwap(b) {
     $("#swSum").innerHTML = !old || (mode === "swap" && !pick) ? "" : all ? '<span class="warn-text">Других товаров в партии нет — чтобы убрать всё, нажмите «Отменить заявки».</span>'
       : `<div><b>${esc(old.name)}${pick && mode === "swap" ? ` → ${esc(pick.name || pick.sku)}` : ""}</b>: ${fmt(old.units)} шт в ${shipsN(old.ships.length)}.${mode === "swap" ? " Штуки и коробки останутся те же." : ""}</div>
         ${gone.length ? `<div class="warn-text">Кроме него ничего нет: ${gone.map((s) => esc(s.name)).join(", ")}. ${gone.some((s) => s.order_id) ? "Эти заявки в Озоне будут отменены, вернуть их нельзя." : "Эти поставки не будут созданы."}</div>` : ""}
-        ${made > gone.filter((s) => s.order_id).length ? '<div class="warn-text">Этикетки этих поставок сделаются заново — напечатанные раньше не годятся.</div>' : ""}`;
+        ${made > gone.filter((s) => s.order_id).length ? `<div class="warn-text">${mode === "swap" ? "Напечатать нужно будет только этикетки этого товара, у остальных они прежние." : "У остальных товаров грузоместа и этикетки прежние."}</div>` : ""}`;
     yes.textContent = mode === "swap" ? "Заменить" : "Убрать товар";
     yes.disabled = !old || all || (mode === "swap" && !pick);
   };

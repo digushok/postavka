@@ -32,6 +32,9 @@
   «Заменить или убрать товар» во всей партии (6.13.0): очередь `SWAP`, `take_swaps` → `run_swap` → `swap_one` (new None — убрать);
   ход — `b.swap` (после остановки доделывает «Продолжить»), итог — `b.swap_results`; отказ Озона — поставка не меняется,
   `recreate` — отменить заявку и создать новую; `/api/batch/swap`, `askSwap` в app.js; сценарий `swap_product`. На настоящем Озоне не проверено.
+  Нетронутые грузоместа остаются (6.14.0, и в `relayout`): `renew_cargo` — коробки с прежним ключом (`keep_boxes`), лишние удаляет
+  `cargo_step` (`cargo_drop`, `/v1/cargoes/delete` — до 70, нельзя удалить все); не вышло — `cargo_retry` → `cargo_anew` (все заново,
+  `reprint_all`). На настоящем Озоне не проверено. Описание API Озона — `docs/api_specs` в репозитории ozon_data.
   Без таймслота — фоновая `start_slot_watch` (раз в минуту `slot_watch_tick`, по поставке раз в `SLOT_CHECK_EVERY` = 10 мин
   `pull_slots`: таймслот из `/v3/supply-order/get` → `orders[].timeslot.timeslot`, 3.4.0).
   «Заполнить таймслоты» (3.11.0): `fill_options` (`/v2/supply-order/timeslot/list` каждой заявки без слота), `start_fill_slots` →

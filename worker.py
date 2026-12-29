@@ -159,14 +159,24 @@ def swap_items(items, old, new):
 
 
 def swap_boxes(boxes, old, new, tag):
-    """Те же коробки с товаром new вместо old (new None — без коробок old). Ключи новые у всех: грузоместа создаются заново."""
+    """Те же коробки с товаром new вместо old (new None — без коробок old). Ключи новые только у заменённых:
+    остальные грузоместа в Озоне остаются прежними."""
     out = []
     for n, b in enumerate(boxes or [], 1):
-        sku = (str(new) if new else None) if str(b["sku"]) == str(old) else str(b["sku"])
-        if sku is None:
-            continue
-        out.append(dict(b, sku=sku, key=f"{tag}{n:03d}-{sku}-{b['qty']}"))
+        if str(b["sku"]) != str(old):
+            out.append(dict(b))
+        elif new:
+            out.append(dict(b, sku=str(new), key=f"{tag}{n:03d}-{new}-{b['qty']}"))
     return out
+
+
+def keep_boxes(old, boxes):
+    """Новая раскладка boxes; коробки, которые уже есть в old (тот же товар и столько же штук), берут прежний
+    ключ — их грузоместа не переделываются."""
+    have = {}
+    for b in old or []:
+        have.setdefault((str(b["sku"]), int(b["qty"])), []).append(b)
+    return [dict(xs.pop(0)) if (xs := have.get((str(b["sku"]), int(b["qty"])))) else b for b in boxes]
 
 
 def swap_source(src, old, new, info):
@@ -817,6 +827,8 @@ class Run:
             except OzonError as e:
                 if self.stop.is_set():
                     raise
+                if self.cargo_retry(s, it, e):
+                    continue                     # прежние грузоместа сохранить не вышло — создаём все заново
                 self.pipe.remove(it)
                 self.ship_error(s, e)
             if it.get("stage") == "done" and it in self.pipe:
@@ -1015,8 +1027,15 @@ class Run:
         txt = "; ".join(f"{sku}: " + "+".join(f"{a}×{b}" if a > 1 else str(b) for a, b in rows) for sku, rows in lay.items())
         changed_qty = items != {k: int(v) for k, v in s["items"].items() if int(v) > 0}
         s.setdefault("relayouts", []).append({"at": time.strftime("%d.%m %H:%M"), "layout": lay})
+        boxes = keep_boxes(s["boxes"], boxes)
+        self.unpipe(s)
         if s.get("order_id") and changed_qty:
-            self.update_content(s, items)              # не удалось — ошибка, коробки не меняются
+            try:
+                self.update_content(s, items)          # не удалось — ошибка, коробки не меняются
+            except OzonError:
+                if s["status"] not in ("done", "error"):
+                    self.pipe_add(s)
+                raise
         names = {p["sku"]: (p.get("short") or p.get("name") or p["sku"]) for p in self.batch["products"]}
         old = {k: int(v) for k, v in s["items"].items() if int(v) > 0}
         diff = [f"+{names.get(k, k)}" for k in items if k not in old] + [f"−{names.get(k, k)}" for k in old if k not in items]
@@ -1024,22 +1043,134 @@ class Run:
             txt += " (" + ", ".join(diff) + ")"
         for p in self.batch["products"]:                # итог по товару — сумма по поставкам
             p["qty"] = int(p.get("qty") or 0) + int(items.get(p["sku"], 0)) - old.get(p["sku"], 0)
-        s["items"], s["boxes"] = items, boxes
+        s["items"] = items
         for f in ("items_orig", "boxes_orig", "items_plan", "boxes_plan"):
             s.pop(f, None)
         if not s.get("order_id"):
+            s["boxes"] = boxes
             self.log(f"Коробки изменены: {txt}", s)
             self.save()
             return False
-        s["cargo_ids"] = {}
-        for f in ("labels", "cargo_pdf", "verified", "labels_per_cargo"):
-            s.pop(f, None)
-        s.setdefault("warn", []).append("Коробки изменены вручную — перепечатайте все этикетки этой поставки")
+        self.failed_now.discard(skey(s))
+        tail = self.renew_cargo(s, boxes)
+        s.setdefault("warn", []).append(f"Коробки изменены вручную — {tail}")
         self.set(s, "cargo")
-        self.log(f"Коробки изменены: {txt}" + (" (состав заявки в Озоне изменён)" if changed_qty else "")
-                 + " — грузоместа создаются заново", s)
+        self.log(f"Коробки изменены: {txt}" + (" (состав заявки в Озоне изменён)" if changed_qty else "") + f" — {tail}", s)
         self.pipe_add(s)
         return True
+
+    # --------------------------------------------------------- часть грузомест — прежние (6.14.0)
+    def renew_cargo(self, s, boxes):
+        """Новый список грузомест созданной поставки. Коробки с прежним ключом сохраняют своё грузоместо и
+        этикетку; остальные прежние удаляются из Озона (cargo_drop, шаг cargo_step), новые создаются.
+        Возвращает текст, какие этикетки печатать."""
+        ids = s.get("cargo_ids") or {}
+        old, keys = s["boxes"], {str(b["key"]) for b in boxes}
+        keep = {k: v for k, v in ids.items() if k in keys}
+        s.pop("reprint_all", None)
+        s.pop("verified", None)
+        if not keep or any(str(b["key"]) not in ids for b in old):
+            s["boxes"] = boxes                   # сохранять нечего (или прежние созданы не все)
+            self.cargo_anew(s, old)
+            return "напечатайте этикетки этой поставки заново"
+        gid = lambda b: f"{b['sku']}x{b['qty']}"   # noqa: E731
+        gone, added = [b for b in old if str(b["key"]) not in keys], [b for b in boxes if str(b["key"]) not in ids]
+        changed = {gid(b) for b in gone + added}
+        s["boxes"], s["cargo_ids"], s["cargo_keep"] = boxes, keep, True
+        s["cargo_drop"] = list(s.get("cargo_drop") or []) + [v for k, v in ids.items() if k not in keys]
+        s["labels"] = {g: r for g, r in (s.get("labels") or {}).items() if g not in changed}
+        s["cargo_pdf"] = {k: r for k, r in (s.get("cargo_pdf") or {}).items() if k in keep}
+        for g in changed:                        # этикетки этих составов изменились — отметки «Готово» снимаем
+            ST.set_label_done(self.pid, self.bid, g, False)
+        if not added:
+            return "этикетки остальных товаров прежние"
+        names = {p["sku"]: (p.get("short") or p.get("name") or p["sku"]) for p in self.batch["products"]}
+        what = ", ".join(dict.fromkeys(f"{names.get(b['sku'], b['sku'])} по {b['qty']} шт" for b in added))
+        return f"напечатайте новые этикетки: {what}. Остальные прежние"
+
+    def cargo_anew(self, s, old=None):
+        """Все грузоместа поставки — заново (прежние удалит delete_current_version)."""
+        s["anew"] = int(s.get("anew") or 0) + 1
+        for g in {**self.groups_of(s), **self.groups_of({"boxes": old or []})}:
+            ST.set_label_done(self.pid, self.bid, g, False)
+        s["boxes"] = [dict(b, key=f"a{s['anew']}-{n:03d}-{b['sku']}-{b['qty']}") for n, b in enumerate(s["boxes"], 1)]
+        s["cargo_ids"] = {}
+        for f in ("labels", "cargo_pdf", "verified", "labels_per_cargo", "cargo_drop", "cargo_keep"):
+            s.pop(f, None)
+
+    def cargo_retry(self, s, it, e):
+        """Озон не дал поменять только часть грузомест — создаём заново все, как раньше. Нет связи — не повод:
+        «Продолжить» доделает."""
+        if not s.get("cargo_keep") or it["stage"] not in ("cargo", "cargo_wait", "label"):
+            return False
+        if (e.path and e.status is None) or (e.status and (int(e.status) >= 500 or int(e.status) == 429)):
+            return False
+        self.cargo_anew(s)
+        s["reprint_all"] = True
+        s.setdefault("warn", []).append("Прежние грузоместа сохранить не удалось, все созданы заново — перепечатайте "
+                                        "все этикетки этой поставки")
+        for k in ("drop_op", "drop_ids", "drop_t", "live_ok", "verify_t", "n", "first"):
+            it.pop(k, None)
+        it.update({"stage": "cargo", "chunks": None, "op": None, "t": time.time()})
+        self.set(s, "cargo")
+        self.log(f"Прежние грузоместа сохранить не удалось ({e}) — создаю все заново", s, "warn")
+        return True
+
+    def cargo_step(self, s, it):
+        """Перед созданием новых грузомест, когда часть прежних остаётся: сверяем, что в Озоне сейчас есть, и
+        удаляем лишние. Один запрос за вызов; True — можно создавать новые."""
+        if it.get("live_ok") and not s.get("cargo_drop"):
+            return True
+        if not it.get("live_ok"):
+            r = self.api.post("/v2/cargoes/get", {"supplies": [{"supply_id": int(s["supply_id"])}]})
+            live = {int(c["cargo_id"]) for x in r.get("supplies") or [] for c in x.get("cargoes") or [] if c.get("cargo_id")}
+            mine, drop = {int(x) for x in s["cargo_ids"].values()}, {int(x) for x in s.get("cargo_drop") or []}
+            if mine - live:
+                raise OzonError(f"Озон удалил прежние грузоместа: {len(mine - live)}")
+            if live - mine - drop:
+                raise OzonError(f"в поставке есть другие грузоместа: {len(live - mine - drop)}")
+            s["cargo_drop"] = sorted(drop & live)
+            it["live_ok"] = True
+            self.save()
+            return False
+        if it.get("drop_op"):
+            r = self.api.post("/v1/cargoes/delete/status", {"operation_id": it["drop_op"]})
+            status = str(r.get("status") or "").upper()
+            if status in ("", "IN_PROGRESS", "UNSPECIFIED", "STATUS_UNSPECIFIED"):
+                if time.time() - it["drop_t"] > 300:
+                    raise OzonError("Озон долго удаляет грузоместа")
+                return False
+            it["drop_op"] = None
+            if status != "SUCCESS":
+                self.drop_failed(it, r.get("errors"), status)
+                return False
+            s["cargo_drop"] = [x for x in s["cargo_drop"] if x not in it["drop_ids"]]
+            self.save()
+            return False
+        if time.time() < it.get("drop_wait", 0):
+            return False
+        it.setdefault("drop_t", time.time())
+        it["drop_ids"] = s["cargo_drop"][:70]            # больше 70 за раз Озон не принимает
+        r = self.api.post("/v1/cargoes/delete", {"supply_id": int(s["supply_id"]), "cargo_ids": [str(x) for x in it["drop_ids"]]})
+        it["drop_op"] = r.get("operation_id")
+        if not it["drop_op"]:
+            self.drop_failed(it, r.get("errors"), "нет operation_id")
+        return False
+
+    def drop_failed(self, it, errors, status):
+        """Отказ удалить грузоместа. Озон занят (ещё применяет новый состав) — повторим через 10 секунд, до 5 минут."""
+        e = errors or {}
+        codes = [str(x) for x in e.get("supply_error_reasons") or []] + \
+                [str(c) for x in e.get("cargo_error_reasons") or [] for c in x.get("error_reasons") or []]
+        if "SUPPLY_CARGOES_LOCKED" in codes and time.time() - it["drop_t"] < 300:
+            it["drop_wait"] = time.time() + 10 * self.api.speed
+            return
+        if codes and set(codes) <= {"CARGO_NOT_FOUND"}:
+            it["live_ok"] = False                # часть уже удалена — сверяем заново
+            it["miss"] = it.get("miss", 0) + 1
+            if it["miss"] < 3:
+                return
+        raise OzonError("грузоместа не удалены: " + (", ".join(codes) or str(status)))
 
     # --------------------------------------------------------- заменить товар во всей партии (6.13.0)
     def take_swaps(self):
@@ -1108,7 +1239,7 @@ class Run:
 
     def swap_one(self, s, old, new, recreate, what):
         """Товар old → new в одной поставке: штуки и коробки те же. Заявки ещё нет — новый состав и новый
-        черновик. Заявка есть — меняем состав в Озоне и создаём грузоместа заново; Озон отказал — поставка
+        черновик. Заявка есть — меняем состав в Озоне и грузоместа этого товара (renew_cargo); Озон отказал — поставка
         остаётся как была (или, если пользователь разрешил recreate, заявка отменяется и создаётся заново).
         new None — товар убирается; кроме него в поставке ничего не было — поставка (и её заявка) отменяется.
         Возвращает True, если поставка пошла в конвейер."""
@@ -1181,8 +1312,9 @@ class Run:
                 self.pipe_add(s)                 # поставка осталась со старым товаром — доделываем её
             raise
         self.failed_now.discard(skey(s))
-        for g in groups:                         # этикетки этих составов будут новые — отметки «Готово» снимаем
-            ST.set_label_done(self.pid, self.bid, g, False)
+        if not items or not s.get("order_id"):   # поставки (или прежней заявки) больше нет — отметки «Готово» снимаем
+            for g in groups:
+                ST.set_label_done(self.pid, self.bid, g, False)
         if not items:
             close()
             return False
@@ -1192,23 +1324,24 @@ class Run:
                 s.pop(f, None)
             s.setdefault("warn", []).append(f"{what}. Заявка создана заново: новый номер, таймслот "
                                             f"и все этикетки — старые не годятся")
+            s["reprint_all"] = True
             self.save()
             self.safe(s, self.supply_fn(s))
             if s.get("order_id"):
                 self.pipe_add(s)
             return bool(s.get("order_id"))
-        s["items"], s["boxes"] = items, boxes
+        s["items"] = items
         if s.get("items_plan"):
             s["items_plan"] = swap_items(s["items_plan"], old, new)
             s["boxes_plan"] = swap_boxes(s.get("boxes_plan"), old, new, tag + "p")
-        for f in ("items_orig", "boxes_orig", "labels", "cargo_pdf", "verified", "labels_per_cargo"):
+        for f in ("items_orig", "boxes_orig"):
             s.pop(f, None)
         (s.get("offers") or {}).pop(old, None)
         s["items_synced"] = True                 # состав только что задан нами — сверять со старым ответом не нужно
-        s["cargo_ids"] = {}
-        s.setdefault("warn", []).append(f"{what} — перепечатайте все этикетки этой поставки")
+        tail = self.renew_cargo(s, boxes)
+        s.setdefault("warn", []).append(f"{what} — {tail}")
         self.set(s, "cargo")
-        self.log(f"{what}, {q} шт. Состав заявки в Озоне изменён, грузоместа создаются заново", s)
+        self.log(f"{what}, {q} шт. Состав заявки в Озоне изменён — {tail}", s)
         self.pipe_add(s)
         return True
 
@@ -1235,6 +1368,8 @@ class Run:
                 "items": [{"sku": int(k), "quantity": int(v), "quant": 1} for k, v in items.items() if int(v) > 0]}
         r = self.api.post("/v1/supply-order/content/update", body)
         errs = [e for e in r.get("errors") or r.get("error_reasons") or [] if e != "UNSPECIFIED"]
+        if errs == ["SAME_SKU"]:                 # в Озоне уже такой состав (прервались сразу после изменения)
+            return
         if errs and not r.get("operation_id"):
             raise OzonError("Состав не изменён: " + _content_errors(errs))
         st = self.api.poll("/v1/supply-order/content/update/status", {"operation_id": r["operation_id"]},
@@ -1242,6 +1377,8 @@ class Run:
                            interval=3, timeout=300)
         if "SUCCESS" not in str(st.get("status") or "").upper():
             errs = [e for e in st.get("errors") or [] if e != "UNSPECIFIED"]
+            if errs == ["SAME_SKU"]:
+                return
             det = st.get("error_details") or {}
             errs += [c for c in det.get("code") or [] if c not in errs]
             txt = _content_errors(errs or [st.get("status")])
@@ -1290,7 +1427,8 @@ class Run:
         s.setdefault("replaced_orders", []).append(oid)
         for f in ("order_id", "order_number", "order_state", "supply_id", "storage_name", "cargo_ids", "labels",
                   "cargo_pdf", "verified", "labels_per_cargo", "slot", "no_slot", "draft_id", "draft_at", "slots",
-                  "slots_at", "tried_slots", "pass_done", "items_orig", "boxes_orig", "submitting", "limit", "limit_reason"):
+                  "slots_at", "tried_slots", "pass_done", "items_orig", "boxes_orig", "submitting", "limit", "limit_reason",
+                  "cargo_keep", "cargo_drop"):
             s.pop(f, None)
         s["items"], s["boxes"] = items, boxes
         s.update({"status": "new", "error": None})
@@ -1338,6 +1476,8 @@ class Run:
 
         if st == "cargo":
             s.setdefault("cargo_ids", {})
+            if it["chunks"] is None and s.get("cargo_keep") and s["cargo_ids"] and not self.cargo_step(s, it):
+                return                                 # сначала удаляем грузоместа, которых больше нет
             if it["chunks"] is None and not s["cargo_ids"] and not s.get("items_synced"):
                 self.sync_supply_items(s)              # что на самом деле в заявке у Озона
             if it["chunks"] is None:
@@ -1396,6 +1536,7 @@ class Run:
             if not s.get("verified"):
                 if not self.verify_contents(s, it):
                     return                    # Озон ещё считает составы — проверим на следующем шаге
+            s.pop("cargo_keep", None)                  # состав всех грузомест, и прежних тоже, подтверждён
             groups = self.groups_of(s)
             if all(g in s["labels"] and os.path.exists(os.path.join(self.dir, s["labels"][g])) for g in groups):
                 it["stage"] = "pass"
@@ -1584,6 +1725,8 @@ class Run:
             self.log(f"Состав грузомест подтверждён Озоном: {len(ids)} из {len(ids)}", s)
         except OzonError as e:
             if "не совпадает" in str(e):
+                raise
+            if s.get("cargo_keep"):              # часть грузомест прежние — без подтверждения Озона не рискуем
                 raise
             # сама проверка недоступна (метод/права) — не блокируем, этикетки всё равно раскладываются по номерам
             s["verified"] = "unavailable"
@@ -2418,7 +2561,7 @@ def sync_cargoes(api, s, products):
     s["boxes"], s["cargo_ids"], s["items"] = boxes, cargo_ids, items
     s["verified"] = len(boxes)                        # состав взят у самого Озона
     s["items_synced"] = True
-    for f in ("items_orig", "boxes_orig", "labels"):
+    for f in ("items_orig", "boxes_orig", "labels", "cargo_keep", "cargo_drop"):
         s.pop(f, None)
     s["cargo_pdf"] = {k: v for k, v in (s.get("cargo_pdf") or {}).items() if k in kept}
     note = "Грузоместа изменены в кабинете Озона — перепечатайте этикетки этой поставки"

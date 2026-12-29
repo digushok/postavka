@@ -392,6 +392,25 @@ class MockOzon:
                 for cid in sup["cargoes"] if cid in ids]})
         return {"supplies": out}
 
+    def m_v1_cargoes_delete(self, b):
+        sup, ids = self.supplies[int(b["supply_id"])], {int(x) for x in b["cargo_ids"]}
+        if ids - set(sup["cargoes"]):
+            return {"errors": {"cargo_error_reasons": [{"cargo_id": x, "error_reasons": ["CARGO_NOT_FOUND"]}
+                                                       for x in ids - set(sup["cargoes"])]}}
+        if ids == set(sup["cargoes"]):
+            return {"errors": {"supply_error_reasons": ["CANT_DELETE_ALL_CARGOES"]}}
+        op = f"cd-{self._id()}"
+        self.ops[op] = {"sup": sup, "ids": ids, "polls": 0}
+        return {"operation_id": op}
+
+    def m_v1_cargoes_delete_status(self, b):
+        op = self.ops[b["operation_id"]]
+        op["polls"] += 1
+        if op["polls"] < 2:
+            return {"status": "IN_PROGRESS"}
+        op["sup"]["cargoes"] = {k: v for k, v in op["sup"]["cargoes"].items() if k not in op["ids"]}
+        return {"status": "SUCCESS"}
+
     def m_v1_supply_order_content_update(self, b):
         if os.environ.get("MOCK_NO_CONTENT_UPDATE"):
             raise KeyError("content update")             # «метод недоступен» → 400
