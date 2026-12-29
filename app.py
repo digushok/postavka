@@ -507,6 +507,8 @@ def _batch_view(pid, b):
     if wait and b["running"]:                    # нажали «Повторить», а программа ещё занята — «ждёт очереди»
         b["shipments"] = [dict(s, queued=True) if W.skey(s) in wait and not s.get("order_id") else s
                           for s in b["shipments"]]
+    if W.SWAP.get(b["id"]) and b["running"] and not b.get("swap"):
+        b["swap"] = {"total": 0, "todo": []}     # замену товара нажали, программа ещё не дошла до неё
     b["labels_done"] = ST.load_labels_done(pid, b["id"])
     b["barcodes"] = _barcodes_view(pid, b)
     b["name"], b["auto_name"] = batch_name(b), b.get("auto_title") or P.auto_title(b.get("products"), b.get("created"))
@@ -758,6 +760,41 @@ def api_batch_relayout(b):
         ST.save_batch(pid, bt)
     W.start(pid, b["id"])
     return {"started": True}
+
+
+def api_batch_swap(b):
+    """Заменить товар во всей партии (6.13.0): old → new во всех её поставках, штуки и коробки те же.
+    remove — не заменить, а убрать товар; поставки, где был только он, отменяются.
+    keys — только эти поставки (повтор после отказа), recreate — где Озон не даёт изменить состав, отменить
+    заявку и создать новую."""
+    pid = ST.get_profile()["id"]
+    bt = ST.load_batch(pid, b["id"])
+    if not bt:
+        raise OzonError("Нет такой партии")
+    if bt.get("phase") in ("cancelling", "cancelled"):
+        raise OzonError("Заявки этой партии отменены — менять товар негде")
+    old, new = str(b.get("old") or "").strip(), str(b.get("new") or "").strip()
+    if b.get("remove"):
+        new = None
+    elif not new.isdigit():
+        raise OzonError("Выберите товар, на который заменить")
+    if old == new:
+        raise OzonError("Выбран тот же самый товар")
+    keys = [str(k) for k in b.get("keys") or []] or None
+    n = sum(1 for s in bt["shipments"] if W.swap_affects(s, old, keys))
+    if not n:
+        raise OzonError("Этого товара нет в поставках партии")
+    if not new and not any(W.swap_items(s["items"], old, None) for s in bt["shipments"] if not s.get("cancelled")):
+        raise OzonError("Других товаров в партии нет — чтобы убрать всё, нажмите «Отменить заявки»")
+    W.SWAP.setdefault(b["id"], []).append({"old": old, "new": new, "prods": _new_products(bt, {new: 1}) if new else {}, "keys": keys,
+                                           "recreate": bool(b.get("recreate"))})
+    if W.is_running(b["id"]):
+        return {"queued": True, "count": n}
+    if bt.get("phase") in ("done", "error", "stopped"):
+        bt["phase"] = "partial"
+        ST.save_batch(pid, bt)
+    W.start(pid, b["id"])
+    return {"started": True, "count": n}
 
 
 def _parse_layout(raw):
@@ -1734,7 +1771,12 @@ def api_batch_ack(b):
     """Пользователь увидел итог отмены — больше окно не показываем."""
     pid = ST.get_profile()["id"]
     bt = ST.load_batch(pid, b["id"])
-    if bt and bt.get("cancel_result"):
+    if bt and b.get("swap"):                     # итог замены товара прочитан
+        if W.is_running(b["id"]):
+            raise OzonError("Дождитесь окончания работы")
+        bt.pop("swap_results", None)
+        ST.save_batch(pid, bt)
+    elif bt and bt.get("cancel_result"):
         bt["cancel_result"]["shown"] = True
         ST.save_batch(pid, bt)
     return {"ok": True}
@@ -1950,7 +1992,7 @@ ROUTES = {
     "/api/batch/stop": api_batch_stop, "/api/batch/cancel": api_batch_cancel,
     "/api/batch/rebuild": api_batch_rebuild,
     "/api/batch/ack": api_batch_ack, "/api/matrix/import": api_matrix_import, "/api/batch/rename": api_batch_rename, "/api/product_label/upload": api_product_label_upload, "/api/batch/label_done": api_batch_label_done, "/api/batch/check_labels": api_batch_check_labels,
-    "/api/batch/relabel": api_batch_relabel, "/api/batch/replace": api_batch_replace, "/api/batch/recommend": api_batch_recommend, "/api/batch/retry": api_batch_retry, "/api/batch/retry_all": api_batch_retry_all, "/api/batch/limit": api_batch_limit, "/api/demand/status": api_demand_status, "/api/demand/settings": api_demand_settings, "/api/demand/plan": api_demand_plan, "/api/demand/groups": api_demand_groups, "/api/demand/bind": api_demand_bind, "/api/demand/top": api_demand_top, "/api/plan/overview": api_plan_overview, "/api/plan/run": api_plan_run, "/api/plan/lines": api_plan_lines, "/api/plan/lines/save": api_plan_lines_save, "/api/plan/status": api_plan_status, "/api/prices/overview": api_prices_overview, "/api/prices/report": api_prices_report, "/api/prices/apply": api_prices_apply, "/api/prices/set": api_prices_set, "/api/plan/hide": api_plan_hide, "/api/plan/manual": api_plan_manual, "/api/demand/newplan": api_demand_newplan, "/api/telegram/get": TG.api_get, "/api/telegram/save": TG.api_save, "/api/telegram/check": TG.api_check, "/api/telegram/link": TG.api_link, "/api/telegram/unlink": TG.api_unlink, "/api/telegram/test": TG.api_test, "/api/drafts": api_drafts, "/api/draft/save": api_draft_save, "/api/draft/load": api_draft_load, "/api/draft/delete": api_draft_delete, "/api/products/find_new": api_find_new, "/api/products/search": api_product_search, "/api/products/latest_kind": api_latest_kind, "/api/demand/recommend": api_demand_recommend, "/api/job/status": api_job_status, "/api/demand/categories": api_demand_categories, "/api/batch/delete": api_batch_delete,
+    "/api/batch/relabel": api_batch_relabel, "/api/batch/swap": api_batch_swap, "/api/batch/replace": api_batch_replace, "/api/batch/recommend": api_batch_recommend, "/api/batch/retry": api_batch_retry, "/api/batch/retry_all": api_batch_retry_all, "/api/batch/limit": api_batch_limit, "/api/demand/status": api_demand_status, "/api/demand/settings": api_demand_settings, "/api/demand/plan": api_demand_plan, "/api/demand/groups": api_demand_groups, "/api/demand/bind": api_demand_bind, "/api/demand/top": api_demand_top, "/api/plan/overview": api_plan_overview, "/api/plan/run": api_plan_run, "/api/plan/lines": api_plan_lines, "/api/plan/lines/save": api_plan_lines_save, "/api/plan/status": api_plan_status, "/api/prices/overview": api_prices_overview, "/api/prices/report": api_prices_report, "/api/prices/apply": api_prices_apply, "/api/prices/set": api_prices_set, "/api/plan/hide": api_plan_hide, "/api/plan/manual": api_plan_manual, "/api/demand/newplan": api_demand_newplan, "/api/telegram/get": TG.api_get, "/api/telegram/save": TG.api_save, "/api/telegram/check": TG.api_check, "/api/telegram/link": TG.api_link, "/api/telegram/unlink": TG.api_unlink, "/api/telegram/test": TG.api_test, "/api/drafts": api_drafts, "/api/draft/save": api_draft_save, "/api/draft/load": api_draft_load, "/api/draft/delete": api_draft_delete, "/api/products/find_new": api_find_new, "/api/products/search": api_product_search, "/api/products/latest_kind": api_latest_kind, "/api/demand/recommend": api_demand_recommend, "/api/job/status": api_job_status, "/api/demand/categories": api_demand_categories, "/api/batch/delete": api_batch_delete,
     "/api/newcards/start": api_newcards_start, "/api/newcards/list": api_newcards_list, "/api/newcards/action": api_newcards_action,
     "/api/export": api_export, "/api/import": api_import,
     "/api/legacy/find": api_legacy_find, "/api/legacy/import": api_legacy_import, "/api/batch/sync": api_batch_sync, "/api/open": api_open_folder,

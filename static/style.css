@@ -640,6 +640,14 @@ body.drop-on .drop-zone { display: flex; }
 .nb-daily summary { cursor: pointer; color: var(--ink2); }
 .nb-daily tr.muted td { opacity: .55; }
 
+/* окно «Заменить или убрать товар» */
+.sw-m { display: flex; gap: 6px; align-items: center; }
+.sw-m input { width: auto; margin: 0; }
+.sw-list { margin-top: 8px; max-height: 260px; overflow: auto; }
+.sw-it { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border-radius: 8px; cursor: pointer; }
+.sw-it b { font-weight: 500; }
+.sw-it:hover, .sw-it.on { background: var(--soft, #eef2ff); }
+
 /* подсказка SKU в шаге 1 */
 .sku-pop { position: absolute; z-index: 60; width: min(520px, calc(100vw - 24px)); max-height: 340px; overflow: auto;
   background: var(--card, #fff); border: 1px solid var(--line, #e5e7eb); border-radius: 12px; box-shadow: 0 12px 32px rgba(15, 23, 42, .16); padding: 6px; }

@@ -29,6 +29,9 @@
   Очереди действий во время работы: `REPLACE`, `ADD` (поставка по номеру), `MERGE` (объединить кластеры),
   `RELAYOUT` (свои коробки и состав: «Изменить» — добавить/убрать товар, `_new_products` в app.py), `NEWSUP` («+ Новая поставка»,
   `add_new_supply`, `want_noslot`) — разбираются в `take_replacements`.
+  «Заменить или убрать товар» во всей партии (6.13.0): очередь `SWAP`, `take_swaps` → `run_swap` → `swap_one` (new None — убрать);
+  ход — `b.swap` (после остановки доделывает «Продолжить»), итог — `b.swap_results`; отказ Озона — поставка не меняется,
+  `recreate` — отменить заявку и создать новую; `/api/batch/swap`, `askSwap` в app.js; сценарий `swap_product`. На настоящем Озоне не проверено.
   Без таймслота — фоновая `start_slot_watch` (раз в минуту `slot_watch_tick`, по поставке раз в `SLOT_CHECK_EVERY` = 10 мин
   `pull_slots`: таймслот из `/v3/supply-order/get` → `orders[].timeslot.timeslot`, 3.4.0).
   «Заполнить таймслоты» (3.11.0): `fill_options` (`/v2/supply-order/timeslot/list` каждой заявки без слота), `start_fill_slots` →

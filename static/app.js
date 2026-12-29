@@ -1305,6 +1305,7 @@ function renderBatch(b) {
       ${!busy && b.phase !== "cancelled" && ships.some((s) => s.order_id && !s.cancelled) ? '<button class="btn soft" id="bSync">Сверить с Озоном</button>' : ""}
       ${!["cancelling", "cancelled"].includes(b.phase) ? '<button class="btn soft" id="bNewSup" title="Добавить в партию поставку: создать новую или взять уже созданную в Озоне по номеру">+ Новая поставка</button>' : ""}
       ${!busy && (b.phase === "cancelled" || b.phase === "error") ? '<button class="btn primary" id="bAgain">Создать заново</button>' : ""}
+      ${!["cancelling", "cancelled"].includes(b.phase) && swapList(b).length ? '<button class="btn soft" id="bSwap" title="Заменить товар на другой или убрать его сразу во всех поставках партии">Заменить или убрать товар</button>' : ""}
       <button class="btn soft" id="bFolder">Открыть папку</button>
       ${b.phase !== "cancelling" && ships.some((s) => s.order_id && !s.cancelled) ? `<button class="btn danger" id="bCancel">${busy ? "Остановить и отменить заявки" : "Отменить заявки"}</button>` : ""}
       ${!busy && !ships.some((s) => s.order_id && !s.cancelled) ? '<button class="btn ghost" id="bDelete">Удалить из истории</button>' : ""}
@@ -1320,6 +1321,8 @@ function renderBatch(b) {
     ${b.phase !== "cancelling" && ships.some(canReplace) ? `<div class="banner warn" style="margin:14px 0 0"><b>Озон не принял поставку в: ${ships.filter(canReplace).map((s) => esc(s.name)).join(", ")}.</b> Нажмите «Повторить все», чтобы ещё раз попробовать во всех этих кластерах, ↻ в строке — только в одном, или «Заменить кластер» — можно выбрать любой кластер, в том числе уже выбранный в этой партии.<div class="actions" style="margin-top:8px"><button class="btn primary sm" id="bRetryAll" title="Ещё раз создать заявки во всех кластерах, которые Озон не принял">Повторить все (${ships.filter(canReplace).length})</button></div></div>` : ""}
     ${b.phase !== "cancelling" && ships.some(waiting) ? `<div class="banner" style="margin:14px 0 0"><b>Ждут создания: ${ships.filter(waiting).map((s) => esc(s.name)).join(", ")}.</b> ${b.running ? "Заявки будут созданы по очереди — Озон не даёт создавать их все сразу. Делать ничего не нужно." : "Нажмите «Продолжить», чтобы создать заявки."}</div>` : ""}
     ${b.filling ? `${pgHtml({ title: "Ставлю таймслоты в Озоне", text: `${b.filling.done} из ${b.filling.total} заявок`, pct: 100 * b.filling.done / Math.max(b.filling.total, 1) || null, note: "Можно не ждать: итог появится в строках поставок и в журнале." })}` : ""}
+    ${b.swap && busy ? pgHtml({ title: b.swap.new ? "Меняю товар во всей партии" : b.swap.old ? "Убираю товар из всей партии" : "Состав партии изменится", text: b.swap.total ? `${b.swap.total - b.swap.todo.length} из ${b.swap.total} поставок` : "жду текущий запрос к Озону", pct: b.swap.total ? 100 * (b.swap.total - b.swap.todo.length) / b.swap.total || null : null, note: "" }) : ""}
+    ${!b.swap && b.phase !== "cancelling" ? (b.swap_results || []).map((r, i) => swapResult(r, i, busy)).join("") : ""}
     ${b.phase === "cancelling" ? (() => { const all = ships.filter((s) => s.order_id && (s.status === "cancelled" || s.status === "cancelling")); const ok = all.filter((s) => s.status === "cancelled").length; return pgHtml({ title: "Отменяю заявки в Озоне", text: all.length ? `отменено ${ok} из ${all.length}` : "", pct: all.length ? 100 * ok / all.length || null : null, note: "Это займёт до пары минут. Можно не ждать: итог появится здесь." }); })() : ""}
     ${b.phase === "cancelled" ? `<div class="banner" style="margin:14px 0 0">Все заявки этой партии отменены${b.cancel_result?.at ? " " + esc(b.cancel_result.at) : ""}. Чтобы отправить те же товары снова, нажмите «Создать заново».</div>` : ""}
     ${b.error && b.phase !== "cancelled" ? `<div class="banner err" style="margin:14px 0 0">${esc(b.error)}</div>` : ""}
@@ -1376,6 +1379,10 @@ function renderBatch(b) {
   $("#bResume") && ($("#bResume").onclick = async () => { await api("/api/batch/resume", { id: b.id }); showBatch(b.id); });
   $("#bFolder").onclick = () => api("/api/open", { id: b.id }).catch((e) => toast(e.message, true));
   $("#bFillSlots") && ($("#bFillSlots").onclick = () => askFillSlots(b));
+  $("#bSwap") && ($("#bSwap").onclick = () => askSwap(b));
+  $$("[data-swapok]").forEach((el) => (el.onclick = async () => { try { await api("/api/batch/ack", { id: b.id, swap: true }); } catch (e) { toast(e.message, true); } showBatch(b.id); }));
+  $$("[data-swapretry]").forEach((el) => (el.onclick = () => swapRetry(b, b.swap_results[+el.dataset.swapretry], false)));
+  $$("[data-swapnew]").forEach((el) => (el.onclick = () => swapRetry(b, b.swap_results[+el.dataset.swapnew], true)));
   $("#bSync") && ($("#bSync").onclick = async () => {
     $("#bSync").disabled = true; $("#bSync").textContent = "Сверяется…";
     try { const r = await api("/api/batch/sync", { id: b.id }); toast(r.text, !!(r.mismatch || r.cancelled || r.changed || r.cargo_failed)); }
@@ -1549,6 +1556,91 @@ function addableProducts(b) {
     out.push({ sku, name: p.short || p.name || sku, box: p.box_size || 0 });
   }
   return out;
+}
+/* «Заменить или убрать товар» — сразу во всех поставках партии (6.13.0) */
+// товары партии, которые сейчас едут: [{sku, name, units, ships, only}]; only — поставки, где кроме него ничего нет
+function swapList(b) {
+  const live = b.shipments.filter((s) => !s.cancelled && s.status !== "merged");
+  const itemsOf = (s) => Object.entries((!s.order_id && s.items_orig) || s.items || {}).filter(([, q]) => +q > 0);
+  return (b.products || []).map((p) => {
+    const xs = live.filter((s) => itemsOf(s).some(([k]) => k === String(p.sku)));
+    return { sku: String(p.sku), name: p.short || p.name || p.sku, full: p.name || "", ships: xs, only: xs.filter((s) => itemsOf(s).length === 1),
+             units: xs.reduce((a, s) => a + +itemsOf(s).find(([k]) => k === String(p.sku))[1], 0) };
+  }).filter((x) => x.ships.length);
+}
+const shipsN = (n) => `${n} ${n % 10 === 1 && n % 100 !== 11 ? "поставке" : "поставках"}`;
+const swapResult = (r, i, busy) => `<div class="banner ${r.failed.length ? "warn" : ""}" style="margin:14px 0 0">
+  ${r.done.length ? `<b>${r.new ? `«${esc(r.old_name)}» заменён на «${esc(r.new_name)}»` : `«${esc(r.old_name)}» убран`} в ${shipsN(r.done.length)}.</b> Старые этикетки этих поставок не годятся — напечатайте новые.` : ""}
+  ${r.failed.length ? `<div><b>${r.new ? "Не заменён" : "Не убран"} «${esc(r.old_name)}»:</b></div>${r.failed.map((x) => `<div class="small">${esc(x.name)} — ${esc(x.why)}</div>`).join("")}` : ""}
+  ${busy ? "" : `<div class="actions" style="margin-top:8px">${r.failed.length ? `<button class="btn soft sm" data-swapretry="${i}">Повторить</button>${r.failed.some((x) => x.order) ? `<button class="btn soft sm" data-swapnew="${i}">Создать заявки заново…</button>` : ""}` : ""}<button class="btn ghost sm" data-swapok="1">Скрыть</button></div>`}</div>`;
+async function sendSwap(b, body) {
+  try {
+    const r = await api("/api/batch/swap", { id: b.id, ...body });
+    toast(r.queued ? "Состав изменится в текущем запуске" : `${body.remove ? "Убираю" : "Меняю"} товар в ${shipsN(r.count)}…`);
+  } catch (e) { toast(e.message, true); }
+  showBatch(b.id);
+}
+async function swapRetry(b, r, recreate) {
+  const xs = r.failed.filter((x) => !recreate || x.order);
+  if (recreate && !(await confirmBox(`<h3>Создать заявки заново?</h3><p>${xs.map((x) => esc(x.name)).join(", ")}: прежние заявки в Озоне будут отменены, вместо них создадутся новые${r.new ? ` с товаром «${esc(r.new_name)}»` : ` без «${esc(r.old_name)}»`}. Номер, таймслот и этикетки будут новые.</p><p class="warn-text">Отмену заявки вернуть нельзя.</p>`, "Отменить и создать заново"))) return;
+  sendSwap(b, { old: r.old, new: r.new || "", remove: !r.new, keys: xs.map((x) => x.key), recreate });
+}
+async function askSwap(b) {
+  const list = swapList(b);
+  let old = list.length === 1 ? list[0] : null, mode = "swap", pick = null, found = [], seq = 0, timer = null;
+  const words = (s) => new Set(String(s || "").toLowerCase().replace(/ё/g, "е").match(/[0-9a-zа-я]+/g) || []);
+  // похожие по названию — первыми: обычно меняют цвет или объём той же карточки
+  const near = () => {
+    const w = words(old.full || old.name), all = new Map();
+    for (const p of addableProducts(b)) all.set(p.sku, { sku: p.sku, name: p.name, full: ((APP.profile.products || {})[p.sku] || {}).name || (b.products.find((x) => x.sku === p.sku) || {}).name || p.name, offer_id: ((APP.profile.products || {})[p.sku] || {}).offer_id });
+    all.delete(old.sku);
+    return [...all.values()].map((p) => { const v = words(p.full); return { ...p, n: [...v].filter((x) => w.has(x)).length / Math.max(1, new Set([...v, ...w]).size) }; }).sort((x, y) => y.n - x.n).slice(0, 8);
+  };
+  const wait = confirmBox(`<h3>Заменить или убрать товар во всей партии</h3>
+    <label class="small">Товар в партии</label>
+    <select id="swOld">${old ? "" : '<option value="">— выберите —</option>'}${list.map((x) => `<option value="${esc(x.sku)}">${esc(x.name)} · ${esc(x.sku)} · ${fmt(x.units)} шт</option>`).join("")}</select>
+    <div class="row" style="gap:16px;margin:12px 0;flex-wrap:wrap"><label class="small sw-m"><input type="radio" name="swMode" value="swap" checked> Заменить на другой</label>
+      <label class="small sw-m"><input type="radio" name="swMode" value="remove"> Убрать совсем</label></div>
+    <div id="swNew"><input id="swQ" placeholder="Название, артикул или SKU нового товара" autocomplete="off"><div id="swList" class="sw-list"></div></div>
+    <div id="swSum" class="small" style="margin-top:10px"></div>`, "Заменить");
+  const yes = $("#modalYes");
+  const draw = () => {
+    $("#swNew").classList.toggle("hidden", mode !== "swap" || !old);
+    if (old && mode === "swap") {
+      const q = $("#swQ").value.trim(), xs = pick ? [pick] : q.length >= 2 ? found : near();
+      $("#swList").innerHTML = xs.map((x, i) => `<div class="sw-it ${pick ? "on" : ""}" data-i="${i}"><b>${esc(x.name || x.sku)}</b><span class="muted small">${esc(x.sku)}${x.offer_id ? " · " + esc(x.offer_id) : ""}</span></div>`).join("")
+        || (q.length >= 2 ? `<div class="muted small" style="padding:8px">${found.busy ? "Ищу…" : "Ничего не найдено"}</div>` : "");
+      $$("#swList .sw-it").forEach((el) => (el.onclick = () => { pick = pick ? null : xs[+el.dataset.i]; draw(); }));
+    }
+    const made = old ? old.ships.filter((s) => s.order_id).length : 0;
+    const gone = old && mode === "remove" ? old.only : [];
+    const all = old && mode === "remove" && list.length === 1;
+    $("#swSum").innerHTML = !old || (mode === "swap" && !pick) ? "" : all ? '<span class="warn-text">Других товаров в партии нет — чтобы убрать всё, нажмите «Отменить заявки».</span>'
+      : `<div><b>${esc(old.name)}${pick && mode === "swap" ? ` → ${esc(pick.name || pick.sku)}` : ""}</b>: ${fmt(old.units)} шт в ${shipsN(old.ships.length)}.${mode === "swap" ? " Штуки и коробки останутся те же." : ""}</div>
+        ${gone.length ? `<div class="warn-text">Кроме него ничего нет: ${gone.map((s) => esc(s.name)).join(", ")}. ${gone.some((s) => s.order_id) ? "Эти заявки в Озоне будут отменены, вернуть их нельзя." : "Эти поставки не будут созданы."}</div>` : ""}
+        ${made > gone.filter((s) => s.order_id).length ? '<div class="warn-text">Этикетки этих поставок сделаются заново — напечатанные раньше не годятся.</div>' : ""}`;
+    yes.textContent = mode === "swap" ? "Заменить" : "Убрать товар";
+    yes.disabled = !old || all || (mode === "swap" && !pick);
+  };
+  $("#swOld").onchange = (e) => { old = list.find((x) => x.sku === e.target.value) || null; pick = null; draw(); };
+  $$("[name=swMode]").forEach((el) => (el.onchange = () => { mode = $("[name=swMode]:checked").value; draw(); }));
+  $("#swQ").oninput = () => {
+    pick = null; clearTimeout(timer);
+    const q = $("#swQ").value.trim(), n = ++seq;
+    found = []; found.busy = true; draw();
+    if (q.length < 2) return;
+    timer = setTimeout(async () => {
+      const r = await api("/api/products/search", { q }).catch(() => ({ items: [] }));
+      if (n !== seq || !$("#swQ")) return;
+      found = (r.items || []).filter((x) => String(x.sku) !== old.sku);
+      if (!found.length && /^\d{6,}$/.test(q) && q !== old.sku) found = [{ sku: q, name: `SKU ${q}` }];   // проверит Озон
+      draw();
+    }, 300);
+  };
+  draw();
+  const ok = await wait;
+  yes.disabled = false; clearTimeout(timer); seq++;
+  if (ok) sendSwap(b, { old: old.sku, new: mode === "swap" ? pick.sku : "", remove: mode === "remove" });
 }
 /* «Заполнить таймслоты»: всем заявкам партии без таймслота — так же, как при создании партии */
 async function askFillSlots(b) {
