@@ -1853,7 +1853,7 @@ def _barcodes_view(pid, b):
                     "offer_id": p.get("offer_id"), "units": sum(q for _, q in plan), "cities": len(plan),
                     "has_label": os.path.isfile(ST.product_label_path(pid, p["sku"])),
                     "cargo": bool(cargo), "cargo_missing": missing, "sig": L.plan_sig(plan),
-                    "plan": plan, "failed": L.failed_cities(b, p["sku"])})
+                    "sizes": L.cargo_sizes(b, p["sku"]), "plan": plan, "failed": L.failed_cities(b, p["sku"])})
     return out
 
 
