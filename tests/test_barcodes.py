@@ -39,6 +39,19 @@ class Barcodes(unittest.TestCase):
         self.assertEqual([r[1] for r in reversed(plan)], [20, 15, 15, 10])
         self.assertIn(("Москва", 10, 2, 2), plan)                   # номер коробки в городе — прежний
 
+    def test_cargo_sizes(self):
+        box = lambda *q: [{"sku": "111", "qty": x} for x in q]  # noqa: E731
+        b = {"shipments": [
+            {"name": "Москва", "items": {"111": 50, "222": 7}, "order_id": 1, "boxes": box(20, 20, 10) + [{"sku": "222", "qty": 7}]},
+            {"name": "Казань", "items": {"111": 25}, "order_id": 2, "boxes": box(20, 5)},
+            {"name": "Калининград", "items": {"111": 16}, "items_plan": {"111": 20}, "order_id": 3,      # Озон пустил 16 из 20
+             "boxes": box(16), "boxes_plan": box(20)},
+            {"name": "Отменён", "items": {"111": 20}, "order_id": 4, "boxes": box(20), "cancelled": True},
+            {"name": "Отказ", "items": {"111": 20}, "status": "error", "boxes": box(20)}]}
+        self.assertEqual(L.cargo_sizes(b, "111"), [(20, 3), (16, 1), (10, 1), (5, 1)])
+        self.assertEqual(L.cargo_sizes(b, 222), [(7, 1)])
+        self.assertEqual(L.cargo_sizes(b, "333"), [])
+
     def test_plan_ascending_without_cancelled(self):
         plan = L.barcode_plan(batch(), 111)
         self.assertEqual([q for _, q in plan], [20] * 10 + [40, 40, 100])

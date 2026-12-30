@@ -281,6 +281,17 @@ def barcode_box_plan(batch, sku):
     return sorted(out, key=lambda r: r[1])         # по размеру коробки (в файле — от большей), как cargo_plan
 
 
+def cargo_sizes(batch, sku):
+    """Какие грузоместа у товара во всей партии: [(штук в грузоместе, сколько таких)], большие сверху — как в файле
+    «Грузоместа». По настоящим коробкам заявок (Озон пустил не всё — без непринятых)."""
+    sku = str(sku)
+    n = {}
+    for s, _ in _ships_of_sku(batch, sku):
+        for b in _box_order(batch, s, sku):
+            n[int(b["qty"])] = n.get(int(b["qty"]), 0) + 1
+    return sorted(n.items(), reverse=True)
+
+
 def cargo_plan(batch, bdir, sku):
     """Этикетки грузомест одного товара — файлы Озона по городам в том же порядке, что и штрихкоды.
     Возвращает ([(путь к PDF, штук товара в каждом грузоместе этого файла)], сколько поставок ещё без этикеток)."""

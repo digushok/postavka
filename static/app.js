@@ -1851,6 +1851,11 @@ async function uploadLabel(sku, f, quiet) {
     return true;
   } catch (err) { toast(`${f.name}: ${err.message}`, true); return false; }
 }
+// какие грузоместа у товара: «9 грузомест: 20 шт × 5 · 10 шт × 3 · 5 шт × 1» (большие первыми, как в файле)
+function bcSizes(x) {
+  const n = (x.sizes || []).reduce((a, [, c]) => a + c, 0);
+  return `<div class="small bc-s">${!n ? "" : `<span class="bc-sn">${fmt(n)} ${cargoWord(n)}: </span>${x.sizes.map(([q, c]) => `<span class="nowrap"><b>${fmt(q)} шт</b> × ${fmt(c)}</span>`).join(" · ")}`}</div>`;
+}
 function barcodesCard(b) {
   const list = b.barcodes || [];
   if (!list.length) return "";
@@ -1861,7 +1866,9 @@ function barcodesCard(b) {
       const dn = done["sku:" + x.sku];
       return `<div class="bc-row ${dn ? "done" : ""}" data-sku="${esc(x.sku)}">
         <div class="bc-n"><b>${esc(x.name)}</b> <span class="muted small">SKU ${esc(x.sku)}${x.offer_id ? " · " + esc(x.offer_id) : ""}</span></div>
-        <div class="muted small bc-m">${fmt(x.units)} шт · ${x.cities} ${x.cities % 10 === 1 && x.cities % 100 !== 11 ? "город" : [2, 3, 4].includes(x.cities % 10) && ![12, 13, 14].includes(x.cities % 100) ? "города" : "городов"}${(x.failed || []).length ? `<div class="warn-text" title="Пока заявки в Озоне нет, город в штрихкоды и грузоместа не входит. Как только заявка создастся (или кластер заменят), файлы сами станут полными">пока без: ${x.failed.map(esc).join(", ")} — заявка не создана</div>` : ""}${dn && dn.sig !== undefined && dn.sig !== x.sig ? `<div class="err-text" title="Отметка «Готово» стояла на прежнем составе">состав изменился после отметки — скачайте и допечатайте штрихкоды</div>` : ""}</div>
+        ${bcSizes(x)}
+        <div class="muted small bc-m">${fmt(x.units)} шт · ${x.cities} ${x.cities % 10 === 1 && x.cities % 100 !== 11 ? "город" : [2, 3, 4].includes(x.cities % 10) && ![12, 13, 14].includes(x.cities % 100) ? "города" : "городов"}</div>
+        <div class="small bc-w">${(x.failed || []).length ? `<div class="warn-text" title="Пока заявки в Озоне нет, город в штрихкоды и грузоместа не входит. Как только заявка создастся (или кластер заменят), файлы сами станут полными">пока без: ${x.failed.map(esc).join(", ")} — заявка не создана</div>` : ""}${dn && dn.sig !== undefined && dn.sig !== x.sig ? `<div class="err-text" title="Отметка «Готово» стояла на прежнем составе">состав изменился после отметки — скачайте и допечатайте штрихкоды</div>` : ""}</div>
         <div class="bc-a">${x.has_label && !x.cities
           ? `<button class="btn soft sm" disabled title="Ни одна заявка с этим товаром не создана">Штрихкоды</button>`
           : x.has_label
@@ -3539,9 +3546,9 @@ async function bindReprint(b, root) {
       ${filter("sku","Товар")}${filter("city","Кластер")}${filter("qty","Шт.")}</div>
     
     <div id="rpNear"></div>
-    <div class="row"><span id="rpCount"></span><button class="btn primary" id="rpPrint">Печатать выбранные</button>
+    <div class="row"><span id="rpCount"></span><button class="btn primary" id="rpPrint"><span>Печатать<span class="rp-x"> выбранные</span></span></button>
       <button class="btn ghost" id="rpClear">Снять выбор</button></div>
-    <div class="scroll"><table class="grid"><thead><tr><th>Выбор</th><th>Товар</th><th>Кластер</th><th>Шт.</th>
+    <div class="scroll"><table class="grid rp-grid"><thead><tr><th>Выбор</th><th>Товар</th><th>Кластер</th><th>Шт.</th>
       <th>Грузоместо</th><th>Действия</th></tr></thead><tbody></tbody></table></div>`;
   const search = $("#rpSearch"), filters = $$("select[data-field]", root);
   const near = $("#rpNear"), body = $("tbody", root);
@@ -3551,7 +3558,7 @@ async function bindReprint(b, root) {
     window.open(url + (preview ? "&preview=1" : "") + "#" + encodeURIComponent(JSON.stringify({ id:b.id, revision, ids })), "_blank");
   }
   function count() {
-    $("#rpCount").textContent = `Грузомест ${visible.length} из ${rows.length} · Выбрано ${picked.size}`;
+    $("#rpCount").innerHTML = `<span class="rp-x">Грузомест </span>${visible.length} из ${rows.length} · Выбрано ${picked.size}`;
     $("#rpClear").disabled = $("#rpPrint").disabled = !picked.size;
   }
   function draw() {
@@ -3569,7 +3576,7 @@ async function bindReprint(b, root) {
       <td data-l="Грузоместо">${r.ready ? `<button class="link" data-action="preview">${r.id}</button>` : r.id}
         ${anchor === r.id ? "<b> · Последняя целая</b>" : ""}</td>
       <td data-l="Действия">${r.ready ? `<button class="btn soft sm" data-action="print">Печать</button>
-        ${!source && sources.some(s => s.ids.includes(r.id)) ? '<button class="link small" data-action="near">Показать соседние</button>' : ""}` : "Нет подтверждения"}</td></tr>`).join("") ||
+        ${!source && sources.some(s => s.ids.includes(r.id)) ? '<button class="link small" data-action="near"><span class="rp-x">Показать </span>соседние</button>' : ""}` : "Нет подтверждения"}</td></tr>`).join("") ||
       '<tr><td data-l="Поиск" colspan="6">Нет грузомест</td></tr>';
     count();
     if (source) $(".rp-anchor", body).scrollIntoView({block:"center"});
@@ -3602,9 +3609,10 @@ async function bindReprint(b, root) {
       if (e.target.checked) picked.add(id); else picked.delete(id);
       count();
     }
-    if (e.target.dataset.action === "preview") openPdf([id], true);
-    if (e.target.dataset.action === "print") openPdf([id]);
-    if (e.target.dataset.action === "near") neighbors(id);
+    const action = e.target.closest("[data-action]")?.dataset.action;
+    if (action === "preview") openPdf([id], true);
+    if (action === "print") openPdf([id]);
+    if (action === "near") neighbors(id);
   };
   search.oninput = reset;
   search.onkeydown = e => {

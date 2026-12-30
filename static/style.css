@@ -362,15 +362,29 @@ body.server #bFolder, body.server #bLabelsFolder { display: none !important; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
 /* штрихкоды товаров: компактный список, строка на товар */
-.bc-list { display: flex; flex-direction: column; }
-.bc-row { display: grid; grid-template-columns: 1fr auto auto; gap: 14px; align-items: center; padding: 7px 4px; border-top: 1px solid var(--line); }
+/* столбцы общие для всех товаров; грузоместа (.bc-s) — в свободном месте строки, высоту не меняют */
+.bc-list { display: grid; grid-template-columns: fit-content(30%) minmax(0, 1fr) auto auto; column-gap: 24px; }
+.bc-row { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; padding: 7px 4px; border-top: 1px solid var(--line); }
 .bc-row:first-child { border-top: 0; }
+.bc-m { white-space: nowrap; }
+.bc-w { grid-column: 1 / -1; grid-row: 2; }
+.bc-w:empty { display: none; }
 .bc-row.done { background: var(--ok-soft); border-radius: var(--r-sm); }
 .bc-row.done .bc-n b { text-decoration: line-through; text-decoration-color: rgba(19, 138, 82, .5); }
 .bc-a { display: flex; align-items: center; gap: 10px; white-space: nowrap; }
 .bc-a .done-tg { padding: 0; }
 .bc-row.done .done-tg { color: var(--ok); font-weight: 600; }
-@media (max-width: 640px) { .bc-row { grid-template-columns: 1fr auto; } .bc-m { grid-column: 1; } }
+/* узкий экран: название, под ним «шт · города» и рядом грузоместа, справа кнопки */
+@media (max-width: 980px) {
+  .bc-list { grid-template-columns: auto minmax(0, 1fr) auto; column-gap: 12px; }
+  .bc-row { padding: 4px; }
+  .bc-n { grid-area: 1 / 1 / 2 / 3; }
+  .bc-m { grid-area: 2 / 1 / 3 / 2; }
+  .bc-s { grid-area: 2 / 2 / 3 / 3; }
+  .bc-a { grid-area: 1 / 3 / 3 / 4; }
+  .bc-w { grid-row: 3; }
+  .bc-sn { display: none; }
+}
 
 /* стрелка «повторить» — иконка по центру кнопки */
 .btn.icon-sm { display: inline-flex; align-items: center; justify-content: center; align-self: stretch; }
@@ -570,8 +584,10 @@ body.server #bFolder, body.server #bLabelsFolder { display: none !important; }
   .slot { padding: 10px; }
   .done-tg { padding: 8px 4px 2px; font-size: 14px; }
   .done-tg input { width: 20px; height: 20px; }
-  .bc-row { grid-template-columns: 1fr; gap: 8px; padding: 10px 4px; }
-  .bc-a { flex-wrap: wrap; white-space: normal; }
+  .bc-list { grid-template-columns: auto minmax(0, 1fr); }
+  .bc-row { row-gap: 8px; padding: 10px 4px; }
+  .bc-w { grid-row: 4; }
+  .bc-a { grid-area: 3 / 1 / 4 / 3; flex-wrap: wrap; white-space: normal; }
   .log { max-height: 50vh; font-size: 12px; }
 
   /* настройки */
@@ -740,6 +756,56 @@ thead.stuck th { background: var(--card, #fff); box-shadow: 0 1px 0 var(--line, 
 #reprint .scroll { max-height: 56vh; overflow: auto; }
 #reprint tr.rp-anchor td { background: #fff0bd; color: #583900; }
 #reprint td:last-child button { margin: 3px; }
+/* телефон и раскрытый Duo вертикально: грузоместо — строка списка, а не карточка с подписями */
+@media (max-width: 700px) {
+  #reprint { margin: 6px 0; }
+  #reprint .row { gap: 6px; margin: 6px 0; }
+  #reprint .row .btn { padding: 8px 12px; font-size: 14px; }
+  #reprint select { padding-block: 7px; }
+  #rpCount { font-size: 13px; margin-right: auto; }
+  .rp-grid tr { display: grid; align-items: center; gap: 0 10px; padding: 5px 2px; margin: 0; border: 0; border-top: 1px solid var(--line); border-radius: 0; }
+  .rp-grid td[data-l]::before { display: none; }
+  .rp-grid tr { grid-template-columns: 24px minmax(0, 1fr) auto auto auto; }
+  .rp-grid td[data-l="Выбор"] { grid-area: 1 / 1 / 3 / 2; }
+  .rp-grid td[data-l="Товар"] { grid-area: 1 / 2; font-weight: 600; }
+  .rp-grid td[data-l="Шт."] { grid-area: 1 / 3; white-space: nowrap; justify-self: end; }
+  .rp-grid td[data-l="Кластер"] { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .rp-grid td[data-l="Грузоместо"] { grid-area: 1 / 4; font-variant-numeric: tabular-nums; }
+  .rp-grid td[data-l="Действия"] { grid-area: 1 / 5 / 3 / 6; }
+  #reprint .rp-grid button { flex: none; white-space: nowrap; }
+  .rp-grid td[data-l="Шт."]::after { content: " шт"; }
+  .rp-grid td[data-l="Кластер"] .muted { display: inline; margin-left: 6px; }
+  .rp-grid td[data-l="Действия"] { display: flex; align-items: center; justify-content: flex-end; gap: 4px; }
+  #reprint .rp-grid td:last-child button { margin: 0; }
+  .rp-grid td[data-l="Поиск"] { grid-column: 1 / -1; }
+  /* «Ещё»: составы без значка PDF */
+  #labelMore .files-grid { gap: 6px; }
+  #labelMore .fcard { padding: 7px 10px 28px; align-items: flex-start; }
+  #labelMore .fcard .pdf { display: none; }
+  #labelMore .fwrap .done-tg { left: 10px; bottom: 5px; font-size: 13px; }
+  #labelMore .fwrap .done-tg input { width: 18px; height: 18px; }
+}
+@media (min-width: 600px) and (max-width: 700px) {
+  #reprint .row > input { flex: 1 1 200px; }
+  html.m #reprint .row select { flex: 0 1 auto; max-width: 130px; }
+  .rp-grid td[data-l="Кластер"] { grid-area: 2 / 2 / 3 / 5; }
+  /* «По товарам»: кнопки справа, как на широком экране */
+  .bc-list { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .bc-row { row-gap: 0; padding: 5px 4px; }
+  .bc-a { grid-area: 1 / 3 / 3 / 4; flex-wrap: nowrap; white-space: nowrap; }
+  .bc-w { grid-row: 3; }
+}
+@media (max-width: 599px) {
+  #reprint .rp-x, #rpClear:disabled { display: none; }
+  #reprint .row select { padding-inline: 6px; }
+  #reprint #rpCount { flex: 1 1 0; }
+  .rp-grid tr { grid-template-columns: 24px minmax(0, 1fr) auto auto; }
+  .rp-grid td[data-l="Кластер"] { grid-area: 2 / 2 / 3 / 4; max-width: calc(100% - 140px); }
+  .rp-grid td[data-l="Кластер"] .muted { display: none; }      /* номер заявки не влезает; поиск по нему работает */
+  .rp-grid td[data-l="Грузоместо"] { grid-area: 2 / 2 / 3 / 4; justify-self: end; }
+  .rp-grid td[data-l="Действия"] { grid-area: 1 / 4 / 3 / 5; flex-direction: column; gap: 0; }
+  #reprint .rp-grid .btn.sm { padding: 5px 10px; }
+}
 #labelMore summary { cursor: pointer; margin-bottom: 12px; }
 
 /* ---- Планирование: строки товаров (6.8.0) ---- */
