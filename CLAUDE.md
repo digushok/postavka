@@ -147,6 +147,8 @@
   Данные — `DATA/telegram.json` (токен: не отдавать в интерфейс и `/export`) и `telegram_state.json` (очередь `outbox`,
   что показано). Привязка — одноразовый код в ссылке. `/api/telegram/*`, `loadTg` в app.js. В РФ api.telegram.org бывает
   закрыт — `proxy` (только HTTP) или `api_url`. С настоящим Telegram не проверено. Тесты — `tests/test_tgbot.py`.
+- «Статистика Ozon» (2.21.0+, вкладка «Финансы») берёт партии: `/api/ext/supplies` {client_id} → {batches: [{id, name, date, order_ids}]}
+  (`app.api_ext_supplies`, только чтение, сеть Docker `ozon`; партия там — одна поставка). Тест — `tests/test_ext_supplies.py`.
 - `xlsx.py` — импорт/шаблон Excel без зависимостей. `ozon_api.py` — клиент Озона. `mock_ozon.py` — демо-Озон.
 - `static/` — интерфейс (один `app.js`). `fonts/DejaVuSans-Bold.ttf` — кириллица в PDF.
 

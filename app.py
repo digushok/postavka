@@ -426,6 +426,24 @@ def batch_name(b):
     return b.get("auto_title") or P.auto_title(b.get("products"), b.get("created"))
 
 
+def api_ext_supplies(b):
+    """Для «Статистики Ozon» (только чтение): партии магазина и номера их заявок — партия там одна поставка."""
+    client = str(b.get("client_id") or "").strip()
+    out = []
+    for p in ST.load_profiles()["profiles"]:
+        if not client or p.get("demo") or str(p.get("client_id") or "").strip() != client:
+            continue
+        for bt in ST.list_batches(p["id"]):
+            ids = [s.get("order_id") for s in bt.get("shipments") or [] if not s.get("cancelled")]
+            ids.append((bt.get("order") or {}).get("order_id"))            # мультикластерная заявка
+            ids = sorted({str(x) for x in ids if x})
+            if ids and not bt.get("demo"):
+                d = bt["id"]                                                  # ГГГГММДД-ЧЧММСС
+                out.append({"id": bt["id"], "name": batch_name(bt), "date": f"{d[:4]}-{d[4:6]}-{d[6:8]}",
+                            "order_ids": ids})
+    return {"batches": out}
+
+
 def api_batch_create(b):
     p = ST.get_profile()
     products = []
@@ -2009,6 +2027,7 @@ ROUTES = {
     "/api/batch/relabel": api_batch_relabel, "/api/batch/swap": api_batch_swap, "/api/batch/replace": api_batch_replace, "/api/batch/recommend": api_batch_recommend, "/api/batch/retry": api_batch_retry, "/api/batch/retry_all": api_batch_retry_all, "/api/batch/limit": api_batch_limit, "/api/demand/status": api_demand_status, "/api/demand/settings": api_demand_settings, "/api/demand/plan": api_demand_plan, "/api/demand/groups": api_demand_groups, "/api/demand/bind": api_demand_bind, "/api/demand/top": api_demand_top, "/api/plan/overview": api_plan_overview, "/api/plan/run": api_plan_run, "/api/plan/lines": api_plan_lines, "/api/plan/lines/save": api_plan_lines_save, "/api/plan/status": api_plan_status, "/api/prices/overview": api_prices_overview, "/api/prices/report": api_prices_report, "/api/prices/apply": api_prices_apply, "/api/prices/set": api_prices_set, "/api/plan/hide": api_plan_hide, "/api/plan/manual": api_plan_manual, "/api/demand/newplan": api_demand_newplan, "/api/telegram/get": TG.api_get, "/api/telegram/save": TG.api_save, "/api/telegram/check": TG.api_check, "/api/telegram/link": TG.api_link, "/api/telegram/unlink": TG.api_unlink, "/api/telegram/test": TG.api_test, "/api/drafts": api_drafts, "/api/draft/save": api_draft_save, "/api/draft/load": api_draft_load, "/api/draft/delete": api_draft_delete, "/api/products/find_new": api_find_new, "/api/products/search": api_product_search, "/api/products/latest_kind": api_latest_kind, "/api/demand/recommend": api_demand_recommend, "/api/job/status": api_job_status, "/api/demand/categories": api_demand_categories, "/api/batch/delete": api_batch_delete,
     "/api/newcards/start": api_newcards_start, "/api/newcards/list": api_newcards_list, "/api/newcards/action": api_newcards_action,
     "/api/export": api_export, "/api/import": api_import,
+    "/api/ext/supplies": api_ext_supplies,
     "/api/legacy/find": api_legacy_find, "/api/legacy/import": api_legacy_import, "/api/batch/sync": api_batch_sync, "/api/open": api_open_folder,
 }
 
