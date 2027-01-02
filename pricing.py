@@ -700,9 +700,10 @@ def load_limits(c, shop, skus):
 
 
 def load_costs(c, shop, skus):
-    """Себестоимость из «Статистики»: вписанная вручную, иначе из кабинета Озона."""
+    """Себестоимость из «Статистики»: по ценам поставок (2.20.0+), иначе вписанная вручную, иначе из кабинета Озона."""
     out = {}
-    for t, src in (("dim_cost_cabinet", "кабинет Ozon"), ("dim_cost", "«Статистика Ozon»")):
+    for t, src in (("dim_cost_cabinet", "кабинет Ozon"), ("dim_cost", "«Статистика Ozon»"),
+                   ("dim_cost_lot", "цены поставок")):
         if _table(c, t, ("sku", "cost")):
             for sku, x in c.execute(f"SELECT sku, cost FROM {t} WHERE shop = ? AND sku IN "
                                     f"({','.join('?' * len(skus))})", (shop, *[int(s) for s in skus])):

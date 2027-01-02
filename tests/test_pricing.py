@@ -208,6 +208,19 @@ class FromBase(unittest.TestCase):
         assert self.fees(10, 100, lambda k: .02 * k)[1]["g_auto"] == 70            # налог на прибыль не вычитается
         assert self.fees(1, 100)[1]["g_auto"] is None                              # 14 шт — мало
 
+    def test_cost_by_supply_prices(self):
+        """Цены поставок из «Статистики» главнее вписанной там же себестоимости."""
+        _b, p = self.fees(10, 100)
+        first = int(p["items"][0]["id"])
+        c = sqlite3.connect(self.base)
+        c.execute("CREATE TABLE dim_cost_lot (shop TEXT, sku INTEGER, cost REAL)")
+        c.execute("INSERT INTO dim_cost_lot VALUES ('birshop', ?, 250)", (first,))
+        c.commit()
+        c.close()
+        got = {i["id"]: (i["cost"], i["cost_src"]) for i in P.overview(PROF, clock=CLOCK)["plan"]["items"]}
+        assert got.pop(str(first)) == (250, "цены поставок")
+        assert set(got.values()) == {(100, "«Статистика Ozon»")}
+
     def test_under_cost_not_lowered_not_raised(self):
         _b, p = self.fees(10, 50000)
         assert all(i["new"] >= i["price"] for i in p["items"])
